@@ -1,0 +1,356 @@
+// bb-plugin-gpu-monitor — the GPU page in the left sidebar.
+//
+// All data comes from server.ts over RPC; the server's "gpu-monitor-changed"
+// signal triggers a refetch after every host poll.
+import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import type { Gpu, HostStatus, Job, rpcContract, Snapshot } from "./server";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
+
+function useSnapshot() {
+  const rpc = useRpc<typeof rpcContract>();
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(
+    (method: "snapshot" | "refresh") => {
+      rpc.call(method).then(
+        (result) => {
+          setSnapshot(result);
+          setError(null);
+        },
+        (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
+      );
+    },
+    [rpc],
+  );
+  useEffect(() => load("snapshot"), [load]);
+  useRealtime("gpu-monitor-changed", () => load("snapshot"));
+  return { snapshot, error, refresh: () => load("refresh") };
+}
+
+// Slurm prints cluster-local times without a zone; the Dresden clusters and
+// most machines share the viewer's zone, so parse them as local time.
+function parseSlurmTime(value: string | null): Date | null {
+  if (value === null) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function relative(date: Date | null, now: number): string {
+  if (date === null) return "unknown";
+  let seconds = Math.round((date.getTime() - now) / 1000);
+  const past = seconds < 0;
+  seconds = Math.abs(seconds);
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const text = d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return past ? `${text} ago` : `in ${text}`;
+}
+
+function absolute(date: Date | null): string {
+  if (date === null) return "—";
+  return date.toLocaleString(undefined, {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function utilClass(util: number | null): string {
+  if (util === null) return "bg-muted";
+  if (util >= 70) return "bg-emerald-500";
+  if (util >= 30) return "bg-amber-500";
+  if (util > 0) return "bg-orange-500";
+  return "bg-red-500/70";
+}
+
+function GpuBar({ gpu }: { gpu: Gpu }) {
+  const util = gpu.utilization ?? 0;
+  const mem =
+    gpu.memoryUsedMiB !== null && gpu.memoryTotalMiB
+      ? `${(gpu.memoryUsedMiB / 1024).toFixed(1)}/${Math.round(gpu.memoryTotalMiB / 1024)} GiB`
+      : "";
+  return (
+    <div
+      className="flex items-center gap-2 text-xs"
+      title={`${gpu.node} GPU ${gpu.index} · ${gpu.name} · ${gpu.utilization ?? "?"}% · ${mem}`}
+    >
+      <span className="w-4 shrink-0 text-right font-mono text-muted-foreground">{gpu.index}</span>
+      <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
+        <div className={cn("h-full rounded-full", utilClass(gpu.utilization))} style={{ width: `${Math.max(util, 2)}%` }} />
+      </div>
+      <span className="w-9 shrink-0 text-right font-mono tabular-nums">{gpu.utilization ?? "?"}%</span>
+      <span className="hidden w-24 shrink-0 text-right font-mono tabular-nums text-muted-foreground sm:inline">{mem}</span>
+    </div>
+  );
+}
+
+function GpuGrid({ gpus }: { gpus: Gpu[] }) {
+  const byNode = new Map<string, Gpu[]>();
+  for (const gpu of gpus) byNode.set(gpu.node, [...(byNode.get(gpu.node) ?? []), gpu]);
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      {[...byNode].map(([node, list]) => {
+        const avg = Math.round(list.reduce((s, g) => s + (g.utilization ?? 0), 0) / list.length);
+        return (
+          <div key={node} className="rounded-md border border-border p-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="font-mono font-medium">{node}</span>
+              <span className="text-muted-foreground">
+                {list.length}× {list[0]?.name.replace(/^NVIDIA /, "")} · avg {avg}%
+              </span>
+            </div>
+            <div className="space-y-1">
+              {list.map((gpu) => (
+                <GpuBar key={gpu.index} gpu={gpu} />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Stat({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="truncate text-sm">{children}</div>
+    </div>
+  );
+}
+
+function JobCard({ job, now }: { job: Job; now: number }) {
+  const running = job.state === "RUNNING";
+  const start = parseSlurmTime(job.start);
+  const end = parseSlurmTime(job.end);
+  return (
+    <div className="rounded-md border border-border bg-background/50 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={cn(
+            "rounded px-1.5 py-0.5 text-[11px] font-medium",
+            running ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+          )}
+        >
+          {job.state}
+        </span>
+        <span className="font-medium">{job.name}</span>
+        <span className="font-mono text-xs text-muted-foreground">
+          #{job.id} · {job.partition}
+        </span>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {running ? (
+          <>
+            <Stat label="Ends (ETA)">
+              {relative(end, now)} <span className="text-muted-foreground">· {absolute(end)}</span>
+            </Stat>
+            <Stat label="Elapsed / limit">
+              {job.elapsed} / {job.timeLimit}
+            </Stat>
+            <Stat label="Nodes">
+              {job.nodeCount} <span className="font-mono text-muted-foreground">{job.nodeList}</span>
+            </Stat>
+            <Stat label="GPUs">{job.gres.replace(/^gres\//, "")} per node</Stat>
+          </>
+        ) : (
+          <>
+            <Stat label="Starts (ETA)">
+              {relative(start, now)} <span className="text-muted-foreground">· {absolute(start)}</span>
+            </Stat>
+            <Stat label="Planned time">{job.timeLimit}</Stat>
+            <Stat label="Nodes">{job.nodeCount}</Stat>
+            <Stat label="Reason">{job.reason}</Stat>
+          </>
+        )}
+      </div>
+      {job.error ? <p className="mt-2 text-xs text-destructive">{job.error}</p> : null}
+      {job.gpus.length > 0 ? (
+        <div className="mt-3">
+          <GpuGrid gpus={job.gpus} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const EXPANDED_KEY = "bb-gpu-monitor:expanded";
+
+/** Expanded host aliases, kept per browser. Hosts start collapsed. */
+function useExpanded() {
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]");
+      return new Set(Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = useCallback((alias: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(alias)) next.delete(alias);
+      else next.add(alias);
+      localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }, []);
+  return { expanded, toggle };
+}
+
+function hostSummary(host: HostStatus, now: number): string {
+  const running = host.jobs.filter((job) => job.state === "RUNNING");
+  const waiting = host.jobs.filter((job) => job.state !== "RUNNING");
+  const gpus = [...host.gpus, ...running.flatMap((job) => job.gpus)];
+  const parts: string[] = [];
+  if (host.kind === "cluster") {
+    if (host.jobs.length === 0) parts.push("no jobs");
+    if (running.length > 0) parts.push(`${running.length} running`);
+    if (waiting.length > 0) {
+      const next = waiting
+        .map((job) => parseSlurmTime(job.start))
+        .filter((date): date is Date => date !== null)
+        .sort((x, y) => x.getTime() - y.getTime())[0];
+      parts.push(`${waiting.length} pending${next ? ` (next ${relative(next, now)})` : ""}`);
+    }
+  }
+  if (gpus.length > 0) {
+    const avg = Math.round(gpus.reduce((sum, gpu) => sum + (gpu.utilization ?? 0), 0) / gpus.length);
+    parts.push(`${gpus.length} GPUs · avg ${avg}%`);
+  }
+  return parts.join(" · ");
+}
+
+function HostCard({
+  host,
+  now,
+  expanded,
+  onToggle,
+}: {
+  host: HostStatus;
+  now: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const checked = host.checkedAt === null ? null : new Date(host.checkedAt);
+  const status =
+    host.checkedAt === null ? "checking" : host.reachable ? "available" : "unavailable";
+  const running = host.jobs.filter((job) => job.state === "RUNNING");
+  const waiting = host.jobs.filter((job) => job.state !== "RUNNING");
+  return (
+    <section className="rounded-lg border border-border bg-card">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="flex w-full flex-wrap items-center gap-2 rounded-lg px-4 py-3 text-left hover:bg-muted/40"
+      >
+        <Icon
+          name="ChevronUp"
+          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", !expanded && "rotate-180")}
+        />
+        <span
+          className={cn(
+            "size-2.5 rounded-full",
+            status === "available" ? "bg-emerald-500" : status === "unavailable" ? "bg-red-500" : "animate-pulse bg-muted-foreground",
+          )}
+          aria-label={status}
+        />
+        <span className="font-mono text-sm font-semibold">{host.alias}</span>
+        <span className="rounded border border-border px-1.5 text-[11px] text-muted-foreground">{host.kind}</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
+          {status === "available" ? hostSummary(host, now) : status}
+        </span>
+        <span className="ml-auto text-xs text-muted-foreground">
+          {checked ? `checked ${relative(checked, now)}` : ""}
+          {host.durationMs !== null ? ` · ${(host.durationMs / 1000).toFixed(1)}s` : ""}
+        </span>
+      </button>
+      {host.error ? <p className="break-words px-4 pb-3 text-xs text-destructive">{host.error}</p> : null}
+      {expanded ? (
+        <div className="space-y-3 px-4 pb-4">
+          {host.kind === "cluster" && host.reachable ? (
+            <>
+              {host.jobs.length === 0 ? <p className="text-sm text-muted-foreground">No jobs in the queue.</p> : null}
+              {[...running, ...waiting].map((job) => (
+                <JobCard key={job.id} job={job} now={now} />
+              ))}
+            </>
+          ) : null}
+          {host.gpus.length > 0 ? <GpuGrid gpus={host.gpus} /> : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function useNow(ms: number) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(timer);
+  }, [ms]);
+  return now;
+}
+
+function GpuPage() {
+  const { snapshot, error, refresh } = useSnapshot();
+  const now = useNow(30_000);
+  const { expanded, toggle } = useExpanded();
+  return (
+    <div className="h-full min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto box-border w-full max-w-4xl space-y-2 px-4 pb-6 pt-3 md:px-5 md:pt-4">
+        <div className="flex items-center gap-2">
+          <p className="flex-1 text-sm text-muted-foreground">
+            Hosts with a <code># gpu-monitor</code> line in their <code>~/.ssh/config</code> block.
+            {snapshot ? ` Refresh every ${snapshot.intervalSeconds}s.` : ""}
+          </p>
+          <Button variant="outline" size="sm" onClick={refresh} disabled={snapshot?.refreshing}>
+            <Icon name="RotateCcw" className={cn("size-4", snapshot?.refreshing && "animate-spin")} />
+            {snapshot?.refreshing ? "Refreshing" : "Refresh"}
+          </Button>
+        </div>
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+        {snapshot === null ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : snapshot.hosts.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+            No hosts yet. Add <code># gpu-monitor</code> inside a <code>Host</code> block of your SSH config.
+          </div>
+        ) : (
+          snapshot.hosts.map((host) => (
+            <HostCard
+              key={host.alias}
+              host={host}
+              now={now}
+              expanded={expanded.has(host.alias)}
+              onToggle={() => toggle(host.alias)}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default definePluginApp((app) => {
+  app.slots.navPanel({
+    id: "gpus",
+    title: "GPUs",
+    icon: "ChartColumn",
+    path: "gpus",
+    component: GpuPage,
+  });
+});

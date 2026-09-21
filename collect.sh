@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# GPU Monitor collector. The plugin pipes this file to `ssh <host> bash -s`.
+# It prints one tab-separated record per line, so the local parser stays
+# simple and no agent tokens are spent:
+#   MODE  cluster|machine
+#   JOB   id state name partition nodes nodelist elapsed limit left start end reason gres
+#   GPU   jobid node index name util% mem_used_MiB mem_total_MiB
+#   NODES jobid node1 node2 ...   (running jobs; GPUs are read per node)
+#   ERR   jobid message
+# jobid is "-" for GPUs read directly on a machine.
+set -u
+export LC_ALL=C
+QUERY="index,name,utilization.gpu,memory.used,memory.total"
+
+gpu_lines() { # $1 = jobid label; reads nvidia-smi CSV on stdin
+  local node
+  node=$(hostname -s)
+  while IFS=, read -r idx name util used total; do
+    printf 'GPU\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$node" \
+      "${idx// /}" "$(echo "$name" | sed 's/^ *//')" "${util// /}" "${used// /}" "${total// /}"
+  done
+}
+
+if command -v squeue >/dev/null 2>&1; then
+  echo "MODE	cluster"
+  jobs=$(squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b" 2>&1) || {
+    echo "ERR	-	squeue: $jobs"; exit 0; }
+  [ -z "$jobs" ] && exit 0
+  echo "$jobs" | tr '|' '\t' | sed 's/^/JOB\t/'
+  # Node GPUs are read by the plugin over `ssh -J <login> <node>`: that
+  # session is adopted into the job's extern step and sees every job GPU.
+  # (`srun --overlap` steps get one GPU fewer on ZIH clusters.)
+  echo "$jobs" | while IFS='|' read -r id state _ _ _ nodelist _; do
+    [ "$state" = "RUNNING" ] || continue
+    printf 'NODES\t%s\t%s\n' "$id" "$(scontrol show hostnames "$nodelist" 2>/dev/null | tr '\n' ' ')"
+  done
+elif command -v nvidia-smi >/dev/null 2>&1; then
+  echo "MODE	machine"
+  nvidia-smi --query-gpu="$QUERY" --format=csv,noheader,nounits 2>&1 | gpu_lines -
+else
+  echo "MODE	machine"
+  echo "ERR	-	neither squeue nor nvidia-smi found"
+fi
