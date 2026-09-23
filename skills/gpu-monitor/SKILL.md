@@ -38,7 +38,21 @@ non-interactively (`BatchMode=yes`, key auth).
 Do not use `srun --overlap ... nvidia-smi` to read job GPUs on ZIH clusters:
 the overlap step gets one GPU fewer (7 of 8).
 
+## Workspace mounts
+
+For the login node and every node of a running job, the plugin checks the
+workspace filesystems (`/data/horse`, `/data/cat`, `/data/quokka` by default).
+A path counts as mounted when it is a mount point or its top-level symlinks
+point into one (Alpha: `/data/quokka/ws-db -> /mnt/quokka/...`). `statfs`
+runs with a 5 s limit, so a hung Lustre mount shows as `hang`. A filesystem
+that the login node also lacks is not offered on that cluster (cat: Capella
+only; quokka: Alpha only) and is not reported. The status line
+`workspaces: MISSING <node>: <fs>` lists real problems.
+
 ## Settings
+
+`bb plugin config gpu-monitor set mountPaths /data/horse,/data/cat,/data/quokka`
+— filesystems to check.
 
 `bb plugin config gpu-monitor set intervalSeconds 120` — poll interval (min 30).
 `bb plugin config gpu-monitor set sshConfigPath ~/.ssh/config` — config to scan.

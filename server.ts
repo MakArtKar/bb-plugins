@@ -42,6 +42,28 @@ const jobSchema = z.object({
 });
 export type Job = z.infer<typeof jobSchema>;
 
+const mountSchema = z.object({
+  path: z.string(),
+  /** Filesystem type from /proc/mounts; null when the path is not a mount point. */
+  fsType: z.string().nullable(),
+  /** Where the filesystem is mounted; differs from `path` when reached via symlinks. */
+  mountPoint: z.string().nullable(),
+  /** ok: statfs answered; hang: statfs timed out; error: statfs failed; absent: not mounted. */
+  state: z.enum(["ok", "hang", "error", "absent"]),
+  ms: z.number().nullable(),
+  usedPercent: z.number().nullable(),
+});
+export type Mount = z.infer<typeof mountSchema>;
+
+const nodeMountsSchema = z.object({
+  node: z.string(),
+  role: z.enum(["login", "compute"]),
+  jobIds: z.array(z.string()),
+  mounts: z.array(mountSchema),
+  error: z.string().nullable(),
+});
+export type NodeMounts = z.infer<typeof nodeMountsSchema>;
+
 const hostSchema = z.object({
   alias: z.string(),
   kind: z.enum(["cluster", "machine", "unknown"]),
@@ -51,6 +73,8 @@ const hostSchema = z.object({
   durationMs: z.number().nullable(),
   jobs: z.array(jobSchema),
   gpus: z.array(gpuSchema),
+  /** Workspace filesystem report: the login node first, then job nodes. */
+  mounts: z.array(nodeMountsSchema),
 });
 export type HostStatus = z.infer<typeof hostSchema>;
 
@@ -67,6 +91,12 @@ export const rpcContract = defineRpcContract({
 });
 
 const CHANGED = "gpu-monitor-changed";
+
+const parsePaths = (value: string) =>
+  value
+    .split(",")
+    .map((path) => path.trim())
+    .filter((path) => path.startsWith("/"));
 const MARKER = /^#\s*gpu-monitor\b/i;
 const pluginDir = dirname(fileURLToPath(import.meta.url));
 
@@ -143,6 +173,17 @@ function runSsh(args: string[], stdin: string, timeoutMs: number) {
   });
 }
 
+/**
+ * ZIH login nodes sometimes drop a new connection right after the handshake
+ * ("Connection closed by UNKNOWN port 65535"). Retry such failures once.
+ */
+async function runSshRetry(args: string[], stdin: string, timeoutMs: number) {
+  const first = await runSsh(args, stdin, timeoutMs);
+  if (first.code !== 255 || first.stdout !== "") return first;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return runSsh(args, stdin, timeoutMs);
+}
+
 const lastLines = (text: string) => text.trim().split("\n").filter(Boolean).slice(-2).join(" ");
 
 /**
@@ -169,6 +210,66 @@ async function nodeHopArgs(alias: string, knownHosts: string): Promise<string[] 
   return args;
 }
 
+/**
+ * Shell that prints one `MNT node path fstype state ms avail total` line per
+ * path. A path counts as mounted only when it is a mount point in
+ * /proc/mounts, or when its top-level symlinks point into a mount (Alpha:
+ * /data/quokka/ws-db -> /mnt/quokka/...). Link targets are read with plain
+ * `readlink`, which never touches the target filesystem. statfs runs in the background with all fds detached: a broken
+ * Lustre mount leaves it in D state, which no signal (or `timeout`) can end,
+ * so the script reports "hang" after 5 s and leaves the process behind.
+ */
+function mountSnippet(paths: string[]): string {
+  const list = paths.map((path) => `'${path.replace(/'/g, "")}'`).join(" ");
+  return `_mt=$(mktemp -d 2>/dev/null || echo /tmp/.gpumon.$$); mkdir -p "$_mt"
+for p in ${list}; do
+  r="$p"; t=$(awk -v m="$p" '$2==m{print $3; exit}' /proc/mounts)
+  if [ -z "$t" ] && [ -d "$p" ]; then
+    for c in "$p"/*; do
+      [ -L "$c" ] || continue
+      g=$(readlink "$c"); case "$g" in /*) ;; *) continue ;; esac
+      mm=$(awk -v g="$g" '$2!="/" && (g==$2 || index(g, $2"/")==1) && length($2)>length(b) {b=$2; x=$3} END {if (b!="") print b, x}' /proc/mounts)
+      if [ -n "$mm" ]; then r=\${mm% *}; t=\${mm##* }; break; fi
+    done
+  fi
+  st=absent; o=""; s=$(date +%s%N); f="$_mt/$(basename "$p")"
+  if [ -n "$t" ]; then
+    ( stat -f -c '%a %b' "$r" >"$f" 2>/dev/null; echo "rc=$?" >>"$f" ) </dev/null >/dev/null 2>&1 &
+    i=0; while [ $i -lt 50 ] && ! grep -q '^rc=' "$f" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+    if ! grep -q '^rc=' "$f" 2>/dev/null; then st=hang
+    elif grep -q '^rc=0$' "$f"; then st=ok; o=$(head -1 "$f")
+    else st=error; fi
+  fi
+  printf 'MNT\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(hostname -s)" "$p" "\${t:--}" "$st" "$(( ($(date +%s%N)-s)/1000000 ))" "$o" "$r"
+done
+rm -rf "$_mt" 2>/dev/null
+`;
+}
+
+function parseMounts(stdout: string): { node: string | null; mounts: Mount[] } {
+  let node: string | null = null;
+  const mounts: Mount[] = [];
+  for (const line of stdout.split("\n")) {
+    const f = line.split("\t");
+    if (f[0] !== "MNT") continue;
+    node = f[1] ?? node;
+    const [avail, total] = (f[6] ?? "").split(" ").map(Number);
+    const state = f[4];
+    mounts.push({
+      path: f[2] ?? "",
+      fsType: f[3] && f[3] !== "-" ? f[3] : null,
+      mountPoint: f[3] && f[3] !== "-" ? (f[7] ?? null) : null,
+      state: state === "ok" || state === "hang" || state === "error" ? state : "absent",
+      ms: num(f[5]),
+      usedPercent:
+        avail !== undefined && total !== undefined && total > 0 && Number.isFinite(avail)
+          ? Math.round((1 - avail / total) * 100)
+          : null,
+    });
+  }
+  return { node, mounts };
+}
+
 const num = (value: string | undefined) => {
   const parsed = Number(value);
   return value === undefined || value === "" || !Number.isFinite(parsed) ? null : parsed;
@@ -176,7 +277,7 @@ const num = (value: string | undefined) => {
 const time = (value: string | undefined) =>
   value === undefined || value === "" || value === "N/A" || value === "Unknown" ? null : value;
 
-type Parsed = Omit<HostStatus, "checkedAt" | "durationMs"> & { nodesByJob: Record<string, string[]> };
+type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts"> & { nodesByJob: Record<string, string[]> };
 
 function parseGpuCsv(node: string, stdout: string): Gpu[] {
   return stdout
@@ -270,6 +371,12 @@ export default async function plugin(bb: BbPluginApi) {
       description: "How often every tagged SSH host is polled. Minimum 30.",
       default: 120,
     },
+    mountPaths: {
+      type: "string",
+      label: "Workspace filesystems",
+      description: "Comma-separated mount points checked on the login node and every job node.",
+      default: "/data/horse,/data/cat,/data/quokka",
+    },
     sshConfigPath: {
       type: "string",
       label: "SSH config path",
@@ -299,6 +406,7 @@ export default async function plugin(bb: BbPluginApi) {
           durationMs: null,
           jobs: [],
           gpus: [],
+          mounts: [],
         },
     ),
     refreshing: refreshing !== null,
@@ -307,17 +415,24 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function pollHost(alias: string) {
     const started = Date.now();
-    const result = await runSsh([...MUX, ...BASE, alias, "bash -s"], script, 90_000);
+    const paths = parsePaths((await settings.get()).mountPaths);
+    const result = await runSshRetry([...MUX, ...BASE, alias, "bash -s"], `${mountSnippet(paths)}\n${script}`, 90_000);
     const { nodesByJob, ...parsed } = parseOutput(alias, result.stdout);
     const noOutput = !result.stdout.includes("MODE\t");
     if (result.code !== 0 || noOutput) {
       parsed.reachable = !noOutput;
       parsed.error = lastLines(result.stderr) || `ssh exited with ${result.code}`;
     }
-    await readNodeGpus(alias, parsed.jobs, nodesByJob);
+    const login = parseMounts(result.stdout);
+    const mounts: NodeMounts[] =
+      login.mounts.length > 0
+        ? [{ node: login.node ?? "login", role: "login", jobIds: [], mounts: login.mounts, error: null }]
+        : [];
+    mounts.push(...(await readNodes(alias, parsed.jobs, nodesByJob, paths)));
     const previous = statuses.get(alias);
     statuses.set(alias, {
       ...parsed,
+      mounts,
       kind: parsed.kind === "unknown" ? (previous?.kind ?? "unknown") : parsed.kind,
       checkedAt: new Date().toISOString(),
       durationMs: Date.now() - started,
@@ -325,30 +440,45 @@ export default async function plugin(bb: BbPluginApi) {
     bb.realtime.publish(CHANGED, { alias });
   }
 
-  /** nvidia-smi on every node of every running job, in parallel. */
-  async function readNodeGpus(alias: string, jobs: Job[], nodesByJob: Record<string, string[]>) {
-    const targets = jobs.filter((job) => (nodesByJob[job.id]?.length ?? 0) > 0);
-    if (targets.length === 0) return;
+  /**
+   * One ssh per compute node of the running jobs, in parallel: nvidia-smi
+   * for the job GPUs and the workspace mount check. Returns the mount report.
+   */
+  async function readNodes(
+    alias: string,
+    jobs: Job[],
+    nodesByJob: Record<string, string[]>,
+    paths: string[],
+  ): Promise<NodeMounts[]> {
+    const jobsByNode = new Map<string, Job[]>();
+    for (const job of jobs) {
+      for (const node of nodesByJob[job.id] ?? []) jobsByNode.set(node, [...(jobsByNode.get(node) ?? []), job]);
+    }
+    if (jobsByNode.size === 0) return [];
     const hop = await nodeHopArgs(alias, "/tmp/bb-gpumon-known_hosts");
-    await Promise.all(
-      targets.map(async (job) => {
+    const command = `${NODE_QUERY}; ${mountSnippet(paths)}`;
+    const errors = new Map<Job, string[]>();
+    const reports = await Promise.all(
+      [...jobsByNode].map(async ([node, nodeJobs]): Promise<NodeMounts> => {
+        const base = { node, role: "compute" as const, jobIds: nodeJobs.map((job) => job.id) };
         if (typeof hop === "string") {
-          job.error = `cannot reach nodes: ${hop}`;
-          return;
+          for (const job of nodeJobs) errors.set(job, [`cannot reach nodes: ${hop}`]);
+          return { ...base, mounts: [], error: hop };
         }
-        const errors: string[] = [];
-        const perNode = await Promise.all(
-          nodesByJob[job.id]!.map(async (node) => {
-            const out = await runSsh([...hop, node, NODE_QUERY], "", 45_000);
-            const gpus = parseGpuCsv(node, out.stdout);
-            if (gpus.length === 0) errors.push(`${node}: ${lastLines(out.stderr) || "no GPUs reported"}`);
-            return gpus;
-          }),
-        );
-        job.gpus = perNode.flat();
-        if (errors.length > 0) job.error = errors.join("; ");
+        const out = await runSshRetry([...hop, node, command], "", 45_000);
+        const gpus = parseGpuCsv(node, out.stdout);
+        const failure = gpus.length === 0 ? lastLines(out.stderr) || "no GPUs reported" : null;
+        for (const job of nodeJobs) {
+          // A shared node reports every GPU it can see; keep them on the first job only.
+          if (job === nodeJobs[0]) job.gpus.push(...gpus);
+          if (failure) errors.set(job, [...(errors.get(job) ?? []), `${node}: ${failure}`]);
+        }
+        const { mounts } = parseMounts(out.stdout);
+        return { ...base, mounts, error: mounts.length === 0 ? failure ?? "no mount report" : null };
       }),
     );
+    for (const [job, list] of errors) job.error = [...new Set(list)].join("; ");
+    return reports;
   }
 
   function refresh(): Promise<void> {
@@ -416,6 +546,24 @@ export default async function plugin(bb: BbPluginApi) {
     for (const host of snap.hosts) {
       const state = host.checkedAt === null ? "pending" : host.reachable ? "up" : "DOWN";
       lines.push(`${host.alias} [${host.kind}] ${state}${host.error ? ` — ${host.error}` : ""}`);
+      // A filesystem the login node lacks too is not offered on that cluster.
+      const login = host.mounts.find((node) => node.role === "login");
+      const offered = new Set(login?.mounts.filter((m) => m.state !== "absent").map((m) => m.path) ?? []);
+      const broken = host.mounts
+        .map((node) => ({
+          node: node.node,
+          bad: node.mounts
+            .filter((m) => m.state === "hang" || m.state === "error" || (m.state === "absent" && offered.has(m.path)))
+            .map((m) => `${m.path.split("/").pop()}${m.state === "absent" ? "" : ` (${m.state})`}`),
+        }))
+        .filter((entry) => entry.bad.length > 0);
+      if (host.mounts.length > 0) {
+        lines.push(
+          broken.length === 0
+            ? `  workspaces: ok on ${host.mounts.length} node(s) (${[...offered].map((p) => p.split("/").pop()).join(", ")})`
+            : `  workspaces: MISSING ${broken.map((entry) => `${entry.node}: ${entry.bad.join(", ")}`).join("; ")}`,
+        );
+      }
       for (const job of host.jobs) {
         if (job.state === "RUNNING") {
           lines.push(

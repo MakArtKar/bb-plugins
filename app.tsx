@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { Gpu, HostStatus, Job, rpcContract, Snapshot } from "./server";
+import type { Gpu, HostStatus, Job, Mount, NodeMounts, rpcContract, Snapshot } from "./server";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -182,6 +182,129 @@ function JobCard({ job, now }: { job: Job; now: number }) {
   );
 }
 
+type MountVerdict = "ok" | "slow" | "missing" | "hang" | "error" | "na";
+
+const fsName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
+
+/**
+ * A filesystem the login node does not mount either is not offered on this
+ * cluster (cat is Capella-only, quokka Alpha-only), so a compute node without
+ * it is "n/a", not a problem.
+ */
+function mountVerdict(mount: Mount, loginMounts: Mount[] | null): MountVerdict {
+  if (mount.state === "hang") return "hang";
+  if (mount.state === "error") return "error";
+  if (mount.state === "absent") {
+    const onLogin = loginMounts?.find((candidate) => candidate.path === mount.path);
+    return onLogin && onLogin.state !== "absent" ? "missing" : "na";
+  }
+  return (mount.ms ?? 0) > 2000 ? "slow" : "ok";
+}
+
+const BAD: MountVerdict[] = ["missing", "hang", "error"];
+
+/** "c105: horse, cat" lines for every node with a missing or broken filesystem. */
+function mountProblems(host: HostStatus): { node: string; paths: string[] }[] {
+  const login = host.mounts.find((node) => node.role === "login")?.mounts ?? null;
+  return host.mounts
+    .map((node) => ({
+      node: node.node,
+      paths: node.mounts
+        .filter((mount) => BAD.includes(mountVerdict(mount, node.role === "login" ? null : login)))
+        .map((mount) => fsName(mount.path)),
+    }))
+    .filter((entry) => entry.paths.length > 0);
+}
+
+const VERDICT_STYLE: Record<MountVerdict, { label: string; className: string }> = {
+  ok: { label: "✓", className: "text-emerald-600 dark:text-emerald-400" },
+  slow: { label: "slow", className: "text-amber-600 dark:text-amber-400" },
+  missing: { label: "✗ missing", className: "font-medium text-red-600 dark:text-red-400" },
+  hang: { label: "⏳ hangs", className: "font-medium text-red-600 dark:text-red-400" },
+  error: { label: "✗ error", className: "font-medium text-red-600 dark:text-red-400" },
+  na: { label: "—", className: "text-muted-foreground" },
+};
+
+function MountCell({ mount, verdict }: { mount: Mount | undefined; verdict: MountVerdict | null }) {
+  if (!mount || verdict === null) return <td className="px-2 py-1 text-muted-foreground">?</td>;
+  const style = VERDICT_STYLE[verdict];
+  const title = [
+    mount.path,
+    mount.fsType ? `${mount.fsType}${mount.mountPoint && mount.mountPoint !== mount.path ? ` at ${mount.mountPoint}` : ""}` : "not mounted",
+    verdict === "na" ? "not offered on this cluster" : null,
+    mount.ms !== null && mount.state !== "absent" ? `statfs ${mount.ms} ms` : null,
+    mount.usedPercent !== null ? `${mount.usedPercent}% used` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <td className={cn("px-2 py-1 text-center", style.className)} title={title}>
+      {style.label}
+    </td>
+  );
+}
+
+function MountReport({ host }: { host: HostStatus }) {
+  if (host.mounts.length === 0) return null;
+  const paths = [...new Set(host.mounts.flatMap((node) => node.mounts.map((mount) => mount.path)))];
+  const login = host.mounts.find((node) => node.role === "login")?.mounts ?? null;
+  const problems = mountProblems(host);
+  return (
+    <div className="rounded-md border border-border bg-background/50 p-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">Workspaces</span>
+        <span className={cn("text-xs", problems.length > 0 ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}>
+          {problems.length > 0
+            ? `${problems.length} node${problems.length === 1 ? "" : "s"} with missing or broken filesystems`
+            : `all offered filesystems mounted on ${host.mounts.length} node${host.mounts.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-muted-foreground">
+              <th className="px-2 py-1 text-left font-normal">Node</th>
+              <th className="px-2 py-1 text-left font-normal">Jobs</th>
+              {paths.map((path) => (
+                <th key={path} className="px-2 py-1 text-center font-mono font-normal">
+                  {fsName(path)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {host.mounts.map((node: NodeMounts) => (
+              <tr key={node.node}>
+                <td className="px-2 py-1 font-mono">
+                  {node.node}
+                  {node.role === "login" ? <span className="ml-1 text-muted-foreground">(login)</span> : null}
+                </td>
+                <td className="px-2 py-1 font-mono text-muted-foreground">{node.jobIds.join(", ")}</td>
+                {node.error && node.mounts.length === 0 ? (
+                  <td colSpan={paths.length} className="px-2 py-1 text-destructive">
+                    {node.error}
+                  </td>
+                ) : (
+                  paths.map((path) => {
+                    const mount = node.mounts.find((candidate) => candidate.path === path);
+                    return (
+                      <MountCell
+                        key={path}
+                        mount={mount}
+                        verdict={mount ? mountVerdict(mount, node.role === "login" ? null : login) : null}
+                      />
+                    );
+                  })
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 const EXPANDED_KEY = "bb-gpu-monitor:expanded";
 
 /** Expanded host aliases, kept per browser. Hosts start collapsed. */
@@ -229,6 +352,20 @@ function hostSummary(host: HostStatus, now: number): string {
   return parts.join(" · ");
 }
 
+function MountBadge({ host }: { host: HostStatus }) {
+  const problems = mountProblems(host);
+  if (problems.length === 0) return null;
+  const text = problems.map((entry) => `${entry.node}: ${entry.paths.join(", ")}`).join("; ");
+  return (
+    <span
+      className="rounded bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-400"
+      title={`Missing or broken workspaces — ${text}`}
+    >
+      ⚠ workspaces: {problems.length} node{problems.length === 1 ? "" : "s"}
+    </span>
+  );
+}
+
 function HostCard({
   host,
   now,
@@ -269,6 +406,7 @@ function HostCard({
         <span className="min-w-0 truncate text-xs text-muted-foreground">
           {status === "available" ? hostSummary(host, now) : status}
         </span>
+        <MountBadge host={host} />
         <span className="ml-auto text-xs text-muted-foreground">
           {checked ? `checked ${relative(checked, now)}` : ""}
           {host.durationMs !== null ? ` · ${(host.durationMs / 1000).toFixed(1)}s` : ""}
@@ -277,6 +415,7 @@ function HostCard({
       {host.error ? <p className="break-words px-4 pb-3 text-xs text-destructive">{host.error}</p> : null}
       {expanded ? (
         <div className="space-y-3 px-4 pb-4">
+          <MountReport host={host} />
           {host.kind === "cluster" && host.reachable ? (
             <>
               {host.jobs.length === 0 ? <p className="text-sm text-muted-foreground">No jobs in the queue.</p> : null}
