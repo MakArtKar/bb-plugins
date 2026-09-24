@@ -4,7 +4,7 @@
 // `# gpu-monitor` comment is monitored. collect.sh runs on the remote side
 // (`ssh <alias> bash -s`) and prints tab-separated records; this file only
 // parses them. No agent is involved, so polling costs no tokens.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -177,6 +177,12 @@ const NODE_QUERY =
 function runSsh(args: string[], stdin: string, timeoutMs: number) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
     const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"] });
+    // A Mac that idles to sleep in the middle of a login leaves an abandoned
+    // connection, which ZIH sshd counts as a penalty. Hold an idle-sleep
+    // assertion until this ssh exits.
+    if (process.platform === "darwin" && child.pid !== undefined && args[0] !== "-G") {
+      spawn("caffeinate", ["-i", "-w", String(child.pid)], { stdio: "ignore" }).on("error", () => {});
+    }
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -208,7 +214,13 @@ const NOISE = [/^debug\d?:/, /^Connection closed by UNKNOWN port/, /^Connection 
 const lastLines = (text: string) => {
   const lines = text.trim().split("\n").map((line) => line.trim()).filter(Boolean);
   const useful = lines.filter((line) => !NOISE.some((pattern) => pattern.test(line)));
-  return (useful.length > 0 ? useful : lines).slice(-2).join(" ");
+  if (useful.length > 0) return useful.slice(-2).join(" ");
+  // Only debug output and generic trailers: name the step where it stopped.
+  const step = [...lines].reverse().find((line) => /^debug\d?:/.test(line));
+  const tail = lines.filter((line) => !/^debug\d?:/.test(line)).pop() ?? "connection failed";
+  if (!step) return tail;
+  const where = step.replace(/^debug\d?:\s*/, "").replace(/\s+SHA256:\S+.*$/, "").slice(0, 80);
+  return `${/timed out/.test(tail) ? "connection timed out" : "connection closed"} at step: ${where}`;
 };
 
 const clock = (ms: number) => {
@@ -460,11 +472,14 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   /**
-   * Pause per login server (`HostName`), shared by every alias that points to
-   * it. "penalty": sshd refused us; "backoff": a poll failed before any data.
+   * Pauses. Keyed by login server (`HostName`, shared by every alias that
+   * points to it): "penalty" (sshd refused this source address) and "backoff"
+   * (a poll failed before any data). Keyed by alias (`alias:<name>`): "auth"
+   * (the login hung after the key was offered; this account's home or
+   * authorized_keys is unreadable on the ZIH side, other accounts still work).
    * Stored in kv so a plugin reload does not reconnect into a block.
    */
-  type Gate = { until: number; kind: "penalty" | "backoff"; message: string };
+  type Gate = { until: number; kind: "penalty" | "backoff" | "auth"; message: string };
   const gates = new Map<string, Gate>(
     Object.entries((await bb.storage.kv.get<Record<string, Gate>>("gates")) ?? {}),
   );
@@ -487,7 +502,8 @@ export default async function plugin(bb: BbPluginApi) {
    * scheduled means the machine was asleep.
    */
   const HEARTBEAT_MS = 5_000;
-  const WAKE_SETTLE_MS = 20_000;
+  // DarkWake maintenance wakes last 5-30 s: stay idle well past that.
+  const WAKE_SETTLE_MS = 60_000;
   let lastBeat = Date.now();
   let lastWake = 0;
   function noteWake(now: number, sleptMs: number) {
@@ -495,7 +511,8 @@ export default async function plugin(bb: BbPluginApi) {
     // Backoff gates came from failures caused by the sleep; penalty gates are
     // real sshd blocks and stay.
     for (const [key, gate] of gates) if (gate.kind === "backoff") gates.delete(key);
-    failures.clear();
+    // Account-level ("alias:") counters survive: a hung home stays hung.
+    for (const key of failures.keys()) if (!key.startsWith("alias:")) failures.delete(key);
     void saveGates();
     bb.log.info(`woke after ${Math.round(sleptMs / 1000)} s asleep; next poll after ${WAKE_SETTLE_MS / 1000} s`);
   }
@@ -510,6 +527,21 @@ export default async function plugin(bb: BbPluginApi) {
     const now = Date.now();
     return now - lastBeat > HEARTBEAT_MS * 6 || now - lastWake < WAKE_SETTLE_MS;
   };
+  /**
+   * macOS only: is the machine fully awake, not in a DarkWake (no Graphics
+   * capability) and not about to sleep with the lid closed? Both calls are
+   * local and take a few milliseconds.
+   */
+  const fullyAwake = () => {
+    if (process.platform !== "darwin") return true;
+    const state = spawnSync("pmset", ["-g", "systemstate"], { encoding: "utf8", timeout: 3000 }).stdout ?? "";
+    if (state !== "" && !/Capabilities are:.*\bGraphics\b/.test(state)) return false;
+    const lid = spawnSync("ioreg", ["-r", "-k", "AppleClamshellState", "-d", "4"], { encoding: "utf8", timeout: 3000 }).stdout ?? "";
+    return !(/"AppleClamshellState" = Yes/.test(lid) && /"AppleClamshellCausesSleep" = Yes/.test(lid));
+  };
+  /** Safe to open connections now: awake for a while, display on, network up. */
+  const canConnect = () => !settling() && fullyAwake() && networkUp();
+
   /** Any routable local address (IPv4 or global IPv6)? */
   const networkUp = () =>
     Object.values(networkInterfaces())
@@ -545,8 +577,14 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function pollHost(target: Target) {
     const { alias, hostName } = target;
-    const paused = openGate(hostName);
+    const paused = openGate(hostName) ?? openGate(`alias:${alias}`);
     if (paused) return markPaused(alias, paused);
+    // Aliases of one server run in sequence; the machine may start to sleep
+    // between them. Do not start a login that sleep would abandon.
+    if (!canConnect()) {
+      bb.log.info(`poll ${alias} skipped: not fully awake`);
+      return;
+    }
     const started = Date.now();
     const paths = parsePaths((await settings.get()).mountPaths);
     bb.log.info(`poll ${alias} (${hostName})`);
@@ -583,6 +621,29 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.info(`poll ${alias} interrupted by sleep or missing network; not counted`);
       return;
     }
+    const authHung =
+      noOutput &&
+      /Offering public key|Authenticating to/.test(result.stderr) &&
+      !/Authenticated to \S+ \((via proxy|\[)/.test(result.stderr) &&
+      /timed out/.test(result.stderr);
+    if (authHung) {
+      // Each hung login is an abandoned connection that ZIH sshd charges to
+      // the shared source address, so back off this account for a long time.
+      const key = `alias:${alias}`;
+      const count = (failures.get(key) ?? 0) + 1;
+      failures.set(key, count);
+      const until = Date.now() + Math.min(30 * 60_000 * 2 ** (count - 1), 4 * 3600_000);
+      const user = target.user ?? "this account";
+      const gate: Gate = {
+        until,
+        kind: "auth",
+        message: `login as ${user} hangs after the key is offered (ZIH cannot read this account's home or authorized_keys; other accounts are not affected) — paused until ${clock(until)}`,
+      };
+      gates.set(key, gate);
+      await saveGates();
+      bb.log.warn(`${alias}: login hangs at key check; paused until ${clock(until)}`);
+      return markPaused(alias, gate);
+    }
     if (noOutput) {
       // No data at all: likely a connect-phase failure. Give the server a
       // rest instead of reconnecting on the very next cycle.
@@ -608,8 +669,10 @@ export default async function plugin(bb: BbPluginApi) {
       bb.realtime.publish(CHANGED, { alias });
       return;
     }
-    if (failures.delete(hostName) || gates.has(hostName)) {
+    const aliasKey = `alias:${alias}`;
+    if (failures.delete(hostName) || failures.delete(aliasKey) || gates.has(hostName) || gates.has(aliasKey)) {
       gates.delete(hostName);
+      gates.delete(aliasKey);
       await saveGates();
     }
     if (result.code !== 0) parsed.error = lastLines(result.stderr) || `ssh exited with ${result.code}`;
@@ -685,8 +748,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   function refresh(): Promise<void> {
     if (refreshing) return refreshing;
-    if (settling() || !networkUp()) {
-      bb.log.info(settling() ? "skip poll: just woke up" : "skip poll: no network");
+    if (!canConnect()) {
+      bb.log.info(settling() ? "skip poll: just woke up" : !networkUp() ? "skip poll: no network" : "skip poll: DarkWake or lid closed");
       return Promise.resolve();
     }
     refreshing = (async () => {
@@ -830,7 +893,7 @@ export default async function plugin(bb: BbPluginApi) {
       {
         name: "resume",
         summary: "Lift paused servers (penalty or backoff) before their retry time",
-        usage: "bb gpu-monitor resume [<HostName>...]",
+        usage: "bb gpu-monitor resume [<HostName>|<alias>...]",
       },
     ],
     async run(argv) {
@@ -850,7 +913,9 @@ export default async function plugin(bb: BbPluginApi) {
         case "resume": {
           const names = argv.slice(1).filter((arg) => arg !== "--json");
           const lifted = [...gates.keys()].filter(
-            (key) => names.length === 0 || names.some((name) => key === name || key.startsWith(`node:${name}:`)),
+            (key) =>
+              names.length === 0 ||
+              names.some((name) => key === name || key === `alias:${name}` || key.startsWith(`node:${name}:`)),
           );
           for (const key of lifted) gates.delete(key);
           for (const key of lifted) failures.delete(key);
