@@ -6,7 +6,7 @@
 // parses them. No agent is involved, so polling costs no tokens.
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -478,6 +478,49 @@ export default async function plugin(bb: BbPluginApi) {
     return gate && gate.until > Date.now() ? gate : null;
   };
 
+  /**
+   * Sleep detection. The laptop that runs BB sleeps (lid closed, battery):
+   * every master dies, and on wake, including short DarkWake maintenance
+   * wakes, the network needs a few seconds. A poll in that window fails on the
+   * local side (Mac -> jump host) and must neither count toward the backoff
+   * nor be shown as a server problem. A heartbeat that fires much later than
+   * scheduled means the machine was asleep.
+   */
+  const HEARTBEAT_MS = 5_000;
+  const WAKE_SETTLE_MS = 20_000;
+  let lastBeat = Date.now();
+  let lastWake = 0;
+  function noteWake(now: number, sleptMs: number) {
+    lastWake = now;
+    // Backoff gates came from failures caused by the sleep; penalty gates are
+    // real sshd blocks and stay.
+    for (const [key, gate] of gates) if (gate.kind === "backoff") gates.delete(key);
+    failures.clear();
+    void saveGates();
+    bb.log.info(`woke after ${Math.round(sleptMs / 1000)} s asleep; next poll after ${WAKE_SETTLE_MS / 1000} s`);
+  }
+  const heartbeat = setInterval(() => {
+    const now = Date.now();
+    if (now - lastBeat > HEARTBEAT_MS * 6) noteWake(now, now - lastBeat);
+    lastBeat = now;
+  }, HEARTBEAT_MS);
+  bb.onDispose(() => clearInterval(heartbeat));
+  /** True right after a sleep, or when the heartbeat has not caught up yet. */
+  const settling = () => {
+    const now = Date.now();
+    return now - lastBeat > HEARTBEAT_MS * 6 || now - lastWake < WAKE_SETTLE_MS;
+  };
+  /** Any routable local address (IPv4 or global IPv6)? */
+  const networkUp = () =>
+    Object.values(networkInterfaces())
+      .flat()
+      .some(
+        (address) =>
+          address !== undefined &&
+          !address.internal &&
+          (address.family === "IPv4" ? !address.address.startsWith("169.254.") : !address.address.startsWith("fe80")),
+      );
+
   let configArgs: string[] = [];
   const persistSeconds = () => Math.max(1800, intervalSeconds * 3);
 
@@ -524,6 +567,22 @@ export default async function plugin(bb: BbPluginApi) {
     }
     const { nodesByJob, ...parsed } = parseOutput(alias, result.stdout);
     const noOutput = !result.stdout.includes("MODE\t");
+    if (noOutput && (lastWake >= started || settling() || !networkUp())) {
+      // The poll overlapped a sleep or ran without network: a local failure.
+      // Keep the last data and try again on the next cycle, without backoff.
+      const previous = statuses.get(alias);
+      if (previous) {
+        statuses.set(alias, {
+          ...previous,
+          stale: true,
+          retryAt: null,
+          error: "Connection lost while this computer was asleep or offline — reconnecting on the next poll",
+        });
+        bb.realtime.publish(CHANGED, { alias });
+      }
+      bb.log.info(`poll ${alias} interrupted by sleep or missing network; not counted`);
+      return;
+    }
     if (noOutput) {
       // No data at all: likely a connect-phase failure. Give the server a
       // rest instead of reconnecting on the very next cycle.
@@ -626,6 +685,10 @@ export default async function plugin(bb: BbPluginApi) {
 
   function refresh(): Promise<void> {
     if (refreshing) return refreshing;
+    if (settling() || !networkUp()) {
+      bb.log.info(settling() ? "skip poll: just woke up" : "skip poll: no network");
+      return Promise.resolve();
+    }
     refreshing = (async () => {
       const current = await settings.get();
       intervalSeconds = Math.max(30, current.intervalSeconds);
@@ -685,13 +748,21 @@ export default async function plugin(bb: BbPluginApi) {
           aborted,
         ]);
         if (signal.aborted) return;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, intervalSeconds * 1000);
-          signal.addEventListener("abort", () => {
-            clearTimeout(timer);
-            resolve();
-          }, { once: true });
-        });
+        // Wait in heartbeat steps by wall clock: after a sleep, poll as soon
+        // as the network has settled instead of waiting a full interval.
+        const cycleEnd = Date.now();
+        const due = cycleEnd + intervalSeconds * 1000;
+        while (!signal.aborted) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, HEARTBEAT_MS);
+            signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
+          if (settling()) continue;
+          if (lastWake > cycleEnd || Date.now() >= due) break;
+        }
       }
     },
   });
