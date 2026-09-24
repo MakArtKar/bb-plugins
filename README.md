@@ -13,3 +13,9 @@ Mark a host for monitoring with a `# gpu-monitor` line in its `Host` block of
 The server polls every host on an interval (default 120 s) with `collect.sh`
 over `ssh <alias> bash -s`. No agent runs, so polling uses no tokens.
 Agents can read the cached result with `bb gpu-monitor status`.
+
+SSH connections are multiplexed per alias and kept for at least 30 min, so a
+normal poll opens no new connections. Aliases that share a `HostName` are
+polled one after another. A `PerSourcePenalties` refusal from ZIH sshd pauses
+that server for 10 min; other failures back off exponentially. See
+`skills/gpu-monitor/SKILL.md`.

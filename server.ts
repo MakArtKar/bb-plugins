@@ -75,6 +75,10 @@ const hostSchema = z.object({
   gpus: z.array(gpuSchema),
   /** Workspace filesystem report: the login node first, then job nodes. */
   mounts: z.array(nodeMountsSchema),
+  /** True while the host is paused and the data comes from an earlier poll. */
+  stale: z.boolean(),
+  /** When a paused host is polled again (penalty block or backoff). */
+  retryAt: z.string().nullable(),
 });
 export type HostStatus = z.infer<typeof hostSchema>;
 
@@ -143,10 +147,30 @@ async function discoverHosts(path: string, seen = new Set<string>()): Promise<st
   return found;
 }
 
-// One multiplexed connection per login alias, shared by the collector and
-// by every compute-node hop. ControlPath must stay short (macOS: 104 bytes).
-const MUX = ["-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/bb-gpumon-%C", "-o", "ControlPersist=300"];
+/**
+ * One multiplexed connection per login alias, shared by the collector and by
+ * every compute-node hop. ZIH login sshd (OpenSSH 9.9) penalizes a source
+ * address for connections dropped before login (PerSourcePenalties), and all
+ * aliases reach ZIH from one address, so a master must outlive the longest
+ * poll cycle: a new connection per cycle is what gets the address blocked.
+ * ControlPath must stay short (macOS: 104 bytes).
+ */
+const mux = (persistSeconds: number) => [
+  "-o",
+  "ControlMaster=auto",
+  "-o",
+  "ControlPath=/tmp/bb-gpumon-%C",
+  "-o",
+  `ControlPersist=${persistSeconds}`,
+];
 const BASE = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-T"];
+/**
+ * OpenSSH clients before 9.8 log the pre-banner refusal line only at debug
+ * level ("debug1: kex_exchange_identification: banner line 0: Not allowed at
+ * this time"); without it the error reads "Connection closed by remote host".
+ * The stderr is parsed in memory only.
+ */
+const DIAG = ["-o", "LogLevel=DEBUG1"];
 const NODE_QUERY =
   "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits";
 
@@ -173,37 +197,57 @@ function runSsh(args: string[], stdin: string, timeoutMs: number) {
   });
 }
 
-/**
- * ZIH login nodes sometimes drop a new connection right after the handshake
- * ("Connection closed by UNKNOWN port 65535"). Retry such failures once.
- */
-async function runSshRetry(args: string[], stdin: string, timeoutMs: number) {
-  const first = await runSsh(args, stdin, timeoutMs);
-  if (first.code !== 255 || first.stdout !== "") return first;
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  return runSsh(args, stdin, timeoutMs);
-}
+/** sshd PerSourcePenalties refusal: `kex_exchange_identification: banner line 0: Not allowed at this time`. */
+const PENALTY = /Not allowed at this time/i;
+/** OpenSSH lifts a PerSourcePenalties block after at most 10 minutes. */
+const PENALTY_MS = 10 * 60_000;
 
-const lastLines = (text: string) => text.trim().split("\n").filter(Boolean).slice(-2).join(" ");
+// ssh's generic trailer hides the real cause on the line above it.
+const NOISE = [/^debug\d?:/, /^Connection closed by UNKNOWN port/, /^Connection to UNKNOWN port \d+ timed out/, /^Pseudo-terminal will not be allocated/, /^Warning: Permanently added/];
 
-/**
- * SSH options that reach a compute node through the login alias. The user
- * and keys come from the alias' own config (`ssh -G`). pam_slurm_adopt puts
- * the session into the job's extern step, which sees all of the job's GPUs.
- */
-async function nodeHopArgs(alias: string, knownHosts: string): Promise<string[] | string> {
-  const resolved = await runSsh(["-G", alias], "", 10_000);
+const lastLines = (text: string) => {
+  const lines = text.trim().split("\n").map((line) => line.trim()).filter(Boolean);
+  const useful = lines.filter((line) => !NOISE.some((pattern) => pattern.test(line)));
+  return (useful.length > 0 ? useful : lines).slice(-2).join(" ");
+};
+
+const clock = (ms: number) => {
+  const date = new Date(ms);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+};
+
+const penaltyMessage = (until: number) =>
+  `ZIH sshd temporarily blocks this source address (PerSourcePenalties, up to 10 min) — retry after ${clock(until)}`;
+
+type Target = { alias: string; hostName: string; user: string | null; identityFiles: string[] };
+
+/** Resolve an alias with `ssh -G` (local only, no connection). */
+async function resolveTarget(alias: string, configArgs: string[]): Promise<Target | string> {
+  const resolved = await runSsh([...configArgs, "-G", alias], "", 10_000);
   if (resolved.code !== 0) return lastLines(resolved.stderr) || "ssh -G failed";
-  const args = [...BASE, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new"];
-  args.push("-o", `UserKnownHostsFile=${knownHosts}`);
+  const target: Target = { alias, hostName: alias, user: null, identityFiles: [] };
   for (const line of resolved.stdout.split("\n")) {
     const [key, ...rest] = line.trim().split(" ");
     const value = rest.join(" ");
-    if (key === "user") args.push("-l", value);
-    if (key === "identityfile") args.push("-i", value.replace(/^~/, homedir()));
+    if (key === "hostname") target.hostName = value;
+    if (key === "user") target.user = value;
+    if (key === "identityfile") target.identityFiles.push(value.replace(/^~/, homedir()));
   }
+  return target;
+}
+
+/**
+ * SSH options that reach a compute node through the login alias, with the
+ * alias' user and keys. pam_slurm_adopt puts the session into the job's
+ * extern step, which sees all of the job's GPUs.
+ */
+function nodeHopArgs(target: Target, configArgs: string[], persistSeconds: number, knownHosts: string): string[] {
+  const args = [...BASE, ...DIAG, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new"];
+  args.push("-o", `UserKnownHostsFile=${knownHosts}`);
+  if (target.user) args.push("-l", target.user);
+  for (const file of target.identityFiles) args.push("-i", file);
   // %%C reaches the inner ssh as %C, so the hop reuses the alias' master.
-  const proxy = ["ssh", ...MUX, ...BASE, "-W", "%h:%p", alias]
+  const proxy = ["ssh", ...configArgs, ...mux(persistSeconds), ...BASE, "-W", "%h:%p", target.alias]
     .map((part) => part.replace(/%C/g, "%%C"))
     .join(" ");
   args.push("-o", `ProxyCommand=${proxy}`);
@@ -277,7 +321,7 @@ const num = (value: string | undefined) => {
 const time = (value: string | undefined) =>
   value === undefined || value === "" || value === "N/A" || value === "Unknown" ? null : value;
 
-type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts"> & { nodesByJob: Record<string, string[]> };
+type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts" | "stale" | "retryAt"> & { nodesByJob: Record<string, string[]> };
 
 function parseGpuCsv(node: string, stdout: string): Gpu[] {
   return stdout
@@ -407,28 +451,115 @@ export default async function plugin(bb: BbPluginApi) {
           jobs: [],
           gpus: [],
           mounts: [],
+          stale: false,
+          retryAt: null,
         },
     ),
     refreshing: refreshing !== null,
     intervalSeconds,
   });
 
-  async function pollHost(alias: string) {
+  /**
+   * Pause per login server (`HostName`), shared by every alias that points to
+   * it. "penalty": sshd refused us; "backoff": a poll failed before any data.
+   * Stored in kv so a plugin reload does not reconnect into a block.
+   */
+  type Gate = { until: number; kind: "penalty" | "backoff"; message: string };
+  const gates = new Map<string, Gate>(
+    Object.entries((await bb.storage.kv.get<Record<string, Gate>>("gates")) ?? {}),
+  );
+  const failures = new Map<string, number>();
+  const saveGates = async () => {
+    for (const [key, gate] of gates) if (gate.until <= Date.now()) gates.delete(key);
+    await bb.storage.kv.set("gates", Object.fromEntries(gates));
+  };
+  const openGate = (key: string) => {
+    const gate = gates.get(key);
+    return gate && gate.until > Date.now() ? gate : null;
+  };
+
+  let configArgs: string[] = [];
+  const persistSeconds = () => Math.max(1800, intervalSeconds * 3);
+
+  /** Keep the last known data, marked stale, with the reason and retry time. */
+  function markPaused(alias: string, gate: Gate) {
+    const previous = statuses.get(alias);
+    statuses.set(alias, {
+      alias,
+      kind: previous?.kind ?? "unknown",
+      reachable: previous?.reachable ?? false,
+      checkedAt: previous?.checkedAt ?? null,
+      durationMs: previous?.durationMs ?? null,
+      jobs: previous?.jobs ?? [],
+      gpus: previous?.gpus ?? [],
+      mounts: previous?.mounts ?? [],
+      error: gate.message,
+      stale: true,
+      retryAt: new Date(gate.until).toISOString(),
+    });
+    bb.realtime.publish(CHANGED, { alias });
+  }
+
+  async function pollHost(target: Target) {
+    const { alias, hostName } = target;
+    const paused = openGate(hostName);
+    if (paused) return markPaused(alias, paused);
     const started = Date.now();
     const paths = parsePaths((await settings.get()).mountPaths);
-    const result = await runSshRetry([...MUX, ...BASE, alias, "bash -s"], `${mountSnippet(paths)}\n${script}`, 90_000);
+    bb.log.info(`poll ${alias} (${hostName})`);
+    // No retry on failure: every abandoned connection adds to the sshd
+    // penalty. The backoff below decides when to try again.
+    const result = await runSsh(
+      [...configArgs, ...mux(persistSeconds()), ...BASE, ...DIAG, alias, "bash -s"],
+      `${mountSnippet(paths)}\n${script}`,
+      90_000,
+    );
+    if (PENALTY.test(result.stderr)) {
+      const until = Date.now() + PENALTY_MS;
+      const gate: Gate = { until, kind: "penalty", message: penaltyMessage(until) };
+      gates.set(hostName, gate);
+      await saveGates();
+      bb.log.warn(`${hostName} refuses connections (PerSourcePenalties); paused until ${clock(until)}`);
+      return markPaused(alias, gate);
+    }
     const { nodesByJob, ...parsed } = parseOutput(alias, result.stdout);
     const noOutput = !result.stdout.includes("MODE\t");
-    if (result.code !== 0 || noOutput) {
-      parsed.reachable = !noOutput;
-      parsed.error = lastLines(result.stderr) || `ssh exited with ${result.code}`;
+    if (noOutput) {
+      // No data at all: likely a connect-phase failure. Give the server a
+      // rest instead of reconnecting on the very next cycle.
+      const count = (failures.get(hostName) ?? 0) + 1;
+      failures.set(hostName, count);
+      const until = Date.now() + Math.min(intervalSeconds * 1000 * 2 ** count, 30 * 60_000);
+      const reason = lastLines(result.stderr) || `ssh exited with ${result.code}`;
+      const gate: Gate = { until, kind: "backoff", message: `${reason} — next attempt after ${clock(until)}` };
+      gates.set(hostName, gate);
+      await saveGates();
+      const previous = statuses.get(alias);
+      statuses.set(alias, {
+        ...parsed,
+        kind: previous?.kind ?? "unknown",
+        reachable: false,
+        error: gate.message,
+        mounts: [],
+        checkedAt: new Date().toISOString(),
+        durationMs: Date.now() - started,
+        stale: false,
+        retryAt: new Date(until).toISOString(),
+      });
+      bb.realtime.publish(CHANGED, { alias });
+      return;
     }
+    if (failures.delete(hostName) || gates.has(hostName)) {
+      gates.delete(hostName);
+      await saveGates();
+    }
+    if (result.code !== 0) parsed.error = lastLines(result.stderr) || `ssh exited with ${result.code}`;
     const login = parseMounts(result.stdout);
     const mounts: NodeMounts[] =
       login.mounts.length > 0
         ? [{ node: login.node ?? "login", role: "login", jobIds: [], mounts: login.mounts, error: null }]
         : [];
-    mounts.push(...(await readNodes(alias, parsed.jobs, nodesByJob, paths)));
+    mounts.push(...(await readNodes(target, parsed.jobs, nodesByJob, paths)));
     const previous = statuses.get(alias);
     statuses.set(alias, {
       ...parsed,
@@ -436,16 +567,21 @@ export default async function plugin(bb: BbPluginApi) {
       kind: parsed.kind === "unknown" ? (previous?.kind ?? "unknown") : parsed.kind,
       checkedAt: new Date().toISOString(),
       durationMs: Date.now() - started,
+      stale: false,
+      retryAt: null,
     });
     bb.realtime.publish(CHANGED, { alias });
+    bb.log.info(`poll ${alias} done in ${Date.now() - started} ms`);
   }
 
   /**
    * One ssh per compute node of the running jobs, in parallel: nvidia-smi
    * for the job GPUs and the workspace mount check. Returns the mount report.
+   * The hops ride the alias' master; a refusal here comes from the compute
+   * node (source: the login node), so the pause is keyed by the node name.
    */
   async function readNodes(
-    alias: string,
+    target: Target,
     jobs: Job[],
     nodesByJob: Record<string, string[]>,
     paths: string[],
@@ -455,28 +591,35 @@ export default async function plugin(bb: BbPluginApi) {
       for (const node of nodesByJob[job.id] ?? []) jobsByNode.set(node, [...(jobsByNode.get(node) ?? []), job]);
     }
     if (jobsByNode.size === 0) return [];
-    const hop = await nodeHopArgs(alias, "/tmp/bb-gpumon-known_hosts");
+    const hop = nodeHopArgs(target, configArgs, persistSeconds(), "/tmp/bb-gpumon-known_hosts");
     const command = `${NODE_QUERY}; ${mountSnippet(paths)}`;
     const errors = new Map<Job, string[]>();
+    let gatesChanged = false;
     const reports = await Promise.all(
       [...jobsByNode].map(async ([node, nodeJobs]): Promise<NodeMounts> => {
         const base = { node, role: "compute" as const, jobIds: nodeJobs.map((job) => job.id) };
-        if (typeof hop === "string") {
-          for (const job of nodeJobs) errors.set(job, [`cannot reach nodes: ${hop}`]);
-          return { ...base, mounts: [], error: hop };
+        const key = `node:${target.hostName}:${node}`;
+        const paused = openGate(key);
+        const out = paused ? null : await runSsh([...hop, node, command], "", 45_000);
+        let failure: string | null = paused?.message ?? null;
+        if (out && PENALTY.test(out.stderr)) {
+          const until = Date.now() + PENALTY_MS;
+          gates.set(key, { until, kind: "penalty", message: penaltyMessage(until) });
+          gatesChanged = true;
+          failure = penaltyMessage(until);
         }
-        const out = await runSshRetry([...hop, node, command], "", 45_000);
-        const gpus = parseGpuCsv(node, out.stdout);
-        const failure = gpus.length === 0 ? lastLines(out.stderr) || "no GPUs reported" : null;
+        const gpus = out && !failure ? parseGpuCsv(node, out.stdout) : [];
+        if (out && !failure && gpus.length === 0) failure = lastLines(out.stderr) || "no GPUs reported";
         for (const job of nodeJobs) {
           // A shared node reports every GPU it can see; keep them on the first job only.
           if (job === nodeJobs[0]) job.gpus.push(...gpus);
           if (failure) errors.set(job, [...(errors.get(job) ?? []), `${node}: ${failure}`]);
         }
-        const { mounts } = parseMounts(out.stdout);
+        const mounts = out && !paused ? parseMounts(out.stdout).mounts : [];
         return { ...base, mounts, error: mounts.length === 0 ? failure ?? "no mount report" : null };
       }),
     );
+    if (gatesChanged) await saveGates();
     for (const [job, list] of errors) job.error = [...new Set(list)].join("; ");
     return reports;
   }
@@ -488,10 +631,33 @@ export default async function plugin(bb: BbPluginApi) {
       intervalSeconds = Math.max(30, current.intervalSeconds);
       const raw = current.sshConfigPath.trim() || "~/.ssh/config";
       const path = raw.startsWith("~") ? join(homedir(), raw.slice(1)) : raw;
+      configArgs = path === join(homedir(), ".ssh", "config") ? [] : ["-F", path];
       order = await discoverHosts(path);
       for (const alias of statuses.keys()) if (!order.includes(alias)) statuses.delete(alias);
       bb.realtime.publish(CHANGED, {});
-      await Promise.all(order.map((alias) => pollHost(alias)));
+      // Aliases that share a HostName hit the same sshd and the same penalty
+      // counter: poll them one after another. Different servers stay parallel.
+      const groups = new Map<string, Target[]>();
+      for (const alias of order) {
+        const target = await resolveTarget(alias, configArgs);
+        if (typeof target === "string") {
+          statuses.set(alias, {
+            ...(statuses.get(alias) ?? { kind: "unknown", checkedAt: null, durationMs: null, jobs: [], gpus: [], mounts: [] }),
+            alias,
+            reachable: false,
+            error: target,
+            stale: false,
+            retryAt: null,
+          });
+          continue;
+        }
+        groups.set(target.hostName, [...(groups.get(target.hostName) ?? []), target]);
+      }
+      await Promise.all(
+        [...groups.values()].map(async (targets) => {
+          for (const target of targets) await pollHost(target);
+        }),
+      );
     })().finally(() => {
       refreshing = null;
       bb.realtime.publish(CHANGED, {});
@@ -544,7 +710,8 @@ export default async function plugin(bb: BbPluginApi) {
     };
     const lines: string[] = [];
     for (const host of snap.hosts) {
-      const state = host.checkedAt === null ? "pending" : host.reachable ? "up" : "DOWN";
+      const state =
+        host.checkedAt === null && !host.stale ? "pending" : host.stale ? "PAUSED" : host.reachable ? "up" : "DOWN";
       lines.push(`${host.alias} [${host.kind}] ${state}${host.error ? ` — ${host.error}` : ""}`);
       // A filesystem the login node lacks too is not offered on that cluster.
       const login = host.mounts.find((node) => node.role === "login");
@@ -589,6 +756,11 @@ export default async function plugin(bb: BbPluginApi) {
       { name: "status", summary: "Print the latest snapshot", usage: "bb gpu-monitor status [--json]" },
       { name: "refresh", summary: "Poll every host now, then print", usage: "bb gpu-monitor refresh [--json]" },
       { name: "hosts", summary: "List hosts tagged in the SSH config", usage: "bb gpu-monitor hosts" },
+      {
+        name: "resume",
+        summary: "Lift paused servers (penalty or backoff) before their retry time",
+        usage: "bb gpu-monitor resume [<HostName>...]",
+      },
     ],
     async run(argv) {
       const json = argv.includes("--json");
@@ -604,12 +776,22 @@ export default async function plugin(bb: BbPluginApi) {
         case "refresh":
           await refresh();
           return print(snapshot());
+        case "resume": {
+          const names = argv.slice(1).filter((arg) => arg !== "--json");
+          const lifted = [...gates.keys()].filter(
+            (key) => names.length === 0 || names.some((name) => key === name || key.startsWith(`node:${name}:`)),
+          );
+          for (const key of lifted) gates.delete(key);
+          for (const key of lifted) failures.delete(key);
+          await saveGates();
+          return { exitCode: 0, stdout: lifted.length > 0 ? `Resumed: ${lifted.join(", ")}` : "Nothing paused." };
+        }
         case "hosts":
           return { exitCode: 0, stdout: order.join("\n") || "(none)" };
       }
       return {
         exitCode: 1,
-        stderr: "Usage: bb gpu-monitor [status|refresh|hosts] [--json]",
+        stderr: "Usage: bb gpu-monitor [status|refresh|hosts|resume] [--json]",
       };
     },
   });

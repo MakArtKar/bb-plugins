@@ -378,8 +378,14 @@ function HostCard({
   onToggle: () => void;
 }) {
   const checked = host.checkedAt === null ? null : new Date(host.checkedAt);
-  const status =
-    host.checkedAt === null ? "checking" : host.reachable ? "available" : "unavailable";
+  const status = host.stale
+    ? "paused"
+    : host.checkedAt === null
+      ? "checking"
+      : host.reachable
+        ? "available"
+        : "unavailable";
+  const retryAt = host.retryAt === null ? null : new Date(host.retryAt);
   const running = host.jobs.filter((job) => job.state === "RUNNING");
   const waiting = host.jobs.filter((job) => job.state !== "RUNNING");
   return (
@@ -397,22 +403,45 @@ function HostCard({
         <span
           className={cn(
             "size-2.5 rounded-full",
-            status === "available" ? "bg-emerald-500" : status === "unavailable" ? "bg-red-500" : "animate-pulse bg-muted-foreground",
+            status === "available"
+              ? "bg-emerald-500"
+              : status === "unavailable"
+                ? "bg-red-500"
+                : status === "paused"
+                  ? "bg-amber-500"
+                  : "animate-pulse bg-muted-foreground",
           )}
           aria-label={status}
         />
         <span className="font-mono text-sm font-semibold">{host.alias}</span>
         <span className="rounded border border-border px-1.5 text-[11px] text-muted-foreground">{host.kind}</span>
         <span className="min-w-0 truncate text-xs text-muted-foreground">
-          {status === "available" ? hostSummary(host, now) : status}
+          {status === "available" || (status === "paused" && host.reachable) ? hostSummary(host, now) : status}
         </span>
         <MountBadge host={host} />
+        {host.stale ? (
+          <span
+            className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+            title="Polling is paused for this login server; the data below is from the last successful poll."
+          >
+            paused{retryAt ? ` until ${absolute(retryAt).split(", ").pop()}` : ""} · last data
+          </span>
+        ) : null}
         <span className="ml-auto text-xs text-muted-foreground">
           {checked ? `checked ${relative(checked, now)}` : ""}
           {host.durationMs !== null ? ` · ${(host.durationMs / 1000).toFixed(1)}s` : ""}
         </span>
       </button>
-      {host.error ? <p className="break-words px-4 pb-3 text-xs text-destructive">{host.error}</p> : null}
+      {host.error ? (
+        <p
+          className={cn(
+            "break-words px-4 pb-3 text-xs",
+            host.stale ? "text-amber-600 dark:text-amber-400" : "text-destructive",
+          )}
+        >
+          {host.error}
+        </p>
+      ) : null}
       {expanded ? (
         <div className="space-y-3 px-4 pb-4">
           <MountReport host={host} />

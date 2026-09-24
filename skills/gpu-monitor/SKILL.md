@@ -13,6 +13,8 @@ cached result; do not SSH to hosts yourself for this information.
 - `bb gpu-monitor status` — latest snapshot as compact text (cheap, no SSH).
 - `bb gpu-monitor refresh` — poll all hosts now (takes a few seconds), then print.
 - `bb gpu-monitor hosts` — list monitored SSH aliases.
+- `bb gpu-monitor resume [<HostName>...]` — lift paused servers before their
+  retry time. Use it only after the cause is gone (see below).
 - Add `--json` for the full structured snapshot.
 
 ## Add or remove a host
@@ -37,6 +39,26 @@ non-interactively (`BatchMode=yes`, key auth).
 
 Do not use `srun --overlap ... nvidia-smi` to read job GPUs on ZIH clusters:
 the overlap step gets one GPU fewer (7 of 8).
+
+## Connection policy (ZIH sshd penalties)
+
+ZIH login nodes run OpenSSH 9.9 with `PerSourcePenalties`: connections
+dropped before login add penalty time per source address, and at 15 s the
+address is refused for up to 10 min (`kex_exchange_identification: banner
+line 0: Not allowed at this time`). With `ProxyJump hetzner`, every alias
+reaches ZIH from the same address. The plugin therefore:
+
+- keeps one multiplexed master per alias (`ControlPersist` ≥ 30 min, longer
+  than any poll cycle), so normal polling opens no new connections;
+- polls aliases with the same `HostName` one after another;
+- never retries a failed connection in the same cycle;
+- on a penalty refusal, pauses that `HostName` for 10 min for all aliases
+  and shows the last known data marked "paused";
+- after a failure with no data, backs off exponentially (at least one
+  skipped cycle, at most 30 min).
+
+Do not probe a paused login node yourself with ssh or a bare TCP connect:
+each dropped attempt adds penalty time and extends the block.
 
 ## Workspace mounts
 
