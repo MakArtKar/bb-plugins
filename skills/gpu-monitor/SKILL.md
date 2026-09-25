@@ -5,13 +5,16 @@ description: Read GPU host and Slurm job status collected by the GPU Monitor plu
 
 # GPU Monitor
 
-The plugin polls every monitored host over SSH in the background. Read the
-cached result; do not SSH to hosts yourself for this information.
+The plugin polls the monitored hosts over SSH only on request: the Refresh
+button on the GPUs page or `bb gpu-monitor refresh`. There is no background
+polling. Read the cached result first; do not SSH to hosts yourself for this
+information, and refresh only when the user wants current data.
 
 ## Commands
 
-- `bb gpu-monitor status` — latest snapshot as compact text (cheap, no SSH).
+- `bb gpu-monitor status` — last snapshot as compact text, with its time (no SSH).
 - `bb gpu-monitor refresh` — poll all hosts now (takes a few seconds), then print.
+  Paused servers and accounts are skipped until their retry time.
 - `bb gpu-monitor hosts` — list monitored SSH aliases.
 - `bb gpu-monitor resume [<HostName>...]` — lift paused servers before their
   retry time. Use it only after the cause is gone (see below).
@@ -48,14 +51,19 @@ address is refused for up to 10 min (`kex_exchange_identification: banner
 line 0: Not allowed at this time`). With `ProxyJump hetzner`, every alias
 reaches ZIH from the same address. The plugin therefore:
 
-- keeps one multiplexed master per alias (`ControlPersist` ≥ 30 min, longer
-  than any poll cycle), so normal polling opens no new connections;
+- polls only on request, never unattended;
+- keeps one multiplexed master per alias for 30 min after use, so repeated
+  refreshes open no new connections;
+- connects only when the Mac is fully awake (not DarkWake, lid not closing
+  into sleep) and online, and holds `caffeinate -i` while ssh runs;
 - polls aliases with the same `HostName` one after another;
 - never retries a failed connection in the same cycle;
 - on a penalty refusal, pauses that `HostName` for 10 min for all aliases
   and shows the last known data marked "paused";
-- after a failure with no data, backs off exponentially (at least one
-  skipped cycle, at most 30 min).
+- after a failure with no data, backs off exponentially (4 min up to 30 min);
+- when a login hangs after the key offer (the account's home or
+  authorized_keys is unreadable at ZIH), pauses only that alias: 30 min,
+  doubling up to 4 h. Other accounts on the same server keep working.
 
 Do not probe a paused login node yourself with ssh or a bare TCP connect:
 each dropped attempt adds penalty time and extends the block.
@@ -76,5 +84,4 @@ only; quokka: Alpha only) and is not reported. The status line
 `bb plugin config gpu-monitor set mountPaths /data/horse,/data/cat,/data/quokka`
 — filesystems to check.
 
-`bb plugin config gpu-monitor set intervalSeconds 120` — poll interval (min 30).
 `bb plugin config gpu-monitor set sshConfigPath ~/.ssh/config` — config to scan.

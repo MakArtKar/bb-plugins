@@ -4,6 +4,10 @@
 // `# gpu-monitor` comment is monitored. collect.sh runs on the remote side
 // (`ssh <alias> bash -s`) and prints tab-separated records; this file only
 // parses them. No agent is involved, so polling costs no tokens.
+//
+// There is no background polling: hosts are polled only when the user presses
+// Refresh (or runs `bb gpu-monitor refresh`). Unattended polling from a laptop
+// that sleeps and wakes kept tripping ZIH sshd PerSourcePenalties.
 import { spawn, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir, networkInterfaces } from "node:os";
@@ -85,7 +89,10 @@ export type HostStatus = z.infer<typeof hostSchema>;
 const snapshotSchema = z.object({
   hosts: z.array(hostSchema),
   refreshing: z.boolean(),
-  intervalSeconds: z.number(),
+  /** When the last manual refresh started; null before the first one. */
+  lastRefreshAt: z.string().nullable(),
+  /** Why the last refresh request did not run, e.g. no network. */
+  notice: z.string().nullable(),
 });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 
@@ -421,12 +428,6 @@ function parseOutput(alias: string, stdout: string): Parsed {
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
-    intervalSeconds: {
-      type: "number",
-      label: "Refresh interval (seconds)",
-      description: "How often every tagged SSH host is polled. Minimum 30.",
-      default: 120,
-    },
     mountPaths: {
       type: "string",
       label: "Workspace filesystems",
@@ -445,10 +446,17 @@ export default async function plugin(bb: BbPluginApi) {
   const script = await readFile(join(pluginDir, "collect.sh"), "utf8").catch(() =>
     readFile(join(pluginDir, "..", "collect.sh"), "utf8"),
   );
-  const statuses = new Map<string, HostStatus>();
-  let order: string[] = [];
+  // The last snapshot survives plugin reloads, so the page is not empty until
+  // the next manual refresh.
+  type Saved = { order: string[]; statuses: HostStatus[]; lastRefreshAt: string | null };
+  const saved = await bb.storage.kv.get<Saved>("snapshot");
+  const statuses = new Map<string, HostStatus>((saved?.statuses ?? []).map((status) => [status.alias, status]));
+  let order: string[] = saved?.order ?? [];
+  let lastRefreshAt: string | null = saved?.lastRefreshAt ?? null;
+  let notice: string | null = null;
   let refreshing: Promise<void> | null = null;
-  let intervalSeconds = 120;
+  /** Base of the exponential backoff after a failed connection. */
+  const BACKOFF_BASE_MS = 120_000;
 
   const snapshot = (): Snapshot => ({
     hosts: order.map(
@@ -468,7 +476,8 @@ export default async function plugin(bb: BbPluginApi) {
         },
     ),
     refreshing: refreshing !== null,
-    intervalSeconds,
+    lastRefreshAt,
+    notice,
   });
 
   /**
@@ -539,8 +548,8 @@ export default async function plugin(bb: BbPluginApi) {
     const lid = spawnSync("ioreg", ["-r", "-k", "AppleClamshellState", "-d", "4"], { encoding: "utf8", timeout: 3000 }).stdout ?? "";
     return !(/"AppleClamshellState" = Yes/.test(lid) && /"AppleClamshellCausesSleep" = Yes/.test(lid));
   };
-  /** Safe to open connections now: awake for a while, display on, network up. */
-  const canConnect = () => !settling() && fullyAwake() && networkUp();
+  /** Safe to open connections now: fully awake and online. */
+  const canConnect = () => fullyAwake() && networkUp();
 
   /** Any routable local address (IPv4 or global IPv6)? */
   const networkUp = () =>
@@ -554,7 +563,8 @@ export default async function plugin(bb: BbPluginApi) {
       );
 
   let configArgs: string[] = [];
-  const persistSeconds = () => Math.max(1800, intervalSeconds * 3);
+  // Masters stay 30 min after the last use, so repeated refreshes reuse them.
+  const persistSeconds = () => 1800;
 
   /** Keep the last known data, marked stale, with the reason and retry time. */
   function markPaused(alias: string, gate: Gate) {
@@ -649,7 +659,7 @@ export default async function plugin(bb: BbPluginApi) {
       // rest instead of reconnecting on the very next cycle.
       const count = (failures.get(hostName) ?? 0) + 1;
       failures.set(hostName, count);
-      const until = Date.now() + Math.min(intervalSeconds * 1000 * 2 ** count, 30 * 60_000);
+      const until = Date.now() + Math.min(BACKOFF_BASE_MS * 2 ** count, 30 * 60_000);
       const reason = lastLines(result.stderr) || `ssh exited with ${result.code}`;
       const gate: Gate = { until, kind: "backoff", message: `${reason} — next attempt after ${clock(until)}` };
       gates.set(hostName, gate);
@@ -749,12 +759,17 @@ export default async function plugin(bb: BbPluginApi) {
   function refresh(): Promise<void> {
     if (refreshing) return refreshing;
     if (!canConnect()) {
-      bb.log.info(settling() ? "skip poll: just woke up" : !networkUp() ? "skip poll: no network" : "skip poll: DarkWake or lid closed");
+      notice = !networkUp()
+        ? "Not refreshed: this computer has no network."
+        : "Not refreshed: this computer is asleep or its lid is closed.";
+      bb.log.info(notice);
+      bb.realtime.publish(CHANGED, {});
       return Promise.resolve();
     }
+    notice = null;
+    lastRefreshAt = new Date().toISOString();
     refreshing = (async () => {
       const current = await settings.get();
-      intervalSeconds = Math.max(30, current.intervalSeconds);
       const raw = current.sshConfigPath.trim() || "~/.ssh/config";
       const path = raw.startsWith("~") ? join(homedir(), raw.slice(1)) : raw;
       configArgs = path === join(homedir(), ".ssh", "config") ? [] : ["-F", path];
@@ -784,8 +799,11 @@ export default async function plugin(bb: BbPluginApi) {
           for (const target of targets) await pollHost(target);
         }),
       );
-    })().finally(() => {
+    })().finally(async () => {
       refreshing = null;
+      await bb.storage.kv
+        .set("snapshot", { order, statuses: order.flatMap((alias) => statuses.get(alias) ?? []), lastRefreshAt })
+        .catch((error: unknown) => bb.log.warn(`could not save snapshot: ${String(error)}`));
       bb.realtime.publish(CHANGED, {});
     });
     return refreshing;
@@ -799,39 +817,15 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  bb.background.service("poller", {
-    async start(signal) {
-      while (!signal.aborted) {
-        // Do not hold shutdown for an in-flight poll; its ssh calls time out on their own.
-        const aborted = new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true }),
-        );
-        await Promise.race([
-          refresh().catch((error) => bb.log.error(`refresh failed: ${String(error)}`)),
-          aborted,
-        ]);
-        if (signal.aborted) return;
-        // Wait in heartbeat steps by wall clock: after a sleep, poll as soon
-        // as the network has settled instead of waiting a full interval.
-        const cycleEnd = Date.now();
-        const due = cycleEnd + intervalSeconds * 1000;
-        while (!signal.aborted) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, HEARTBEAT_MS);
-            signal.addEventListener("abort", () => {
-              clearTimeout(timer);
-              resolve();
-            }, { once: true });
-          });
-          if (settling()) continue;
-          if (lastWake > cycleEnd || Date.now() >= due) break;
-        }
-      }
-    },
-  });
-
   function formatText(snap: Snapshot): string {
-    if (snap.hosts.length === 0) return "No hosts tagged with `# gpu-monitor` in the SSH config.";
+    const head = [
+      snap.lastRefreshAt ? `Last refresh: ${snap.lastRefreshAt}` : "Never refreshed: run `bb gpu-monitor refresh`.",
+      snap.notice,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (snap.hosts.length === 0)
+      return `${head}\n${snap.lastRefreshAt ? "No hosts tagged with `# gpu-monitor` in the SSH config." : ""}`.trim();
     const fmtGpus = (gpus: Gpu[]) => {
       const byNode = new Map<string, Gpu[]>();
       for (const gpu of gpus) byNode.set(gpu.node, [...(byNode.get(gpu.node) ?? []), gpu]);
@@ -842,7 +836,7 @@ export default async function plugin(bb: BbPluginApi) {
           )}/${Math.round(list.reduce((s, g) => s + (g.memoryTotalMiB ?? 0), 0) / 1024)} GiB)`,
       );
     };
-    const lines: string[] = [];
+    const lines: string[] = [head];
     for (const host of snap.hosts) {
       const state =
         host.checkedAt === null && !host.stale ? "pending" : host.stale ? "PAUSED" : host.reachable ? "up" : "DOWN";

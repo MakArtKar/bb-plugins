@@ -479,7 +479,8 @@ function GpuPage() {
         <div className="flex items-center gap-2">
           <p className="flex-1 text-sm text-muted-foreground">
             Hosts with a <code># gpu-monitor</code> line in their <code>~/.ssh/config</code> block.
-            {snapshot ? ` Refresh every ${snapshot.intervalSeconds}s.` : ""}
+            {" "}Updates only when you press Refresh.
+            {snapshot?.lastRefreshAt ? ` Last refresh ${relative(new Date(snapshot.lastRefreshAt), now)}.` : ""}
           </p>
           <Button variant="outline" size="sm" onClick={refresh} disabled={snapshot?.refreshing}>
             <Icon name="RotateCcw" className={cn("size-4", snapshot?.refreshing && "animate-spin")} />
@@ -491,11 +492,22 @@ function GpuPage() {
             {error}
           </p>
         ) : null}
+        {snapshot?.notice ? (
+          <p role="status" className="text-sm text-amber-600 dark:text-amber-400">
+            {snapshot.notice}
+          </p>
+        ) : null}
         {snapshot === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : snapshot.hosts.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-            No hosts yet. Add <code># gpu-monitor</code> inside a <code>Host</code> block of your SSH config.
+            {snapshot.lastRefreshAt === null && !snapshot.refreshing ? (
+              <>Press Refresh to load GPU status.</>
+            ) : (
+              <>
+                No hosts yet. Add <code># gpu-monitor</code> inside a <code>Host</code> block of your SSH config.
+              </>
+            )}
           </div>
         ) : (
           snapshot.hosts.map((host) => (

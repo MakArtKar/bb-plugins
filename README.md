@@ -10,12 +10,14 @@ A BB sidebar page ("GPUs") that shows GPU hosts from your SSH config:
 Mark a host for monitoring with a `# gpu-monitor` line in its `Host` block of
 `~/.ssh/config`. Delete the line to stop monitoring it.
 
-The server polls every host on an interval (default 120 s) with `collect.sh`
-over `ssh <alias> bash -s`. No agent runs, so polling uses no tokens.
+Data updates only when you press Refresh (or run `bb gpu-monitor refresh`);
+there is no background polling. Each refresh runs `collect.sh` over
+`ssh <alias> bash -s`. No agent runs, so polling uses no tokens. The last
+snapshot is kept across plugin reloads.
 Agents can read the cached result with `bb gpu-monitor status`.
 
-SSH connections are multiplexed per alias and kept for at least 30 min, so a
-normal poll opens no new connections. Aliases that share a `HostName` are
+SSH connections are multiplexed per alias and kept for 30 min after use, so
+refreshes within that time open no new connections. Aliases that share a `HostName` are
 polled one after another. A `PerSourcePenalties` refusal from ZIH sshd pauses
 that server for 10 min; other failures back off exponentially. See
 `skills/gpu-monitor/SKILL.md`.
