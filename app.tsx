@@ -353,15 +353,37 @@ function MountCell({ mount, verdict }: { mount: Mount | undefined; verdict: Moun
   );
 }
 
+/** Average GPU utilization and memory per GPU of one node, or null without GPUs. */
+function nodeGpuStats(gpus: Gpu[]) {
+  if (gpus.length === 0) return null;
+  const mean = (values: number[]) => (values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length);
+  const util = mean(gpus.flatMap((gpu) => (gpu.utilization === null ? [] : [gpu.utilization])));
+  const used = mean(gpus.flatMap((gpu) => (gpu.memoryUsedMiB === null ? [] : [gpu.memoryUsedMiB])));
+  const total = mean(gpus.flatMap((gpu) => (gpu.memoryTotalMiB === null ? [] : [gpu.memoryTotalMiB])));
+  return { count: gpus.length, util, used, total };
+}
+
+function utilTextClass(util: number | null): string {
+  if (util === null) return "text-muted-foreground";
+  if (util >= 70) return "text-emerald-600 dark:text-emerald-400";
+  if (util >= 30) return "text-amber-600 dark:text-amber-400";
+  if (util > 0) return "text-orange-600 dark:text-orange-400";
+  return "text-red-600 dark:text-red-400";
+}
+
 function MountReport({ host }: { host: HostStatus }) {
   if (host.mounts.length === 0) return null;
+  const gpusByNode = new Map<string, Gpu[]>();
+  for (const gpu of [...host.gpus, ...host.jobs.flatMap((job) => job.gpus)]) {
+    gpusByNode.set(gpu.node, [...(gpusByNode.get(gpu.node) ?? []), gpu]);
+  }
   const paths = [...new Set(host.mounts.flatMap((node) => node.mounts.map((mount) => mount.path)))];
   const login = host.mounts.find((node) => node.role === "login")?.mounts ?? null;
   const problems = mountProblems(host);
   return (
     <div className="rounded-md border border-border bg-background/50 p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-medium">Workspaces</span>
+        <span className="font-medium">Nodes</span>
         <span className={cn("text-xs", problems.length > 0 ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}>
           {problems.length > 0
             ? `${problems.length} node${problems.length === 1 ? "" : "s"} with missing or broken filesystems`
@@ -374,6 +396,12 @@ function MountReport({ host }: { host: HostStatus }) {
             <tr className="text-muted-foreground">
               <th className="px-2 py-1 text-left font-normal">Node</th>
               <th className="px-2 py-1 text-left font-normal">Jobs</th>
+              <th className="px-2 py-1 text-right font-normal" title="Mean utilization over the node's GPUs">
+                Avg GPU util
+              </th>
+              <th className="px-2 py-1 text-right font-normal" title="Mean memory used per GPU">
+                Avg GPU memory
+              </th>
               {paths.map((path) => (
                 <th key={path} className="px-2 py-1 text-center font-mono font-normal">
                   {fsName(path)}
@@ -389,6 +417,33 @@ function MountReport({ host }: { host: HostStatus }) {
                   {node.role === "login" ? <span className="ml-1 text-muted-foreground">(login)</span> : null}
                 </td>
                 <td className="px-2 py-1 font-mono text-muted-foreground">{node.jobIds.join(", ")}</td>
+                {(() => {
+                  const stats = nodeGpuStats(gpusByNode.get(node.node) ?? []);
+                  if (!stats) {
+                    return (
+                      <td colSpan={2} className="px-2 py-1 text-right text-muted-foreground">
+                        —
+                      </td>
+                    );
+                  }
+                  return (
+                    <>
+                      <td
+                        className={cn("px-2 py-1 text-right font-mono tabular-nums", utilTextClass(stats.util))}
+                        title={`${stats.count} GPU(s)`}
+                      >
+                        {stats.util === null ? "?" : `${Math.round(stats.util)}%`}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1 text-right font-mono tabular-nums">
+                        {stats.used === null || !stats.total
+                          ? "?"
+                          : `${(stats.used / 1024).toFixed(1)} / ${Math.round(stats.total / 1024)} GiB · ${Math.round(
+                              (stats.used / stats.total) * 100,
+                            )}%`}
+                      </td>
+                    </>
+                  );
+                })()}
                 {node.error && node.mounts.length === 0 ? (
                   <td colSpan={paths.length} className="px-2 py-1 text-destructive">
                     {node.error}
