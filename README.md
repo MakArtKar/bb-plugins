@@ -5,6 +5,9 @@ A BB sidebar page ("GPUs") that shows GPU hosts from your SSH config:
 - Availability of each host (SSH reachable or not).
 - Slurm clusters: your running jobs (end ETA, nodes, per-GPU utilization and
   memory on each node) and pending jobs (start ETA, node count, planned time).
+- For each running job: the sbatch script and submit directory, and every
+  command running on its nodes (batch script, srun steps, ssh/tmux sessions)
+  with working directory, age and GPU memory (`procs.py`).
 - Plain machines: per-GPU utilization and memory.
 
 Mark a host for monitoring with a `# gpu-monitor` line in its `Host` block of

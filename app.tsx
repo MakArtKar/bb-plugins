@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { Gpu, HostStatus, Job, Mount, NodeMounts, rpcContract, Snapshot } from "./server";
+import type { Gpu, HostStatus, Job, Mount, NodeMounts, Proc, rpcContract, Snapshot } from "./server";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -184,13 +184,104 @@ function JobCard({ job, now }: { job: Job; now: number }) {
           </>
         )}
       </div>
+      {job.script || job.workDir ? (
+        <div className="mt-2 space-y-0.5 text-xs">
+          {job.script ? (
+            <div className="flex gap-2">
+              <span className="w-16 shrink-0 text-muted-foreground">Script</span>
+              <span className="min-w-0 break-all font-mono">{job.script}</span>
+            </div>
+          ) : null}
+          {job.workDir ? (
+            <div className="flex gap-2">
+              <span className="w-16 shrink-0 text-muted-foreground">Submitted</span>
+              <span className="min-w-0 break-all font-mono">{job.workDir}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {job.error ? <p className="mt-2 text-xs text-destructive">{job.error}</p> : null}
       {job.gpus.length > 0 ? (
         <div className="mt-3">
           <GpuGrid gpus={job.gpus} />
         </div>
       ) : null}
+      {job.processes.length > 0 ? <ProcessTree processes={job.processes} /> : null}
     </div>
+  );
+}
+
+function formatAge(seconds: number): string {
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+/**
+ * Every command running in the job, per node and step: the batch script and
+ * whatever it sleeps on, srun tasks, and sessions started over ssh or tmux
+ * ("extern"). Sibling processes with the same command line show as one row.
+ */
+function ProcessTree({ processes }: { processes: Proc[] }) {
+  const nodes = [...new Set(processes.map((proc) => proc.node))];
+  return (
+    <details open className="mt-3 rounded-md border border-border">
+      <summary className="cursor-pointer select-none px-2.5 py-1.5 text-xs font-medium">
+        Processes
+        <span className="ml-2 font-normal text-muted-foreground">
+          {processes.filter((proc) => proc.depth === 0).length} started command(s) on {nodes.length} node(s)
+        </span>
+      </summary>
+      <div className="space-y-2 px-2.5 pb-2.5">
+        {nodes.map((node) => (
+          <div key={node}>
+            {nodes.length > 1 ? <div className="mb-1 font-mono text-xs font-medium">{node}</div> : null}
+            <div className="space-y-1">
+              {processes
+                .filter((proc) => proc.node === node)
+                .map((proc, index) => (
+                  <div
+                    key={`${proc.step}-${proc.pid}-${index}`}
+                    className={cn("min-w-0 text-xs", proc.depth === 0 && index > 0 && "border-t border-border pt-1")}
+                    style={{ paddingLeft: `${proc.depth * 16}px` }}
+                  >
+                    <div className="flex min-w-0 items-start gap-1.5">
+                      {proc.depth === 0 ? (
+                        <span
+                          className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground"
+                          title="Slurm job step: batch = sbatch script, extern = ssh/tmux sessions, number = srun step"
+                        >
+                          {proc.step}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 text-muted-foreground">└</span>
+                      )}
+                      {proc.count > 1 ? (
+                        <span className="shrink-0 font-medium text-muted-foreground">{proc.count}×</span>
+                      ) : null}
+                      <span className="min-w-0 flex-1 break-all font-mono" title={`pid ${proc.pid}`}>
+                        {proc.command}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                        {proc.gpuMiB > 0 ? (
+                          <span className="mr-1.5 font-medium text-emerald-600 dark:text-emerald-400">
+                            GPU {(proc.gpuMiB / 1024).toFixed(1)} GiB
+                          </span>
+                        ) : null}
+                        {formatAge(proc.ageSeconds)}
+                      </span>
+                    </div>
+                    {proc.cwd ? (
+                      <div className="break-all pl-5 font-mono text-[11px] text-muted-foreground">in {proc.cwd}</div>
+                    ) : null}
+                  </div>
+                ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
   );
 }
 

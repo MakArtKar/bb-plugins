@@ -71,6 +71,22 @@ reaches ZIH from the same address. The plugin therefore:
 Do not probe a paused login node yourself with ssh or a bare TCP connect:
 each dropped attempt adds penalty time and extends the block.
 
+## What runs in a job
+
+For every running job the status shows:
+
+- `script:` the sbatch script path and the directory it was submitted from
+  (`squeue %o %Z`); interactive allocations have no script.
+- The process trees on each node, per Slurm step: `batch` (the sbatch
+  script, often only `sleep` in a holder job), numbered `srun` steps, and
+  `extern` (anything started over ssh or in tmux on the node). Each line has
+  the full command, its working directory (`in ...`, when it differs from the
+  parent's), age, and the GPU memory of the whole subtree. Identical sibling
+  processes are merged (`8x`).
+
+To find the real run behind a holder job, look for the tree with GPU memory,
+not the batch script.
+
 ## Workspace mounts
 
 For the login node and every node of a running job, the plugin checks the

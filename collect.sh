@@ -3,7 +3,7 @@
 # It prints one tab-separated record per line, so the local parser stays
 # simple and no agent tokens are spent:
 #   MODE  cluster|machine
-#   JOB   id state name partition nodes nodelist elapsed limit left start end reason gres
+#   JOB   id state name partition nodes nodelist elapsed limit left start end reason gres command workdir
 #   GPU   jobid node index name util% mem_used_MiB mem_total_MiB
 #   NODES jobid node1 node2 ...   (running jobs; GPUs are read per node)
 #   ERR   jobid message
@@ -23,7 +23,7 @@ gpu_lines() { # $1 = jobid label; reads nvidia-smi CSV on stdin
 
 if command -v squeue >/dev/null 2>&1; then
   echo "MODE	cluster"
-  jobs=$(squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b" 2>&1) || {
+  jobs=$(squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b|%o|%Z" 2>&1) || {
     echo "ERR	-	squeue: $jobs"; exit 0; }
   [ -z "$jobs" ] && exit 0
   echo "$jobs" | tr '|' '\t' | sed 's/^/JOB\t/'

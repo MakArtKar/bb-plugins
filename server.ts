@@ -26,6 +26,27 @@ const gpuSchema = z.object({
 });
 export type Gpu = z.infer<typeof gpuSchema>;
 
+/**
+ * One line of a job's process tree on a node: a process, or `count` sibling
+ * processes with the same command line. Trees start at each step's root
+ * processes (batch script, srun tasks, ssh or tmux sessions in "extern").
+ */
+const procSchema = z.object({
+  node: z.string(),
+  step: z.string(),
+  depth: z.number(),
+  count: z.number(),
+  pid: z.number(),
+  ageSeconds: z.number(),
+  /** GPU memory of these processes and all their descendants. */
+  gpuMiB: z.number(),
+  descendants: z.number(),
+  /** Working directory; empty when equal to the parent line's. */
+  cwd: z.string(),
+  command: z.string(),
+});
+export type Proc = z.infer<typeof procSchema>;
+
 const jobSchema = z.object({
   id: z.string(),
   state: z.string(),
@@ -41,7 +62,13 @@ const jobSchema = z.object({
   end: z.string().nullable(),
   reason: z.string(),
   gres: z.string(),
+  /** Batch script path (`squeue %o`); null for interactive allocations. */
+  script: z.string().nullable(),
+  /** Submit directory (`squeue %Z`). */
+  workDir: z.string().nullable(),
   gpus: z.array(gpuSchema),
+  /** Process trees of this job on its nodes, from the last node read. */
+  processes: z.array(procSchema),
   error: z.string().nullable(),
 });
 export type Job = z.infer<typeof jobSchema>;
@@ -181,6 +208,26 @@ const BASE = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAli
  * The stderr is parsed in memory only.
  */
 const DIAG = ["-o", "LogLevel=DEBUG1"];
+function parseProcs(node: string, stdout: string): Array<Proc & { job: string }> {
+  return stdout
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .filter((f) => f[0] === "PROC" && f.length >= 11)
+    .map((f) => ({
+      job: f[1]!,
+      node,
+      step: f[2]!,
+      depth: Number(f[3]) || 0,
+      count: Number(f[4]) || 1,
+      pid: Number(f[5]) || 0,
+      ageSeconds: Number(f[6]) || 0,
+      gpuMiB: Number(f[7]) || 0,
+      descendants: Number(f[8]) || 0,
+      cwd: f[9] ?? "",
+      command: f.slice(10).join(" "),
+    }));
+}
+
 const NODE_QUERY =
   "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits";
 
@@ -392,7 +439,10 @@ function parseOutput(alias: string, stdout: string): Parsed {
           end: time(f[11]),
           reason: f[12] ?? "",
           gres: f[13] ?? "",
+          script: f[14] && f[14] !== "(null)" ? f[14] : null,
+          workDir: f[15] && f[15] !== "(null)" ? f[15] : null,
           gpus: [],
+          processes: [],
           error: null,
         };
         jobs.set(job.id, job);
@@ -446,14 +496,27 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   // Path installs run server.ts from the package root; built bundles run from dist/.
-  const script = await readFile(join(pluginDir, "collect.sh"), "utf8").catch(() =>
-    readFile(join(pluginDir, "..", "collect.sh"), "utf8"),
-  );
+  const asset = (name: string) =>
+    readFile(join(pluginDir, name), "utf8").catch(() => readFile(join(pluginDir, "..", name), "utf8"));
+  const script = await asset("collect.sh");
+  const procsScript = await asset("procs.py");
   // The last snapshot survives plugin reloads, so the page is not empty until
   // the next manual refresh.
   type Saved = { order: string[]; statuses: HostStatus[]; lastRefreshAt: string | null };
   const saved = await bb.storage.kv.get<Saved>("snapshot");
-  const statuses = new Map<string, HostStatus>((saved?.statuses ?? []).map((status) => [status.alias, status]));
+  // Snapshots saved by older versions lack newer fields; fill them in.
+  const upgrade = (status: HostStatus): HostStatus => ({
+    ...status,
+    jobs: status.jobs.map((job) => ({
+      ...job,
+      script: job.script ?? null,
+      workDir: job.workDir ?? null,
+      processes: job.processes ?? [],
+    })),
+  });
+  const statuses = new Map<string, HostStatus>(
+    (saved?.statuses ?? []).map((status) => [status.alias, upgrade(status)]),
+  );
   let order: string[] = saved?.order ?? [];
   let lastRefreshAt: string | null = saved?.lastRefreshAt ?? null;
   let notice: string | null = null;
@@ -750,7 +813,13 @@ export default async function plugin(bb: BbPluginApi) {
     }
     if (jobsByNode.size === 0) return [];
     const hop = nodeHopArgs(target, configArgs, persistSeconds(), "/tmp/bb-gpumon-known_hosts");
-    const command = `${NODE_QUERY}; ${mountSnippet(paths)}`;
+    // Process trees run on the system python, so a module that the login
+    // shell loads cannot break them.
+    const command = `${NODE_QUERY}; ${mountSnippet(paths)}
+{ [ -x /usr/bin/python3 ] && /usr/bin/python3 - || python3 -; } <<'GPUMON_PY'
+${procsScript}
+GPUMON_PY
+`;
     const errors = new Map<Job, string[]>();
     let gatesChanged = false;
     const reports = await Promise.all(
@@ -774,6 +843,12 @@ export default async function plugin(bb: BbPluginApi) {
           if (failure) errors.set(job, [...(errors.get(job) ?? []), `${node}: ${failure}`]);
         }
         const mounts = out && !paused ? parseMounts(out.stdout).mounts : [];
+        // Each PROC line names its job, so shared nodes split correctly.
+        if (out && !paused) {
+          for (const { job: jobId, ...proc } of parseProcs(node, out.stdout)) {
+            nodeJobs.find((job) => job.id === jobId)?.processes.push(proc);
+          }
+        }
         return { ...base, mounts, error: mounts.length === 0 ? failure ?? "no mount report" : null };
       }),
     );
@@ -926,8 +1001,24 @@ export default async function plugin(bb: BbPluginApi) {
             `  job ${job.id} ${job.name} ${job.state} (${job.reason}); starts ${job.start ?? "unknown"}; ${job.nodeCount} node(s) for ${job.timeLimit}`,
           );
         }
+        if (job.script || job.workDir) {
+          lines.push(`    script: ${job.script ?? "(interactive)"}${job.workDir ? `  (submitted from ${job.workDir})` : ""}`);
+        }
         if (job.error) lines.push(`    error: ${job.error}`);
         lines.push(...fmtGpus(job.gpus));
+        for (const proc of job.processes) {
+          const indent = "  ".repeat(proc.depth);
+          const extra = [
+            proc.count > 1 ? `${proc.count}x` : "",
+            proc.gpuMiB > 0 ? `gpu ${(proc.gpuMiB / 1024).toFixed(1)} GiB` : "",
+          ]
+            .filter(Boolean)
+            .join(", ");
+          lines.push(
+            `    ${proc.node} [${proc.step}] ${indent}${proc.command.slice(0, 160)}${extra ? `  (${extra})` : ""}`,
+          );
+          if (proc.cwd) lines.push(`    ${" ".repeat(proc.node.length + proc.step.length + 3)} ${indent}  in ${proc.cwd}`);
+        }
       }
       lines.push(...fmtGpus(host.gpus));
     }
