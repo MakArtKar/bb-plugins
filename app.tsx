@@ -444,11 +444,16 @@ function useFilters() {
 }
 
 /**
- * "No jobs" means a cluster that answered with an empty queue. A host that is
- * unreachable or not polled yet stays visible: its queue is unknown.
+ * Hide a polled cluster when nothing in it is left to show: an empty queue
+ * with "Hide no jobs", or every job hidden by the running/pending filters.
+ * A host that is unreachable or not polled yet stays visible: its queue is
+ * unknown.
  */
-const hasNoJobs = (host: HostStatus) =>
-  host.kind === "cluster" && host.reachable && host.checkedAt !== null && host.jobs.length === 0;
+function hiddenByFilters(host: HostStatus, filters: Filters): boolean {
+  if (host.kind !== "cluster" || !host.reachable || host.checkedAt === null) return false;
+  if (host.jobs.length === 0) return filters.hideNoJobs;
+  return host.jobs.every((job) => (job.state === "PENDING" ? filters.hidePending : filters.hideRunning));
+}
 
 function FilterBox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
@@ -659,7 +664,7 @@ function GpuPage() {
   const now = useNow(30_000);
   const { expanded, toggle } = useExpanded();
   const { filters, set } = useFilters();
-  const visibleHosts = snapshot?.hosts.filter((host) => !(filters.hideNoJobs && hasNoJobs(host))) ?? [];
+  const visibleHosts = snapshot?.hosts.filter((host) => !hiddenByFilters(host, filters)) ?? [];
   const hiddenHosts = (snapshot?.hosts.length ?? 0) - visibleHosts.length;
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
@@ -681,7 +686,7 @@ function GpuPage() {
           <FilterBox label="Hide no jobs" checked={filters.hideNoJobs} onChange={(on) => set("hideNoJobs", on)} />
           {hiddenHosts > 0 ? (
             <span className="text-xs text-muted-foreground">
-              {hiddenHosts} host{hiddenHosts === 1 ? "" : "s"} without jobs hidden
+              {hiddenHosts} host{hiddenHosts === 1 ? "" : "s"} hidden by filters
             </span>
           ) : null}
         </div>
