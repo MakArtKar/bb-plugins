@@ -226,7 +226,7 @@ function formatAge(seconds: number): string {
 function ProcessTree({ processes }: { processes: Proc[] }) {
   const nodes = [...new Set(processes.map((proc) => proc.node))];
   return (
-    <details open className="mt-3 rounded-md border border-border">
+    <details className="mt-3 rounded-md border border-border">
       <summary className="cursor-pointer select-none px-2.5 py-1.5 text-xs font-medium">
         Processes
         <span className="ml-2 font-normal text-muted-foreground">
