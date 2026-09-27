@@ -28,7 +28,19 @@ function useSnapshot() {
   );
   useEffect(() => load("snapshot"), [load]);
   useRealtime("gpu-monitor-changed", () => load("snapshot"));
-  return { snapshot, error, refresh: () => load("refresh") };
+  const refreshHost = useCallback(
+    (alias: string) => {
+      rpc.call("refreshHost", { alias }).then(
+        (result) => {
+          setSnapshot(result);
+          setError(null);
+        },
+        (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
+      );
+    },
+    [rpc],
+  );
+  return { snapshot, error, refresh: () => load("refresh"), refreshHost };
 }
 
 // Slurm prints cluster-local times without a zone; the Dresden clusters and
@@ -371,11 +383,15 @@ function HostCard({
   now,
   expanded,
   onToggle,
+  refreshing,
+  onRefresh,
 }: {
   host: HostStatus;
   now: number;
   expanded: boolean;
   onToggle: () => void;
+  refreshing: boolean;
+  onRefresh: () => void;
 }) {
   const checked = host.checkedAt === null ? null : new Date(host.checkedAt);
   const status = host.stale
@@ -390,11 +406,12 @@ function HostCard({
   const waiting = host.jobs.filter((job) => job.state !== "RUNNING");
   return (
     <section className="rounded-lg border border-border bg-card">
+      <div className="flex items-center rounded-lg hover:bg-muted/40">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex w-full flex-wrap items-center gap-2 rounded-lg px-4 py-3 text-left hover:bg-muted/40"
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg py-3 pl-4 pr-2 text-left"
       >
         <Icon
           name="ChevronUp"
@@ -432,6 +449,19 @@ function HostCard({
           {host.durationMs !== null ? ` · ${(host.durationMs / 1000).toFixed(1)}s` : ""}
         </span>
       </button>
+      <span className="mr-2 shrink-0" title={refreshing ? `Refreshing ${host.alias}…` : `Refresh only ${host.alias}`}>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7 text-muted-foreground hover:text-foreground"
+          onClick={onRefresh}
+          disabled={refreshing}
+          aria-label={`Refresh ${host.alias}`}
+        >
+          <Icon name="RotateCcw" className={cn("size-4", refreshing && "animate-spin")} />
+        </Button>
+      </span>
+      </div>
       {host.error ? (
         <p
           className={cn(
@@ -470,7 +500,7 @@ function useNow(ms: number) {
 }
 
 function GpuPage() {
-  const { snapshot, error, refresh } = useSnapshot();
+  const { snapshot, error, refresh, refreshHost } = useSnapshot();
   const now = useNow(30_000);
   const { expanded, toggle } = useExpanded();
   return (
@@ -517,6 +547,8 @@ function GpuPage() {
               now={now}
               expanded={expanded.has(host.alias)}
               onToggle={() => toggle(host.alias)}
+              refreshing={snapshot.refreshingAliases.includes(host.alias)}
+              onRefresh={() => refreshHost(host.alias)}
             />
           ))
         )}

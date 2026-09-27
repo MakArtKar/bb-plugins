@@ -10,7 +10,8 @@ A BB sidebar page ("GPUs") that shows GPU hosts from your SSH config:
 Mark a host for monitoring with a `# gpu-monitor` line in its `Host` block of
 `~/.ssh/config`. Delete the line to stop monitoring it.
 
-Data updates only when you press Refresh (or run `bb gpu-monitor refresh`);
+Data updates only when you press Refresh, for all hosts or with the button on
+one host card (or run `bb gpu-monitor refresh [<alias>...]`);
 there is no background polling. Each refresh runs `collect.sh` over
 `ssh <alias> bash -s`. No agent runs, so polling uses no tokens. The last
 snapshot is kept across plugin reloads.

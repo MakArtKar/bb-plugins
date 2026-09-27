@@ -6,7 +6,8 @@ description: Read GPU host and Slurm job status collected by the GPU Monitor plu
 # GPU Monitor
 
 The plugin polls the monitored hosts over SSH only on request: the Refresh
-button on the GPUs page or `bb gpu-monitor refresh`. There is no background
+button on the GPUs page (all hosts), the refresh button on one host card, or
+`bb gpu-monitor refresh [<alias>...]`. There is no background
 polling. Read the cached result first; do not SSH to hosts yourself for this
 information, and refresh only when the user wants current data.
 
@@ -15,6 +16,8 @@ information, and refresh only when the user wants current data.
 - `bb gpu-monitor status` — last snapshot as compact text, with its time (no SSH).
 - `bb gpu-monitor refresh` — poll all hosts now (takes a few seconds), then print.
   Paused servers and accounts are skipped until their retry time.
+- `bb gpu-monitor refresh <alias>...` — poll only these aliases. Prefer this
+  when the user asks about one cluster or account.
 - `bb gpu-monitor hosts` — list monitored SSH aliases.
 - `bb gpu-monitor resume [<HostName>...]` — lift paused servers before their
   retry time. Use it only after the cause is gone (see below).

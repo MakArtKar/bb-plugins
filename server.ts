@@ -89,6 +89,8 @@ export type HostStatus = z.infer<typeof hostSchema>;
 const snapshotSchema = z.object({
   hosts: z.array(hostSchema),
   refreshing: z.boolean(),
+  /** Aliases being polled right now (full or single-host refresh). */
+  refreshingAliases: z.array(z.string()),
   /** When the last manual refresh started; null before the first one. */
   lastRefreshAt: z.string().nullable(),
   /** Why the last refresh request did not run, e.g. no network. */
@@ -99,6 +101,7 @@ export type Snapshot = z.infer<typeof snapshotSchema>;
 export const rpcContract = defineRpcContract({
   snapshot: { input: z.null(), output: snapshotSchema },
   refresh: { input: z.null(), output: snapshotSchema },
+  refreshHost: { input: z.object({ alias: z.string().min(1).max(200) }).strict(), output: snapshotSchema },
 });
 
 const CHANGED = "gpu-monitor-changed";
@@ -455,6 +458,28 @@ export default async function plugin(bb: BbPluginApi) {
   let lastRefreshAt: string | null = saved?.lastRefreshAt ?? null;
   let notice: string | null = null;
   let refreshing: Promise<void> | null = null;
+  const inFlight = new Set<string>();
+  /**
+   * One queue per login server: every poll of a HostName, from a full or a
+   * single-host refresh, waits for the previous one. Aliases of one server
+   * never connect at the same time.
+   */
+  const serverQueues = new Map<string, Promise<void>>();
+  function pollQueued(target: Target): Promise<void> {
+    inFlight.add(target.alias);
+    bb.realtime.publish(CHANGED, { alias: target.alias });
+    const previous = serverQueues.get(target.hostName) ?? Promise.resolve();
+    const run = previous.then(() => pollHost(target)).finally(() => {
+      inFlight.delete(target.alias);
+      bb.realtime.publish(CHANGED, { alias: target.alias });
+    });
+    const tail = run.catch(() => {});
+    serverQueues.set(target.hostName, tail);
+    void tail.then(() => {
+      if (serverQueues.get(target.hostName) === tail) serverQueues.delete(target.hostName);
+    });
+    return run;
+  }
   /** Base of the exponential backoff after a failed connection. */
   const BACKOFF_BASE_MS = 120_000;
 
@@ -476,6 +501,7 @@ export default async function plugin(bb: BbPluginApi) {
         },
     ),
     refreshing: refreshing !== null,
+    refreshingAliases: [...inFlight],
     lastRefreshAt,
     notice,
   });
@@ -756,63 +782,94 @@ export default async function plugin(bb: BbPluginApi) {
     return reports;
   }
 
+  /** Why a refresh cannot connect now, or null when it can. */
+  function blockedReason(): string | null {
+    if (canConnect()) return null;
+    return !networkUp()
+      ? "Not refreshed: this computer has no network."
+      : "Not refreshed: this computer is asleep or its lid is closed.";
+  }
+
+  /** Read settings and the tagged aliases from the SSH config (local only). */
+  async function loadHosts() {
+    const current = await settings.get();
+    const raw = current.sshConfigPath.trim() || "~/.ssh/config";
+    const path = raw.startsWith("~") ? join(homedir(), raw.slice(1)) : raw;
+    configArgs = path === join(homedir(), ".ssh", "config") ? [] : ["-F", path];
+    order = await discoverHosts(path);
+    for (const alias of statuses.keys()) if (!order.includes(alias)) statuses.delete(alias);
+  }
+
+  /** Resolve an alias; on failure record the error as its status. */
+  async function targetFor(alias: string): Promise<Target | null> {
+    const target = await resolveTarget(alias, configArgs);
+    if (typeof target !== "string") return target;
+    statuses.set(alias, {
+      ...(statuses.get(alias) ?? { kind: "unknown", checkedAt: null, durationMs: null, jobs: [], gpus: [], mounts: [] }),
+      alias,
+      reachable: false,
+      error: target,
+      stale: false,
+      retryAt: null,
+    });
+    return null;
+  }
+
+  async function saveSnapshot() {
+    await bb.storage.kv
+      .set("snapshot", { order, statuses: order.flatMap((alias) => statuses.get(alias) ?? []), lastRefreshAt })
+      .catch((error: unknown) => bb.log.warn(`could not save snapshot: ${String(error)}`));
+    bb.realtime.publish(CHANGED, {});
+  }
+
   function refresh(): Promise<void> {
     if (refreshing) return refreshing;
-    if (!canConnect()) {
-      notice = !networkUp()
-        ? "Not refreshed: this computer has no network."
-        : "Not refreshed: this computer is asleep or its lid is closed.";
+    notice = blockedReason();
+    if (notice) {
       bb.log.info(notice);
       bb.realtime.publish(CHANGED, {});
       return Promise.resolve();
     }
-    notice = null;
     lastRefreshAt = new Date().toISOString();
     refreshing = (async () => {
-      const current = await settings.get();
-      const raw = current.sshConfigPath.trim() || "~/.ssh/config";
-      const path = raw.startsWith("~") ? join(homedir(), raw.slice(1)) : raw;
-      configArgs = path === join(homedir(), ".ssh", "config") ? [] : ["-F", path];
-      order = await discoverHosts(path);
-      for (const alias of statuses.keys()) if (!order.includes(alias)) statuses.delete(alias);
+      await loadHosts();
       bb.realtime.publish(CHANGED, {});
-      // Aliases that share a HostName hit the same sshd and the same penalty
-      // counter: poll them one after another. Different servers stay parallel.
-      const groups = new Map<string, Target[]>();
-      for (const alias of order) {
-        const target = await resolveTarget(alias, configArgs);
-        if (typeof target === "string") {
-          statuses.set(alias, {
-            ...(statuses.get(alias) ?? { kind: "unknown", checkedAt: null, durationMs: null, jobs: [], gpus: [], mounts: [] }),
-            alias,
-            reachable: false,
-            error: target,
-            stale: false,
-            retryAt: null,
-          });
-          continue;
-        }
-        groups.set(target.hostName, [...(groups.get(target.hostName) ?? []), target]);
-      }
-      await Promise.all(
-        [...groups.values()].map(async (targets) => {
-          for (const target of targets) await pollHost(target);
-        }),
+      const targets = (await Promise.all(order.map((alias) => targetFor(alias)))).filter(
+        (target): target is Target => target !== null,
       );
+      // Aliases that share a HostName queue on one server; servers run in parallel.
+      await Promise.all(targets.filter((target) => !inFlight.has(target.alias)).map((target) => pollQueued(target)));
     })().finally(async () => {
       refreshing = null;
-      await bb.storage.kv
-        .set("snapshot", { order, statuses: order.flatMap((alias) => statuses.get(alias) ?? []), lastRefreshAt })
-        .catch((error: unknown) => bb.log.warn(`could not save snapshot: ${String(error)}`));
-      bb.realtime.publish(CHANGED, {});
+      await saveSnapshot();
     });
     return refreshing;
+  }
+
+  /** Poll one alias only. Returns an error message when it cannot run. */
+  async function refreshOne(alias: string): Promise<string | null> {
+    notice = blockedReason();
+    if (notice) {
+      bb.realtime.publish(CHANGED, {});
+      return notice;
+    }
+    await loadHosts();
+    if (!order.includes(alias)) return `${alias} is not tagged with \`# gpu-monitor\` in the SSH config.`;
+    if (inFlight.has(alias)) return null;
+    const target = await targetFor(alias);
+    if (target) await pollQueued(target);
+    await saveSnapshot();
+    return null;
   }
 
   bb.rpc.register(rpcContract, {
     snapshot: () => snapshot(),
     refresh: async () => {
       void refresh();
+      return snapshot();
+    },
+    refreshHost: async ({ alias }) => {
+      void refreshOne(alias).then((problem) => problem && bb.log.info(problem));
       return snapshot();
     },
   });
@@ -882,7 +939,11 @@ export default async function plugin(bb: BbPluginApi) {
     summary: "Show GPU host status collected over SSH",
     commands: [
       { name: "status", summary: "Print the latest snapshot", usage: "bb gpu-monitor status [--json]" },
-      { name: "refresh", summary: "Poll every host now, then print", usage: "bb gpu-monitor refresh [--json]" },
+      {
+        name: "refresh",
+        summary: "Poll every host now (or only the given aliases), then print",
+        usage: "bb gpu-monitor refresh [<alias>...] [--json]",
+      },
       { name: "hosts", summary: "List hosts tagged in the SSH config", usage: "bb gpu-monitor hosts" },
       {
         name: "resume",
@@ -901,9 +962,23 @@ export default async function plugin(bb: BbPluginApi) {
         case undefined:
         case "status":
           return print(snapshot());
-        case "refresh":
-          await refresh();
-          return print(snapshot());
+        case "refresh": {
+          const aliases = argv.slice(1).filter((arg) => arg !== "--json");
+          if (aliases.length === 0) {
+            await refresh();
+            return print(snapshot());
+          }
+          const problems = (await Promise.all(aliases.map((alias) => refreshOne(alias)))).filter(Boolean);
+          const snap = snapshot();
+          const only = { ...snap, hosts: snap.hosts.filter((host) => aliases.includes(host.alias)) };
+          return problems.length > 0
+            ? {
+                exitCode: 1,
+                stderr: problems.join("\n"),
+                stdout: only.hosts.length === 0 ? "" : json ? JSON.stringify(only) : formatText(only),
+              }
+            : print(only);
+        }
         case "resume": {
           const names = argv.slice(1).filter((arg) => arg !== "--json");
           const lifted = [...gates.keys()].filter(
