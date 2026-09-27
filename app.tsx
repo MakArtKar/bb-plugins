@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { Gpu, HostStatus, Job, Mount, NodeMounts, Proc, rpcContract, Snapshot } from "./server";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
@@ -140,7 +141,8 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function JobCard({ job, now }: { job: Job; now: number }) {
-  const running = job.state === "RUNNING";
+  // Everything but PENDING holds nodes (RUNNING, COMPLETING, CONFIGURING, ...).
+  const running = job.state !== "PENDING";
   const start = parseSlurmTime(job.start);
   const end = parseSlurmTime(job.end);
   return (
@@ -149,7 +151,11 @@ function JobCard({ job, now }: { job: Job; now: number }) {
         <span
           className={cn(
             "rounded px-1.5 py-0.5 text-[11px] font-medium",
-            running ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+            job.state === "RUNNING"
+              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+              : running
+                ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                : "bg-amber-500/15 text-amber-600 dark:text-amber-400",
           )}
         >
           {job.state}
@@ -408,6 +414,51 @@ function MountReport({ host }: { host: HostStatus }) {
   );
 }
 
+type Filters = { hideRunning: boolean; hidePending: boolean; hideNoJobs: boolean };
+const FILTERS_KEY = "bb-gpu-monitor:filters";
+const NO_FILTERS: Filters = { hideRunning: false, hidePending: false, hideNoJobs: false };
+
+/** Page filters, kept per browser. */
+function useFilters() {
+  const [filters, setFilters] = useState<Filters>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? "{}");
+      const value = typeof saved === "object" && saved !== null ? (saved as Partial<Filters>) : {};
+      return {
+        hideRunning: value.hideRunning === true,
+        hidePending: value.hidePending === true,
+        hideNoJobs: value.hideNoJobs === true,
+      };
+    } catch {
+      return NO_FILTERS;
+    }
+  });
+  const set = useCallback((key: keyof Filters, on: boolean) => {
+    setFilters((current) => {
+      const next = { ...current, [key]: on };
+      localStorage.setItem(FILTERS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+  return { filters, set };
+}
+
+/**
+ * "No jobs" means a cluster that answered with an empty queue. A host that is
+ * unreachable or not polled yet stays visible: its queue is unknown.
+ */
+const hasNoJobs = (host: HostStatus) =>
+  host.kind === "cluster" && host.reachable && host.checkedAt !== null && host.jobs.length === 0;
+
+function FilterBox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm">
+      <Checkbox checked={checked} onCheckedChange={(value) => onChange(value === true)} />
+      {label}
+    </label>
+  );
+}
+
 const EXPANDED_KEY = "bb-gpu-monitor:expanded";
 
 /** Expanded host aliases, kept per browser. Hosts start collapsed. */
@@ -433,8 +484,8 @@ function useExpanded() {
 }
 
 function hostSummary(host: HostStatus, now: number): string {
-  const running = host.jobs.filter((job) => job.state === "RUNNING");
-  const waiting = host.jobs.filter((job) => job.state !== "RUNNING");
+  const running = host.jobs.filter((job) => job.state !== "PENDING");
+  const waiting = host.jobs.filter((job) => job.state === "PENDING");
   const gpus = [...host.gpus, ...running.flatMap((job) => job.gpus)];
   const parts: string[] = [];
   if (host.kind === "cluster") {
@@ -476,6 +527,7 @@ function HostCard({
   onToggle,
   refreshing,
   onRefresh,
+  filters,
 }: {
   host: HostStatus;
   now: number;
@@ -483,6 +535,7 @@ function HostCard({
   onToggle: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  filters: Filters;
 }) {
   const checked = host.checkedAt === null ? null : new Date(host.checkedAt);
   const status = host.stale
@@ -493,8 +546,8 @@ function HostCard({
         ? "available"
         : "unavailable";
   const retryAt = host.retryAt === null ? null : new Date(host.retryAt);
-  const running = host.jobs.filter((job) => job.state === "RUNNING");
-  const waiting = host.jobs.filter((job) => job.state !== "RUNNING");
+  const running = host.jobs.filter((job) => job.state !== "PENDING");
+  const waiting = host.jobs.filter((job) => job.state === "PENDING");
   return (
     <section className="rounded-lg border border-border bg-card">
       <div className="flex items-center rounded-lg hover:bg-muted/40">
@@ -569,9 +622,20 @@ function HostCard({
           {host.kind === "cluster" && host.reachable ? (
             <>
               {host.jobs.length === 0 ? <p className="text-sm text-muted-foreground">No jobs in the queue.</p> : null}
-              {[...running, ...waiting].map((job) => (
+              {[...(filters.hideRunning ? [] : running), ...(filters.hidePending ? [] : waiting)].map((job) => (
                 <JobCard key={job.id} job={job} now={now} />
               ))}
+              {(filters.hideRunning && running.length > 0) || (filters.hidePending && waiting.length > 0) ? (
+                <p className="text-xs text-muted-foreground">
+                  Hidden by filters:{" "}
+                  {[
+                    filters.hideRunning && running.length > 0 ? `${running.length} running` : "",
+                    filters.hidePending && waiting.length > 0 ? `${waiting.length} pending` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </p>
+              ) : null}
             </>
           ) : null}
           {host.gpus.length > 0 ? <GpuGrid gpus={host.gpus} /> : null}
@@ -594,6 +658,9 @@ function GpuPage() {
   const { snapshot, error, refresh, refreshHost } = useSnapshot();
   const now = useNow(30_000);
   const { expanded, toggle } = useExpanded();
+  const { filters, set } = useFilters();
+  const visibleHosts = snapshot?.hosts.filter((host) => !(filters.hideNoJobs && hasNoJobs(host))) ?? [];
+  const hiddenHosts = (snapshot?.hosts.length ?? 0) - visibleHosts.length;
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto box-border w-full max-w-4xl space-y-2 px-4 pb-6 pt-3 md:px-5 md:pt-4">
@@ -607,6 +674,16 @@ function GpuPage() {
             <Icon name="RotateCcw" className={cn("size-4", snapshot?.refreshing && "animate-spin")} />
             {snapshot?.refreshing ? "Refreshing" : "Refresh"}
           </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <FilterBox label="Hide running" checked={filters.hideRunning} onChange={(on) => set("hideRunning", on)} />
+          <FilterBox label="Hide pending" checked={filters.hidePending} onChange={(on) => set("hidePending", on)} />
+          <FilterBox label="Hide no jobs" checked={filters.hideNoJobs} onChange={(on) => set("hideNoJobs", on)} />
+          {hiddenHosts > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              {hiddenHosts} host{hiddenHosts === 1 ? "" : "s"} without jobs hidden
+            </span>
+          ) : null}
         </div>
         {error ? (
           <p role="alert" className="text-sm text-destructive">
@@ -631,7 +708,7 @@ function GpuPage() {
             )}
           </div>
         ) : (
-          snapshot.hosts.map((host) => (
+          visibleHosts.map((host) => (
             <HostCard
               key={host.alias}
               host={host}
@@ -640,6 +717,7 @@ function GpuPage() {
               onToggle={() => toggle(host.alias)}
               refreshing={snapshot.refreshingAliases.includes(host.alias)}
               onRefresh={() => refreshHost(host.alias)}
+              filters={filters}
             />
           ))
         )}

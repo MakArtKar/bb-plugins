@@ -992,9 +992,9 @@ GPUMON_PY
         );
       }
       for (const job of host.jobs) {
-        if (job.state === "RUNNING") {
+        if (job.state !== "PENDING") {
           lines.push(
-            `  job ${job.id} ${job.name} RUNNING on ${job.nodeCount} node(s) ${job.nodeList}; ends ${job.end ?? "?"} (left ${job.timeLeft})`,
+            `  job ${job.id} ${job.name} ${job.state} on ${job.nodeCount} node(s) ${job.nodeList}; ends ${job.end ?? "?"} (left ${job.timeLeft})`,
           );
         } else {
           lines.push(
