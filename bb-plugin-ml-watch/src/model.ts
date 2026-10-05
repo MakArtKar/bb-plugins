@@ -1,0 +1,203 @@
+// Data model shared by the server, the CLI, and (as types) the dashboard.
+import { z } from "zod";
+
+/** `fixed`: set by hand after a crash was fixed and the run continued; monitored like `running`. */
+export const STATUSES = ["preparing", "running", "fixed", "finished", "crashed"] as const;
+export const statusSchema = z.enum(STATUSES);
+export type RunStatus = z.infer<typeof statusSchema>;
+
+export const gpuSchema = z.object({
+  node: z.string(),
+  index: z.number(),
+  name: z.string(),
+  utilization: z.number().nullable(),
+  memoryUsedMiB: z.number().nullable(),
+  memoryTotalMiB: z.number().nullable(),
+});
+export type Gpu = z.infer<typeof gpuSchema>;
+
+export const wandbRefSchema = z.object({
+  entity: z.string(),
+  project: z.string(),
+  runId: z.string(),
+});
+export type WandbRef = z.infer<typeof wandbRefSchema>;
+
+export const linkSchema = z.object({ label: z.string(), url: z.string() });
+
+/** What the last Slurm probe saw (squeue, or sacct once the job left the queue). */
+export const slurmSchema = z.object({
+  state: z.string(),
+  exitCode: z.string().nullable(),
+  reason: z.string().nullable(),
+  nodes: z.array(z.string()),
+  elapsed: z.string().nullable(),
+  timeLimit: z.string().nullable(),
+});
+export type SlurmObservation = z.infer<typeof slurmSchema>;
+
+export const wandbObservationSchema = z.object({
+  state: z.string(),
+  displayName: z.string().nullable(),
+  heartbeatAt: z.string().nullable(),
+  /** Latest training step, read from `stepKey`. */
+  lastStep: z.number().nullable(),
+  /** History key of the training step (`trainer/global_step` for Lightning, else `_step`). */
+  stepKey: z.string().default("_step"),
+  host: z.string().nullable(),
+  gpuName: z.string().nullable(),
+  gpuCount: z.number().nullable(),
+  command: z.string().nullable(),
+  /** Charted metric keys (history keys without system/ and _ keys). */
+  metricKeys: z.array(z.string()),
+  /** Seconds of run time at `lastStep` (wandb `_runtime`). */
+  runtimeSec: z.number().nullable().default(null),
+  /** Total training steps found in the wandb config. */
+  configTotalSteps: z.number().nullable().default(null),
+});
+export type WandbObservation = z.infer<typeof wandbObservationSchema>;
+
+export const observedSchema = z.object({
+  slurm: slurmSchema.nullable(),
+  /** Process liveness of `pid` (null: no pid or not checked). */
+  pidAlive: z.boolean().nullable(),
+  /** Exit code from a `MLWATCH_EXIT=<code>` line in the log. */
+  exitMarker: z.number().nullable(),
+  /** Last error-looking line in the log tail (Traceback, CUDA OOM, ...). */
+  logError: z.string().nullable(),
+  logTail: z.string().nullable(),
+  /** Seconds since the log was last written. */
+  logAgeSec: z.number().nullable(),
+  /** Log size in bytes at the last probe. */
+  logSize: z.number().nullable().default(null),
+  wandb: wandbObservationSchema.nullable(),
+  gpus: z.array(gpuSchema),
+  gpuSource: z.enum(["wandb", "nvidia-smi"]).nullable(),
+  gpusAt: z.string().nullable(),
+  sshCheckedAt: z.string().nullable(),
+  sshError: z.string().nullable(),
+  wandbCheckedAt: z.string().nullable(),
+  wandbError: z.string().nullable(),
+});
+export type Observed = z.infer<typeof observedSchema>;
+
+export const emptyObserved = (): Observed => ({
+  slurm: null,
+  pidAlive: null,
+  exitMarker: null,
+  logError: null,
+  logTail: null,
+  logAgeSec: null,
+  logSize: null,
+  wandb: null,
+  gpus: [],
+  gpuSource: null,
+  gpusAt: null,
+  sshCheckedAt: null,
+  sshError: null,
+  wandbCheckedAt: null,
+  wandbError: null,
+});
+
+export const progressSchema = z.object({
+  step: z.number().nullable(),
+  totalSteps: z.number().nullable(),
+  /** Where totalSteps came from. */
+  totalSource: z.enum(["manual", "config", "command"]).nullable(),
+  /** 0..100, from steps. */
+  percent: z.number().nullable(),
+  /** Training time so far (wandb runtime, else Slurm elapsed, else since registration). */
+  elapsedSec: z.number().nullable(),
+  /** Remaining time at the current step rate. */
+  etaSec: z.number().nullable(),
+  /** Remaining Slurm time limit. */
+  limitLeftSec: z.number().nullable(),
+  /** When these numbers were computed. */
+  at: z.string(),
+});
+export type Progress = z.infer<typeof progressSchema>;
+
+export const runSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** BB thread whose agent registered the run. */
+  threadId: z.string().nullable(),
+  command: z.string().nullable(),
+  /** SSH alias from ~/.ssh/config, or "local" for this machine. */
+  host: z.string().nullable(),
+  jobId: z.string().nullable(),
+  pid: z.number().nullable(),
+  logPath: z.string().nullable(),
+  wandb: wandbRefSchema.nullable(),
+  links: z.array(linkSchema),
+  /** Chart groups: each inner list is overlaid in one chart. null: automatic. */
+  charts: z.array(z.array(z.string())).nullable(),
+  /** History key of the training step, set by the agent (`--step-key`). null: automatic. */
+  stepKey: z.string().nullable().default(null),
+  /** Total training steps given by the agent (`--total-steps`). */
+  totalSteps: z.number().nullable().default(null),
+  status: statusSchema,
+  statusReason: z.string().nullable(),
+  statusSince: z.string(),
+  /** Health notes that do not change the status (stalled heartbeat, idle GPUs). */
+  warnings: z.array(z.string()),
+  /** Set once the crash notification was attempted; its result text. */
+  notifiedAt: z.string().nullable(),
+  notifyResult: z.string().nullable(),
+  archived: z.boolean(),
+  observed: observedSchema,
+  /** When the run was marked `fixed`, and why. */
+  fixedAt: z.string().nullable().default(null),
+  fixReason: z.string().nullable().default(null),
+  /**
+   * Observations before this time are stale (set on a manual status change or
+   * a new pid/log/job/wandb): wandb terminal states with an older heartbeat
+   * are ignored.
+   */
+  observeSince: z.string().nullable().default(null),
+  /** Log byte offset: exit markers and errors before it belong to an earlier attempt. */
+  logBaseline: z.number().nullable().default(null),
+  /** Take `logBaseline` from the log size at the next probe. */
+  logBaselinePending: z.boolean().default(false),
+  progress: progressSchema.nullable().default(null),
+});
+export type Run = z.infer<typeof runSchema>;
+
+
+/** One chart: overlaid series, each a list of [step, value]. */
+export const chartSchema = z.object({
+  title: z.string(),
+  series: z.array(z.object({ key: z.string(), points: z.array(z.tuple([z.number(), z.number()])) })),
+});
+export type Chart = z.infer<typeof chartSchema>;
+
+export const historySchema = z.object({ fetchedAt: z.string(), charts: z.array(chartSchema) });
+export type History = z.infer<typeof historySchema>;
+
+export const TERMINAL: ReadonlySet<RunStatus> = new Set(["finished", "crashed"]);
+
+export const wandbUrl = (ref: WandbRef, appUrl = "https://wandb.ai") =>
+  `${appUrl}/${ref.entity}/${ref.project}/runs/${ref.runId}`;
+
+/**
+ * Accepts `https://wandb.ai/<entity>/<project>/runs/<id>` (any host, query
+ * and trailing path ignored) or `<entity>/<project>/<id>`.
+ */
+export function parseWandbRef(value: string): WandbRef | null {
+  const text = value.trim();
+  const url = /^https?:\/\/[^/]+\/([^/?#]+)\/([^/?#]+)\/runs\/([^/?#]+)/.exec(text);
+  if (url) return { entity: url[1]!, project: url[2]!, runId: url[3]! };
+  const short = /^([\w.-]+)\/([\w.-]+)\/([\w-]+)$/.exec(text);
+  if (short) return { entity: short[1]!, project: short[2]!, runId: short[3]! };
+  return null;
+}
+
+/** `"train/loss+val/loss,val/acc"` → `[["train/loss","val/loss"],["val/acc"]]`. */
+export function parseCharts(value: string): string[][] {
+  return value
+    .split(",")
+    .map((group) => group.split("+").map((key) => key.trim()).filter(Boolean))
+    .filter((group) => group.length > 0);
+}
