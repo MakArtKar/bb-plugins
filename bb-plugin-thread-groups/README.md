@@ -25,8 +25,17 @@ The list is a fork of bb's bundled `thread-list` plugin at tag
 `docs/forkable-plugins.md`. The group feature lives in `shared/groups.ts`,
 `server-groups.ts`, and `app/groups/`; the list itself changes only in
 `app/model/use-sidebar-data.ts` (the group filter), the project and thread
-menus, and `app.tsx`. To take a newer bb list, re-fork and reapply those
-files.
+menus, and `app.tsx`. To take a newer bb list, apply the upstream
+changes of `plugins/thread-list` between two bb releases, then update the tag
+above:
+
+```sh
+scripts/sync-upstream.sh desktop-v0.45.0 desktop-v<new> --dry-run
+scripts/sync-upstream.sh desktop-v0.45.0 desktop-v<new>
+```
+
+The script fetches only the two tags from GitHub. Hunks that do not apply are
+left as `*.rej` files.
 
 With the plugin installed, bb's Automatic thread list setting picks it over the
 bundled list. To go back, disable this plugin or run

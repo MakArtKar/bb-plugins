@@ -25,3 +25,7 @@ bb plugin install ~/bb-plugins/bb-plugin-<name> --yes
 
 `node_modules/` and `dist/` are not committed. Run `npm install` and
 `bb plugin build` after a fresh clone.
+
+`bb-plugin-thread-groups` is a copy of bb's bundled thread list; its
+`scripts/sync-upstream.sh` pulls upstream changes from
+[get-bb/bb](https://github.com/get-bb/bb) when bb updates.
