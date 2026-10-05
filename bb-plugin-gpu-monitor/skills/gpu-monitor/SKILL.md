@@ -7,9 +7,15 @@ description: Read GPU host and Slurm job status collected by the GPU Monitor plu
 
 The plugin polls the monitored hosts over SSH only on request: the Refresh
 button on the GPUs page (all hosts), the refresh button on one host card,
-`bb gpu-monitor refresh [<alias>...]`, or the page's "Auto-refresh every N
-min" option, which runs only while the GPUs page is open and visible. There
-is no background polling with the page closed. Read the cached result first; do not SSH to hosts yourself for this
+`bb gpu-monitor refresh [<alias>...]`, the page's "Auto-refresh every N min"
+option (only while the page is open and visible), and background polling
+every `backgroundMinutes` (default 10) with the page closed.
+
+Background polling has a breaker per login server: a penalty refusal, or two
+failed background polls in a row, turns background polling off for that
+server until the user presses Refresh (all hosts or that host's card). The
+dashboard and `bb gpu-monitor status` show "background off: <reason>". Do
+not press Refresh for the user to re-arm it; tell them the reason instead. Read the cached result first; do not SSH to hosts yourself for this
 information, and refresh only when the user wants current data.
 
 ## Commands
@@ -20,6 +26,8 @@ information, and refresh only when the user wants current data.
 - `bb gpu-monitor refresh <alias>...` — poll only these aliases. Prefer this
   when the user asks about one cluster or account.
 - `bb gpu-monitor hosts` — list monitored SSH aliases.
+- `bb gpu-monitor background-run` — run one background cycle now, with the
+  same checks and breakers as the timer (for debugging).
 - `bb gpu-monitor resume [<HostName>...]` — lift paused servers before their
   retry time. Use it only after the cause is gone (see below).
 - Add `--json` for the full structured snapshot.
@@ -106,6 +114,10 @@ only; quokka: Alpha only) and is not reported. The status line
 
 ## Settings
 
+`bb plugin config gpu-monitor set backgroundMinutes 10` — background interval
+(minimum 5; 0 turns background polling off).
+`bb plugin config gpu-monitor set backgroundOnlyOnAC true` — skip background
+polling on battery.
 `bb plugin config gpu-monitor set autoRefreshMinutes 5` — page auto-refresh
 interval (minimum 2; 0 removes the option).
 `bb plugin config gpu-monitor set mountPaths /data/horse,/data/cat,/data/quokka`

@@ -16,7 +16,11 @@ Mark a host for monitoring with a `# gpu-monitor` line in its `Host` block of
 Data updates when you press Refresh, for all hosts or with the button on one
 host card (or run `bb gpu-monitor refresh [<alias>...]`), and every 5 min
 while the GPUs page is open and visible ("Auto-refresh", setting
-`autoRefreshMinutes`). There is no polling with the page closed. Each refresh runs `collect.sh` over
+`autoRefreshMinutes`). With the page closed, a background poll runs every
+10 min (`backgroundMinutes`; optional `backgroundOnlyOnAC`) only while the
+Mac is fully awake and online. A breaker per login server turns background
+polling off after a penalty refusal or two failed polls in a row, until you
+press Refresh. Each refresh runs `collect.sh` over
 `ssh <alias> bash -s`. No agent runs, so polling uses no tokens. The last
 snapshot is kept across plugin reloads.
 Agents can read the cached result with `bb gpu-monitor status`.

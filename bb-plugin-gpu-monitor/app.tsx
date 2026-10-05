@@ -16,7 +16,7 @@ function useSnapshot() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(
-    (method: "snapshot" | "refresh") => {
+    (method: "snapshot" | "refresh" | "autoRefresh") => {
       rpc.call(method).then(
         (result) => {
           setSnapshot(result);
@@ -41,7 +41,13 @@ function useSnapshot() {
     },
     [rpc],
   );
-  return { snapshot, error, refresh: () => load("refresh"), refreshHost };
+  return {
+    snapshot,
+    error,
+    refresh: () => load("refresh"),
+    autoRefresh: () => load("autoRefresh"),
+    refreshHost,
+  };
 }
 
 // Slurm prints cluster-local times without a zone; the Dresden clusters and
@@ -640,6 +646,14 @@ function HostCard({
           {status === "available" || (status === "paused" && host.reachable) ? hostSummary(host, now) : status}
         </span>
         <MountBadge host={host} />
+        {host.backgroundOff ? (
+          <span
+            className="rounded bg-orange-500/15 px-1.5 py-0.5 text-[11px] font-medium text-orange-600 dark:text-orange-400"
+            title={`Background polling is off for this server: ${host.backgroundOff}`}
+          >
+            background off
+          </span>
+        ) : null}
         {host.stale ? (
           <span
             className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
@@ -666,6 +680,11 @@ function HostCard({
         </Button>
       </span>
       </div>
+      {host.backgroundOff ? (
+        <p className="break-words px-4 pb-1 text-xs text-orange-600 dark:text-orange-400">
+          Background polling off: {host.backgroundOff}
+        </p>
+      ) : null}
       {host.error ? (
         <p
           className={cn(
@@ -749,12 +768,30 @@ function useAutoRefresh(snapshot: Snapshot | null, refresh: () => void) {
   return { enabled, toggle, minutes };
 }
 
+function BackgroundLine({ background, now }: { background: Snapshot["background"]; now: number }) {
+  if (background.minutes === 0) {
+    return <span className="block">Background refresh is off.</span>;
+  }
+  const next = background.nextRunAt ? new Date(background.nextRunAt) : null;
+  return (
+    <span className="block">
+      Background refresh every {background.minutes} min
+      {background.waiting ? (
+        <span className="text-amber-600 dark:text-amber-400"> — waiting: {background.waiting}</span>
+      ) : next ? (
+        ` — next ${next.getTime() <= now ? "now" : relative(next, now)}`
+      ) : null}
+      .
+    </span>
+  );
+}
+
 function GpuPage() {
-  const { snapshot, error, refresh, refreshHost } = useSnapshot();
+  const { snapshot, error, refresh, autoRefresh, refreshHost } = useSnapshot();
   const now = useNow(30_000);
   const { expanded, toggle } = useExpanded();
   const { filters, set } = useFilters();
-  const auto = useAutoRefresh(snapshot, refresh);
+  const auto = useAutoRefresh(snapshot, autoRefresh);
   const visibleHosts = snapshot?.hosts.filter((host) => !hiddenByFilters(host, filters)) ?? [];
   const hiddenHosts = (snapshot?.hosts.length ?? 0) - visibleHosts.length;
   return (
@@ -763,10 +800,9 @@ function GpuPage() {
         <div className="flex items-center gap-2">
           <p className="flex-1 text-sm text-muted-foreground">
             Hosts with a <code># gpu-monitor</code> line in their <code>~/.ssh/config</code> block.
-            {auto.enabled && auto.minutes > 0
-              ? ` Refreshes every ${auto.minutes} min while this page is open.`
-              : " Updates only when you press Refresh."}
+            {auto.enabled && auto.minutes > 0 ? ` Refreshes every ${auto.minutes} min while this page is open.` : ""}
             {snapshot?.lastRefreshAt ? ` Last refresh ${relative(new Date(snapshot.lastRefreshAt), now)}.` : ""}
+            {snapshot ? <BackgroundLine background={snapshot.background} now={now} /> : null}
           </p>
           <Button variant="outline" size="sm" onClick={refresh} disabled={snapshot?.refreshing}>
             <Icon name="RotateCcw" className={cn("size-4", snapshot?.refreshing && "animate-spin")} />

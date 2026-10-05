@@ -110,6 +110,8 @@ const hostSchema = z.object({
   stale: z.boolean(),
   /** When a paused host is polled again (penalty block or backoff). */
   retryAt: z.string().nullable(),
+  /** Why background polling is off for this host's server; null when on. */
+  backgroundOff: z.string().nullable(),
 });
 export type HostStatus = z.infer<typeof hostSchema>;
 
@@ -124,12 +126,22 @@ const snapshotSchema = z.object({
   notice: z.string().nullable(),
   /** Page auto-refresh interval in minutes; 0 turns the option off. */
   autoRefreshMinutes: z.number(),
+  background: z.object({
+    /** Interval in minutes; 0 when background polling is turned off. */
+    minutes: z.number(),
+    lastRunAt: z.string().nullable(),
+    nextRunAt: z.string().nullable(),
+    /** Why the next background run would not start now, e.g. on battery. */
+    waiting: z.string().nullable(),
+  }),
 });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 
 export const rpcContract = defineRpcContract({
   snapshot: { input: z.null(), output: snapshotSchema },
   refresh: { input: z.null(), output: snapshotSchema },
+  /** The open page's timer: like refresh, but tripped servers stay off. */
+  autoRefresh: { input: z.null(), output: snapshotSchema },
   refreshHost: { input: z.object({ alias: z.string().min(1).max(200) }).strict(), output: snapshotSchema },
 });
 
@@ -412,7 +424,10 @@ const num = (value: string | undefined) => {
 const time = (value: string | undefined) =>
   value === undefined || value === "" || value === "N/A" || value === "Unknown" ? null : value;
 
-type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts" | "stale" | "retryAt"> & { nodesByJob: Record<string, string[]> };
+/** A host status as stored; `backgroundOff` is derived when a snapshot is served. */
+type StoredStatus = Omit<HostStatus, "backgroundOff">;
+
+type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts" | "stale" | "retryAt" | "backgroundOff"> & { nodesByJob: Record<string, string[]> };
 
 function parseGpuCsv(node: string, stdout: string): Gpu[] {
   return stdout
@@ -503,6 +518,19 @@ function parseOutput(alias: string, stdout: string): Parsed {
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    backgroundMinutes: {
+      type: "number",
+      label: "Background refresh interval (minutes)",
+      description:
+        "Poll all hosts this often even with the GPUs page closed (minimum 5). 0 turns background polling off. A server that fails twice in a row, or refuses with a penalty, drops out of background polling until you press Refresh.",
+      default: 10,
+    },
+    backgroundOnlyOnAC: {
+      type: "boolean",
+      label: "Background refresh only on AC power",
+      description: "Skip background polling while this computer runs on battery.",
+      default: false,
+    },
     autoRefreshMinutes: {
       type: "number",
       label: "Auto-refresh interval (minutes)",
@@ -531,10 +559,10 @@ export default async function plugin(bb: BbPluginApi) {
   const procsScript = await asset("procs.py");
   // The last snapshot survives plugin reloads, so the page is not empty until
   // the next manual refresh.
-  type Saved = { order: string[]; statuses: HostStatus[]; lastRefreshAt: string | null };
+  type Saved = { order: string[]; statuses: StoredStatus[]; lastRefreshAt: string | null };
   const saved = await bb.storage.kv.get<Saved>("snapshot");
   // Snapshots saved by older versions lack newer fields; fill them in.
-  const upgrade = (status: HostStatus): HostStatus => ({
+  const upgrade = (status: StoredStatus): StoredStatus => ({
     ...status,
     jobs: status.jobs.map((job) => ({
       ...job,
@@ -543,7 +571,7 @@ export default async function plugin(bb: BbPluginApi) {
       processes: job.processes ?? [],
     })),
   });
-  const statuses = new Map<string, HostStatus>(
+  const statuses = new Map<string, StoredStatus>(
     (saved?.statuses ?? []).map((status) => [status.alias, upgrade(status)]),
   );
   let order: string[] = saved?.order ?? [];
@@ -551,8 +579,13 @@ export default async function plugin(bb: BbPluginApi) {
   let notice: string | null = null;
   const readAutoRefresh = (value: number) => (value > 0 ? Math.max(2, Math.round(value)) : 0);
   let autoRefreshMinutes = readAutoRefresh((await settings.get()).autoRefreshMinutes);
+  const readBackground = (value: number) => (value > 0 ? Math.max(5, Math.round(value)) : 0);
+  let backgroundMinutes = readBackground((await settings.get()).backgroundMinutes);
+  let backgroundOnlyOnAC = (await settings.get()).backgroundOnlyOnAC;
   settings.onChange?.((next) => {
     autoRefreshMinutes = readAutoRefresh(next.autoRefreshMinutes);
+    backgroundMinutes = readBackground(next.backgroundMinutes);
+    backgroundOnlyOnAC = next.backgroundOnlyOnAC;
     bb.realtime.publish(CHANGED, {});
   });
   let refreshing: Promise<void> | null = null;
@@ -562,8 +595,8 @@ export default async function plugin(bb: BbPluginApi) {
    * single-host refresh, waits for the previous one. Aliases of one server
    * never connect at the same time.
    */
-  const serverQueues = new Map<string, Promise<void>>();
-  function pollQueued(target: Target): Promise<void> {
+  const serverQueues = new Map<string, Promise<unknown>>();
+  function pollQueued(target: Target): Promise<PollOutcome> {
     inFlight.add(target.alias);
     bb.realtime.publish(CHANGED, { alias: target.alias });
     const previous = serverQueues.get(target.hostName) ?? Promise.resolve();
@@ -583,7 +616,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const snapshot = (): Snapshot => ({
     hosts: order.map(
-      (alias) =>
+      (alias): StoredStatus =>
         statuses.get(alias) ?? {
           alias,
           kind: "unknown",
@@ -597,12 +630,13 @@ export default async function plugin(bb: BbPluginApi) {
           stale: false,
           retryAt: null,
         },
-    ),
+    ).map((status) => ({ ...status, backgroundOff: breakerReason(status.alias) })),
     refreshing: refreshing !== null,
     refreshingAliases: [...inFlight],
     lastRefreshAt,
     notice,
     autoRefreshMinutes,
+    background: backgroundState(),
   });
 
   /**
@@ -710,15 +744,21 @@ export default async function plugin(bb: BbPluginApi) {
     bb.realtime.publish(CHANGED, { alias });
   }
 
-  async function pollHost(target: Target) {
+  /** What one poll did; background polling feeds this into the breaker. */
+  type PollOutcome = "ok" | "paused" | "skipped" | "local" | "penalty" | "auth" | "failed";
+
+  async function pollHost(target: Target): Promise<PollOutcome> {
     const { alias, hostName } = target;
     const paused = openGate(hostName) ?? openGate(`alias:${alias}`);
-    if (paused) return markPaused(alias, paused);
+    if (paused) {
+      markPaused(alias, paused);
+      return "paused";
+    }
     // Aliases of one server run in sequence; the machine may start to sleep
     // between them. Do not start a login that sleep would abandon.
     if (!canConnect()) {
       bb.log.info(`poll ${alias} skipped: not fully awake`);
-      return;
+      return "skipped";
     }
     const started = Date.now();
     const paths = parsePaths((await settings.get()).mountPaths);
@@ -736,7 +776,8 @@ export default async function plugin(bb: BbPluginApi) {
       gates.set(hostName, gate);
       await saveGates();
       bb.log.warn(`${hostName} refuses connections (PerSourcePenalties); paused until ${clock(until)}`);
-      return markPaused(alias, gate);
+      markPaused(alias, gate);
+      return "penalty";
     }
     const { nodesByJob, ...parsed } = parseOutput(alias, result.stdout);
     const noOutput = !result.stdout.includes("MODE\t");
@@ -754,7 +795,7 @@ export default async function plugin(bb: BbPluginApi) {
         bb.realtime.publish(CHANGED, { alias });
       }
       bb.log.info(`poll ${alias} interrupted by sleep or missing network; not counted`);
-      return;
+      return "local";
     }
     const authHung = noOutput && isAuthHang(result.stderr);
     if (authHung) {
@@ -773,7 +814,8 @@ export default async function plugin(bb: BbPluginApi) {
       gates.set(key, gate);
       await saveGates();
       bb.log.warn(`${alias}: login hangs at key check; paused until ${clock(until)}`);
-      return markPaused(alias, gate);
+      markPaused(alias, gate);
+      return "auth";
     }
     if (noOutput) {
       // No data at all: likely a connect-phase failure. Give the server a
@@ -798,7 +840,7 @@ export default async function plugin(bb: BbPluginApi) {
         retryAt: new Date(until).toISOString(),
       });
       bb.realtime.publish(CHANGED, { alias });
-      return;
+      return "failed";
     }
     const aliasKey = `alias:${alias}`;
     if (failures.delete(hostName) || failures.delete(aliasKey) || gates.has(hostName) || gates.has(aliasKey)) {
@@ -825,6 +867,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     bb.realtime.publish(CHANGED, { alias });
     bb.log.info(`poll ${alias} done in ${Date.now() - started} ms`);
+    return "ok";
   }
 
   /**
@@ -942,7 +985,12 @@ GPUMON_PY
     bb.realtime.publish(CHANGED, {});
   }
 
-  function refresh(): Promise<void> {
+  /**
+   * "manual": Refresh button or CLI; re-arms background polling for every
+   * server it polls. "page": the open page's auto-refresh timer; skips
+   * servers whose background breaker is tripped and leaves breakers alone.
+   */
+  function refresh(origin: "manual" | "page" = "manual"): Promise<void> {
     if (refreshing) return refreshing;
     notice = blockedReason();
     if (notice) {
@@ -951,14 +999,20 @@ GPUMON_PY
       return Promise.resolve();
     }
     lastRefreshAt = new Date().toISOString();
+    bb.log.info(`refresh (${origin})`);
     refreshing = (async () => {
       await loadHosts();
       bb.realtime.publish(CHANGED, {});
       const targets = (await Promise.all(order.map((alias) => targetFor(alias)))).filter(
         (target): target is Target => target !== null,
       );
+      // A manual refresh is the user's go-ahead: it re-arms background polling.
+      if (origin === "manual") resetBreakers(targets.map((target) => target.hostName));
+      const wanted = targets.filter(
+        (target) => !inFlight.has(target.alias) && (origin === "manual" || !breakers.get(target.hostName)?.reason),
+      );
       // Aliases that share a HostName queue on one server; servers run in parallel.
-      await Promise.all(targets.filter((target) => !inFlight.has(target.alias)).map((target) => pollQueued(target)));
+      await Promise.all(wanted.map((target) => pollQueued(target)));
     })().finally(async () => {
       refreshing = null;
       await saveSnapshot();
@@ -977,15 +1031,172 @@ GPUMON_PY
     if (!order.includes(alias)) return `${alias} is not tagged with \`# gpu-monitor\` in the SSH config.`;
     if (inFlight.has(alias)) return null;
     const target = await targetFor(alias);
-    if (target) await pollQueued(target);
+    if (target) {
+      bb.log.info(`refresh ${alias} (manual)`);
+      resetBreakers([target.hostName]);
+      await pollQueued(target);
+    }
     await saveSnapshot();
     return null;
   }
 
+  /**
+   * Background polling, guarded by a breaker per login server (HostName).
+   * A penalty refusal trips it at once; two failed background polls in a row
+   * trip it too. A tripped server is left alone by background polling until
+   * the user refreshes it by hand (whole page or its card), so an unknown
+   * failure cannot repeat unattended for hours. Hung accounts and nodes keep
+   * their own long pauses and do not trip the server.
+   */
+  type Breaker = { failures: number; reason: string | null; since: string | null; aliases: string[] };
+  const breakers = new Map<string, Breaker>(
+    Object.entries((await bb.storage.kv.get<Record<string, Breaker>>("breakers")) ?? {}),
+  );
+  const saveBreakers = () =>
+    bb.storage.kv
+      .set("breakers", Object.fromEntries(breakers))
+      .catch((error: unknown) => bb.log.warn(`could not save breakers: ${String(error)}`));
+  function resetBreakers(hostNames: string[]) {
+    let changed = false;
+    for (const name of hostNames) changed = breakers.delete(name) || changed;
+    if (changed) void saveBreakers();
+  }
+  function breakerReason(alias: string): string | null {
+    for (const breaker of breakers.values()) {
+      if (breaker.reason && breaker.aliases.includes(alias)) {
+        return `${breaker.reason} (since ${breaker.since ? clock(Date.parse(breaker.since)) : "?"}) — press refresh to turn background polling back on`;
+      }
+    }
+    return null;
+  }
+  function trip(hostName: string, aliases: string[], reason: string) {
+    breakers.set(hostName, { failures: 0, reason, since: new Date().toISOString(), aliases });
+    bb.log.warn(`background polling off for ${hostName}: ${reason}`);
+  }
+
+  const onBattery = () =>
+    process.platform === "darwin" &&
+    /Now drawing from 'Battery Power'/.test(
+      spawnSync("pmset", ["-g", "batt"], { encoding: "utf8", timeout: 3000 }).stdout ?? "",
+    );
+  /** Why background polling would not start now; null when it can. */
+  function backgroundWaiting(): string | null {
+    if (backgroundMinutes === 0) return "turned off";
+    if (!networkUp()) return "no network";
+    if (settling()) return "this computer just woke up";
+    if (!fullyAwake()) return "this computer is asleep or its lid is closed";
+    if (backgroundOnlyOnAC && onBattery()) return "on battery";
+    return null;
+  }
+  let backgroundLastRunAt: string | null = null;
+  let backgroundWaitingNow: string | null = backgroundMinutes === 0 ? "turned off" : null;
+  function backgroundState() {
+    const last = Math.max(
+      lastRefreshAt ? Date.parse(lastRefreshAt) : 0,
+      backgroundLastRunAt ? Date.parse(backgroundLastRunAt) : 0,
+    );
+    return {
+      minutes: backgroundMinutes,
+      lastRunAt: backgroundLastRunAt,
+      nextRunAt:
+        backgroundMinutes === 0 ? null : new Date(Math.max(Date.now(), last + backgroundMinutes * 60_000)).toISOString(),
+      waiting: backgroundWaitingNow,
+    };
+  }
+
+  async function backgroundRun() {
+    // Poll through the normal refresh path; only servers whose breaker is
+    // armed take part, and outcomes feed the breaker.
+    if (refreshing || inFlight.size > 0) return;
+    const now = new Date().toISOString();
+    backgroundLastRunAt = now;
+    lastRefreshAt = now;
+    notice = null;
+    refreshing = (async () => {
+      await loadHosts();
+      const targets = (await Promise.all(order.map((alias) => targetFor(alias)))).filter(
+        (target): target is Target => target !== null,
+      );
+      const groups = new Map<string, Target[]>();
+      for (const target of targets) groups.set(target.hostName, [...(groups.get(target.hostName) ?? []), target]);
+      await Promise.all(
+        [...groups].map(async ([hostName, group]) => {
+          if (breakers.get(hostName)?.reason) return;
+          const aliases = group.map((target) => target.alias);
+          for (const target of group) {
+            if (backgroundWaiting()) return;
+            const outcome = await pollQueued(target);
+            const breaker = breakers.get(hostName) ?? { failures: 0, reason: null, since: null, aliases };
+            if (outcome === "penalty") {
+              trip(hostName, aliases, "ZIH sshd refused this address (PerSourcePenalties)");
+              return;
+            }
+            if (outcome === "failed") {
+              breaker.failures += 1;
+              breakers.set(hostName, breaker);
+              if (breaker.failures >= 2) {
+                const error = (statuses.get(target.alias)?.error ?? "connection failed").replace(/ — next attempt after \d\d:\d\d$/, "");
+                trip(hostName, aliases, `${breaker.failures} failed background polls in a row: ${error}`);
+                return;
+              }
+            } else if (outcome === "ok") {
+              breakers.delete(hostName);
+            }
+          }
+        }),
+      );
+    })().finally(async () => {
+      refreshing = null;
+      await saveBreakers();
+      await saveSnapshot();
+    });
+    await refreshing;
+  }
+
+  bb.background.service("background-refresh", {
+    async start(signal) {
+      const pause = (ms: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, ms);
+          signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      const aborted = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      while (!signal.aborted) {
+        await pause(30_000);
+        if (signal.aborted) return;
+        const waiting = backgroundWaiting();
+        if (waiting !== backgroundWaitingNow) {
+          backgroundWaitingNow = waiting;
+          bb.realtime.publish(CHANGED, {});
+        }
+        if (waiting || refreshing || inFlight.size > 0) continue;
+        // Any recent refresh, manual or from the open page, counts.
+        const last = Math.max(
+          lastRefreshAt ? Date.parse(lastRefreshAt) : 0,
+          backgroundLastRunAt ? Date.parse(backgroundLastRunAt) : 0,
+        );
+        if (Date.now() - last < backgroundMinutes * 60_000) continue;
+        bb.log.info("background refresh");
+        // Do not hold shutdown for an in-flight poll; its ssh calls time out on their own.
+        await Promise.race([
+          backgroundRun().catch((error: unknown) => bb.log.error(`background refresh failed: ${String(error)}`)),
+          aborted,
+        ]);
+      }
+    },
+  });
+
   bb.rpc.register(rpcContract, {
     snapshot: () => snapshot(),
     refresh: async () => {
-      void refresh();
+      void refresh("manual");
+      return snapshot();
+    },
+    autoRefresh: async () => {
+      void refresh("page");
       return snapshot();
     },
     refreshHost: async ({ alias }) => {
@@ -995,8 +1206,12 @@ GPUMON_PY
   });
 
   function formatText(snap: Snapshot): string {
+    const bg = snap.background;
     const head = [
       snap.lastRefreshAt ? `Last refresh: ${snap.lastRefreshAt}` : "Never refreshed: run `bb gpu-monitor refresh`.",
+      bg.minutes === 0
+        ? "Background refresh: off"
+        : `Background refresh: every ${bg.minutes} min${bg.waiting ? `, waiting (${bg.waiting})` : bg.nextRunAt ? `, next at ${clock(Date.parse(bg.nextRunAt))}` : ""}`,
       snap.notice,
     ]
       .filter(Boolean)
@@ -1018,6 +1233,7 @@ GPUMON_PY
       const state =
         host.checkedAt === null && !host.stale ? "pending" : host.stale ? "PAUSED" : host.reachable ? "up" : "DOWN";
       lines.push(`${host.alias} [${host.kind}] ${state}${host.error ? ` — ${host.error}` : ""}`);
+      if (host.backgroundOff) lines.push(`  background off: ${host.backgroundOff}`);
       // A filesystem the login node lacks too is not offered on that cluster.
       const login = host.mounts.find((node) => node.role === "login");
       const offered = new Set(login?.mounts.filter((m) => m.state !== "absent").map((m) => m.path) ?? []);
@@ -1082,6 +1298,11 @@ GPUMON_PY
       },
       { name: "hosts", summary: "List hosts tagged in the SSH config", usage: "bb gpu-monitor hosts" },
       {
+        name: "background-run",
+        summary: "Run one background cycle now (same checks and breakers as the timer)",
+        usage: "bb gpu-monitor background-run [--json]",
+      },
+      {
         name: "resume",
         summary: "Lift paused servers (penalty or backoff) before their retry time",
         usage: "bb gpu-monitor resume [<HostName>|<alias>...]",
@@ -1115,6 +1336,13 @@ GPUMON_PY
               }
             : print(only);
         }
+        case "background-run": {
+          const waiting = backgroundWaiting();
+          if (waiting) return { exitCode: 1, stderr: `Background refresh would not run now: ${waiting}.` };
+          if (refreshing) await refreshing;
+          await backgroundRun();
+          return print(snapshot());
+        }
         case "resume": {
           const names = argv.slice(1).filter((arg) => arg !== "--json");
           const lifted = [...gates.keys()].filter(
@@ -1125,6 +1353,11 @@ GPUMON_PY
           for (const key of lifted) gates.delete(key);
           for (const key of lifted) failures.delete(key);
           await saveGates();
+          const rearmed = [...breakers.keys()].filter((key) => names.length === 0 || names.includes(key));
+          resetBreakers(rearmed);
+          if (lifted.length === 0 && rearmed.length > 0) {
+            return { exitCode: 0, stdout: `Background polling re-armed: ${rearmed.join(", ")}` };
+          }
           return { exitCode: 0, stdout: lifted.length > 0 ? `Resumed: ${lifted.join(", ")}` : "Nothing paused." };
         }
         case "hosts":
@@ -1132,7 +1365,7 @@ GPUMON_PY
       }
       return {
         exitCode: 1,
-        stderr: "Usage: bb gpu-monitor [status|refresh|hosts|resume] [--json]",
+        stderr: "Usage: bb gpu-monitor [status|refresh|background-run|hosts|resume] [--json]",
       };
     },
   });
