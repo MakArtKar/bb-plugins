@@ -768,24 +768,6 @@ function useAutoRefresh(snapshot: Snapshot | null, refresh: () => void) {
   return { enabled, toggle, minutes };
 }
 
-function BackgroundLine({ background, now }: { background: Snapshot["background"]; now: number }) {
-  if (background.minutes === 0) {
-    return <span className="block">Background refresh is off.</span>;
-  }
-  const next = background.nextRunAt ? new Date(background.nextRunAt) : null;
-  return (
-    <span className="block">
-      Background refresh every {background.minutes} min
-      {background.waiting ? (
-        <span className="text-amber-600 dark:text-amber-400"> — waiting: {background.waiting}</span>
-      ) : next ? (
-        ` — next ${next.getTime() <= now ? "now" : relative(next, now)}`
-      ) : null}
-      .
-    </span>
-  );
-}
-
 function GpuPage() {
   const { snapshot, error, refresh, autoRefresh, refreshHost } = useSnapshot();
   const now = useNow(30_000);
@@ -797,18 +779,6 @@ function GpuPage() {
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto box-border w-full max-w-4xl space-y-2 px-4 pb-6 pt-3 md:px-5 md:pt-4">
-        <div className="flex items-center gap-2">
-          <p className="flex-1 text-sm text-muted-foreground">
-            Hosts with a <code># gpu-monitor</code> line in their <code>~/.ssh/config</code> block.
-            {auto.enabled && auto.minutes > 0 ? ` Refreshes every ${auto.minutes} min while this page is open.` : ""}
-            {snapshot?.lastRefreshAt ? ` Last refresh ${relative(new Date(snapshot.lastRefreshAt), now)}.` : ""}
-            {snapshot ? <BackgroundLine background={snapshot.background} now={now} /> : null}
-          </p>
-          <Button variant="outline" size="sm" onClick={refresh} disabled={snapshot?.refreshing}>
-            <Icon name="RotateCcw" className={cn("size-4", snapshot?.refreshing && "animate-spin")} />
-            {snapshot?.refreshing ? "Refreshing" : "Refresh"}
-          </Button>
-        </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <FilterBox label="Hide running" checked={filters.hideRunning} onChange={(on) => set("hideRunning", on)} />
           <FilterBox label="Hide pending" checked={filters.hidePending} onChange={(on) => set("hidePending", on)} />
@@ -825,7 +795,21 @@ function GpuPage() {
               {hiddenHosts} host{hiddenHosts === 1 ? "" : "s"} hidden by filters
             </span>
           ) : null}
+          <span
+            className="ml-auto"
+            title={snapshot?.lastRefreshAt ? `Last refresh ${relative(new Date(snapshot.lastRefreshAt), now)}` : "Never refreshed"}
+          >
+            <Button variant="outline" size="sm" onClick={refresh} disabled={snapshot?.refreshing}>
+              <Icon name="RotateCcw" className={cn("size-4", snapshot?.refreshing && "animate-spin")} />
+              {snapshot?.refreshing ? "Refreshing" : "Refresh"}
+            </Button>
+          </span>
         </div>
+        {snapshot?.background.waiting && snapshot.background.minutes > 0 ? (
+          <p className="text-xs text-amber-600 dark:text-amber-400">
+            Background refresh waiting: {snapshot.background.waiting}
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="text-sm text-destructive">
             {error}
