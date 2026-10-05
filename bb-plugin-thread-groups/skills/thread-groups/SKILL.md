@@ -42,13 +42,32 @@ camera, palette, gamepad, leaf, coffee, folder, layers. Colors: gray, blue,
 sky, teal, green, lime, amber, orange, red, pink, violet, indigo. The tile
 label holds at most 12 characters and defaults to the name's first word.
 
-The groups are the `groups`, `groupAssignments`, and `activeGroup`
-preferences below; the active group is shared by every window.
+The plugin also renders the sidebar navigation rows (New thread, Plugins,
+Skills, plugin panels). Each row's menu (⋯ or right-click) has **Show in
+groups**: All groups, or any set of groups. Clicking All groups while
+every group is checked clears them all, so the row shows only under All;
+clicking it otherwise checks every group. Rows outside the active group move
+into **More**, where **Show in <group>** brings one back. Every row shows in
+every group until limited; New thread always shows.
+
+```sh
+bb thread-groups nav list [--json]
+bb thread-groups nav set <item> <all|none|group,group,...>
+```
+
+Item ids are `<pluginId>/<panelId>` for plugin panels (`gpu-monitor/gpus`,
+`ml-watch/runs`, `linear/linear`, `usage-page/usage`) and `__bb__/<item>` for
+bb's rows (`__bb__/extensions` is Plugins, `__bb__/skills`,
+`__bb__/automations`). `none` keeps the row only under All. Deleting a group
+returns rows limited to just that group to every group.
+
+The groups are the `groups`, `groupAssignments`, `navigationGroups`, and
+`activeGroup` preferences below; the active group is shared by every window.
 
 # Layout preferences
 
 The Thread groups plugin owns the sidebar's layout state. Read it with
-`bb thread-groups prefs list --json`; keys are `groups`, `groupAssignments`, `activeGroup`, `showProviderIcons`, `threadLifecycles`, `organizationMode`,
+`bb thread-groups prefs list --json`; keys are `groups`, `groupAssignments`, `navigationGroups`, `activeGroup`, `showProviderIcons`, `threadLifecycles`, `organizationMode`,
 `environmentGrouping`, `chronologicalSort`, `sortDirection`, `sectionOrder`,
 `manualSectionOrder`, `machineSectionOrder`, `hiddenGroups` (including the
 built-in `threads` group), `rowActions`,

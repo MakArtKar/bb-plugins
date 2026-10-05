@@ -15,7 +15,11 @@ with one click.
   a tile to edit, reorder, or delete it; **+** creates a group.
 - New projects and loose threads join the active group. Opening a thread from
   another group switches the tiles to that group.
-- `bb thread-groups groups ...` manages groups from the CLI; see
+- The plugin also renders the sidebar navigation rows. A row's menu has
+  **Show in groups** (all groups or a chosen set); rows outside the active
+  group move into **More**. By default every row shows in every group.
+- `bb thread-groups groups ...` and `bb thread-groups nav ...` manage groups
+  and navigation rows from the CLI; see
   `skills/thread-groups/SKILL.md`.
 
 ## Fork
@@ -38,8 +42,16 @@ The script fetches only the two tags from GitHub. Hunks that do not apply are
 left as `*.rej` files.
 
 With the plugin installed, bb's Automatic thread list setting picks it over the
-bundled list. To go back, disable this plugin or run
-`bb settings ui set sidebar.threadListProvider thread-list/thread-list`.
+bundled list, and the Automatic navigation setting picks its navigation over
+bb's. To go back, disable this plugin, or run
+`bb settings ui set sidebar.threadListProvider thread-list/thread-list` and
+`bb settings ui set sidebar.navigationProvider navigation/navigation`.
+
+The navigation in `app/navigation/` is a copy of bb's bundled `navigation`
+plugin at the same tag; the group filter and the **Show in groups** menu are
+`app/navigation/NavigationGroupsMenu.tsx` plus small edits in
+`Navigation.tsx`. `scripts/sync-upstream.sh` covers only the thread list; for
+the navigation, diff `plugins/navigation/app` between bb tags by hand.
 
 Development: `npm install --legacy-peer-deps`, `npx vitest run`,
 `bb plugin build .`, `bb plugin install ~/bb-plugins/bb-plugin-thread-groups --yes`.
