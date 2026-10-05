@@ -122,6 +122,8 @@ const snapshotSchema = z.object({
   lastRefreshAt: z.string().nullable(),
   /** Why the last refresh request did not run, e.g. no network. */
   notice: z.string().nullable(),
+  /** Page auto-refresh interval in minutes; 0 turns the option off. */
+  autoRefreshMinutes: z.number(),
 });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 
@@ -260,6 +262,16 @@ function runSsh(args: string[], stdin: string, timeoutMs: number) {
   });
 }
 
+/**
+ * The login stopped after the key was offered and timed out: sshd could not
+ * check the key (home or authorized_keys unreadable on that machine). Every
+ * such attempt is an abandoned connection that sshd penalizes.
+ */
+const isAuthHang = (stderr: string) =>
+  /Offering public key|Authenticating to/.test(stderr) &&
+  !/Authenticated to \S+ \((via proxy|\[)/.test(stderr) &&
+  /timed out/.test(stderr);
+
 /** sshd PerSourcePenalties refusal: `kex_exchange_identification: banner line 0: Not allowed at this time`. */
 const PENALTY = /Not allowed at this time/i;
 /** OpenSSH lifts a PerSourcePenalties block after at most 10 minutes. */
@@ -311,7 +323,17 @@ async function resolveTarget(alias: string, configArgs: string[]): Promise<Targe
  * extern step, which sees all of the job's GPUs.
  */
 function nodeHopArgs(target: Target, configArgs: string[], persistSeconds: number, knownHosts: string): string[] {
-  const args = [...BASE, ...DIAG, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new"];
+  // The node connection is multiplexed too: one login per node and account,
+  // reused by every later read, so regular reads open no new connections.
+  const args = [
+    ...mux(persistSeconds),
+    ...BASE,
+    ...DIAG,
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "StrictHostKeyChecking=accept-new",
+  ];
   args.push("-o", `UserKnownHostsFile=${knownHosts}`);
   if (target.user) args.push("-l", target.user);
   for (const file of target.identityFiles) args.push("-i", file);
@@ -481,6 +503,13 @@ function parseOutput(alias: string, stdout: string): Parsed {
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    autoRefreshMinutes: {
+      type: "number",
+      label: "Auto-refresh interval (minutes)",
+      description:
+        "While the GPUs page is open and visible, refresh this often (minimum 2). 0 removes the option. No polling happens with the page closed.",
+      default: 5,
+    },
     mountPaths: {
       type: "string",
       label: "Workspace filesystems",
@@ -520,6 +549,12 @@ export default async function plugin(bb: BbPluginApi) {
   let order: string[] = saved?.order ?? [];
   let lastRefreshAt: string | null = saved?.lastRefreshAt ?? null;
   let notice: string | null = null;
+  const readAutoRefresh = (value: number) => (value > 0 ? Math.max(2, Math.round(value)) : 0);
+  let autoRefreshMinutes = readAutoRefresh((await settings.get()).autoRefreshMinutes);
+  settings.onChange?.((next) => {
+    autoRefreshMinutes = readAutoRefresh(next.autoRefreshMinutes);
+    bb.realtime.publish(CHANGED, {});
+  });
   let refreshing: Promise<void> | null = null;
   const inFlight = new Set<string>();
   /**
@@ -567,6 +602,7 @@ export default async function plugin(bb: BbPluginApi) {
     refreshingAliases: [...inFlight],
     lastRefreshAt,
     notice,
+    autoRefreshMinutes,
   });
 
   /**
@@ -610,7 +646,7 @@ export default async function plugin(bb: BbPluginApi) {
     // real sshd blocks and stay.
     for (const [key, gate] of gates) if (gate.kind === "backoff") gates.delete(key);
     // Account-level ("alias:") counters survive: a hung home stays hung.
-    for (const key of failures.keys()) if (!key.startsWith("alias:")) failures.delete(key);
+    for (const key of failures.keys()) if (!key.startsWith("alias:") && !key.startsWith("node:")) failures.delete(key);
     void saveGates();
     bb.log.info(`woke after ${Math.round(sleptMs / 1000)} s asleep; next poll after ${WAKE_SETTLE_MS / 1000} s`);
   }
@@ -720,11 +756,7 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.info(`poll ${alias} interrupted by sleep or missing network; not counted`);
       return;
     }
-    const authHung =
-      noOutput &&
-      /Offering public key|Authenticating to/.test(result.stderr) &&
-      !/Authenticated to \S+ \((via proxy|\[)/.test(result.stderr) &&
-      /timed out/.test(result.stderr);
+    const authHung = noOutput && isAuthHang(result.stderr);
     if (authHung) {
       // Each hung login is an abandoned connection that ZIH sshd charges to
       // the shared source address, so back off this account for a long time.
@@ -834,6 +866,19 @@ GPUMON_PY
           gates.set(key, { until, kind: "penalty", message: penaltyMessage(until) });
           gatesChanged = true;
           failure = penaltyMessage(until);
+        } else if (out && !out.stdout.includes("MNT\t") && isAuthHang(out.stderr)) {
+          // The node cannot check the key (typically a hung /home there).
+          // The penalty for each abandoned login lands on the login node's
+          // address, which every ZIH user on that login node shares.
+          const count = (failures.get(key) ?? 0) + 1;
+          failures.set(key, count);
+          const until = Date.now() + Math.min(30 * 60_000 * 2 ** (count - 1), 4 * 3600_000);
+          const message = `login on ${node} hangs after the key is offered (likely an unreadable /home on this node) — skipped until ${clock(until)}`;
+          gates.set(key, { until, kind: "auth", message });
+          gatesChanged = true;
+          failure = message;
+        } else if (out && out.stdout.includes("MNT\t")) {
+          failures.delete(key);
         }
         const gpus = out && !failure ? parseGpuCsv(node, out.stdout) : [];
         if (out && !failure && gpus.length === 0) failure = lastLines(out.stderr) || "no GPUs reported";

@@ -2,7 +2,7 @@
 //
 // All data comes from server.ts over RPC; the server's "gpu-monitor-changed"
 // signal triggers a refetch after every host poll.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { Gpu, HostStatus, Job, Mount, NodeMounts, Proc, rpcContract, Snapshot } from "./server";
@@ -714,11 +714,47 @@ function useNow(ms: number) {
   return now;
 }
 
+const AUTO_KEY = "bb-gpu-monitor:auto-refresh";
+
+/**
+ * Page-driven auto-refresh: runs only while this page is open and visible, so
+ * a closed lid, a hidden tab or a closed page never polls. The server still
+ * applies every pause (penalties, hung accounts and nodes, sleep checks).
+ */
+function useAutoRefresh(snapshot: Snapshot | null, refresh: () => void) {
+  const [enabled, setEnabled] = useState(() => localStorage.getItem(AUTO_KEY) !== "off");
+  const toggle = useCallback((on: boolean) => {
+    localStorage.setItem(AUTO_KEY, on ? "on" : "off");
+    setEnabled(on);
+  }, []);
+  const latest = useRef({ snapshot, refresh });
+  latest.current = { snapshot, refresh };
+  const minutes = snapshot?.autoRefreshMinutes ?? 0;
+  useEffect(() => {
+    if (!enabled || minutes <= 0) return;
+    const tick = () => {
+      const { snapshot: snap, refresh: run } = latest.current;
+      if (!snap || snap.refreshing || document.visibilityState !== "visible") return;
+      const last = snap.lastRefreshAt ? new Date(snap.lastRefreshAt).getTime() : 0;
+      if (Date.now() - last >= minutes * 60_000) run();
+    };
+    tick();
+    const timer = setInterval(tick, 15_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [enabled, minutes]);
+  return { enabled, toggle, minutes };
+}
+
 function GpuPage() {
   const { snapshot, error, refresh, refreshHost } = useSnapshot();
   const now = useNow(30_000);
   const { expanded, toggle } = useExpanded();
   const { filters, set } = useFilters();
+  const auto = useAutoRefresh(snapshot, refresh);
   const visibleHosts = snapshot?.hosts.filter((host) => !hiddenByFilters(host, filters)) ?? [];
   const hiddenHosts = (snapshot?.hosts.length ?? 0) - visibleHosts.length;
   return (
@@ -727,7 +763,9 @@ function GpuPage() {
         <div className="flex items-center gap-2">
           <p className="flex-1 text-sm text-muted-foreground">
             Hosts with a <code># gpu-monitor</code> line in their <code>~/.ssh/config</code> block.
-            {" "}Updates only when you press Refresh.
+            {auto.enabled && auto.minutes > 0
+              ? ` Refreshes every ${auto.minutes} min while this page is open.`
+              : " Updates only when you press Refresh."}
             {snapshot?.lastRefreshAt ? ` Last refresh ${relative(new Date(snapshot.lastRefreshAt), now)}.` : ""}
           </p>
           <Button variant="outline" size="sm" onClick={refresh} disabled={snapshot?.refreshing}>
@@ -739,6 +777,13 @@ function GpuPage() {
           <FilterBox label="Hide running" checked={filters.hideRunning} onChange={(on) => set("hideRunning", on)} />
           <FilterBox label="Hide pending" checked={filters.hidePending} onChange={(on) => set("hidePending", on)} />
           <FilterBox label="Hide no jobs" checked={filters.hideNoJobs} onChange={(on) => set("hideNoJobs", on)} />
+          {auto.minutes > 0 ? (
+            <FilterBox
+              label={`Auto-refresh every ${auto.minutes} min`}
+              checked={auto.enabled}
+              onChange={auto.toggle}
+            />
+          ) : null}
           {hiddenHosts > 0 ? (
             <span className="text-xs text-muted-foreground">
               {hiddenHosts} host{hiddenHosts === 1 ? "" : "s"} hidden by filters

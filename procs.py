@@ -17,18 +17,31 @@ def stat(pid):
         return int(rest[1]), int(rest[19])
     except Exception:
         return None
-# Our own ssh session: ancestors of this process up to the sshd session.
-mine, session_start, pid = {me}, None, me
+# Our own ssh connection: the sshd-session process above this script. The
+# monitor keeps that connection open (multiplexed), so everything under it is
+# ours; the user's own ssh/tmux sessions come in over other connections.
+ours, pid = None, me
 while pid > 1:
     st = stat(pid)
     if not st:
         break
-    comm = (read(f"/proc/{pid}/comm") or "").strip()
-    mine.add(pid)
-    if comm.startswith("sshd"):
-        session_start = st[1]
+    if (read(f"/proc/{pid}/comm") or "").strip().startswith("sshd"):
+        ours = pid
         break
     pid = st[0]
+parents = {}
+def under_ours(pid):
+    seen = 0
+    while pid > 1 and seen < 64:
+        if pid == ours:
+            return True
+        if pid not in parents:
+            st = stat(pid)
+            parents[pid] = st[0] if st else 1
+        pid, seen = parents[pid], seen + 1
+    return False
+# Every login runs Lmod's usage logger, which detaches from the session.
+LMOD_LOGGER = re.compile(r"^mysql .*\blmod")
 procs = {}
 for d in os.listdir("/proc"):
     if not d.isdigit():
@@ -41,15 +54,14 @@ for d in os.listdir("/proc"):
         continue
     m = re.search(r"job_(\d+)/step_([^/\n]+)", read(f"/proc/{pid}/cgroup") or "")
     st = stat(pid)
-    if not m or not st or pid in mine:
+    if not m or not st or pid == me or (ours is not None and under_ours(pid)):
         continue
     job, step = m.group(1), m.group(2)
-    # Anything our session started, including daemons like the lmod logger.
-    if step == "extern" and session_start is not None and st[1] >= session_start:
-        continue
     raw = read(f"/proc/{pid}/cmdline", True) or b""
     comm = (read(f"/proc/{pid}/comm") or "").strip()
     cmd = raw.replace(b"\0", b" ").decode("utf-8", "replace").strip() or f"[{comm}]"
+    if step == "extern" and LMOD_LOGGER.search(cmd):
+        continue
     try:
         cwd = os.readlink(f"/proc/{pid}/cwd")
     except Exception:

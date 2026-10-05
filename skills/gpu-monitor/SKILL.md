@@ -6,9 +6,10 @@ description: Read GPU host and Slurm job status collected by the GPU Monitor plu
 # GPU Monitor
 
 The plugin polls the monitored hosts over SSH only on request: the Refresh
-button on the GPUs page (all hosts), the refresh button on one host card, or
-`bb gpu-monitor refresh [<alias>...]`. There is no background
-polling. Read the cached result first; do not SSH to hosts yourself for this
+button on the GPUs page (all hosts), the refresh button on one host card,
+`bb gpu-monitor refresh [<alias>...]`, or the page's "Auto-refresh every N
+min" option, which runs only while the GPUs page is open and visible. There
+is no background polling with the page closed. Read the cached result first; do not SSH to hosts yourself for this
 information, and refresh only when the user wants current data.
 
 ## Commands
@@ -55,8 +56,9 @@ line 0: Not allowed at this time`). With `ProxyJump hetzner`, every alias
 reaches ZIH from the same address. The plugin therefore:
 
 - polls only on request, never unattended;
-- keeps one multiplexed master per alias for 30 min after use, so repeated
-  refreshes open no new connections;
+- keeps one multiplexed master per alias, and one per compute node and
+  account, each for 30 min after use, so repeated refreshes (manual or
+  auto) open no new connections;
 - connects only when the Mac is fully awake (not DarkWake, lid not closing
   into sleep) and online, and holds `caffeinate -i` while ssh runs;
 - polls aliases with the same `HostName` one after another;
@@ -67,6 +69,10 @@ reaches ZIH from the same address. The plugin therefore:
 - when a login hangs after the key offer (the account's home or
   authorized_keys is unreadable at ZIH), pauses only that alias: 30 min,
   doubling up to 4 h. Other accounts on the same server keep working.
+- when a login on a compute node hangs the same way (typically a hung
+  `/home` on that node), skips that node for 30 min, doubling up to 4 h. Its
+  abandoned logins would be charged to the login node's address, which all
+  ZIH users on that login node share.
 
 Do not probe a paused login node yourself with ssh or a bare TCP connect:
 each dropped attempt adds penalty time and extends the block.
@@ -100,6 +106,8 @@ only; quokka: Alpha only) and is not reported. The status line
 
 ## Settings
 
+`bb plugin config gpu-monitor set autoRefreshMinutes 5` — page auto-refresh
+interval (minimum 2; 0 removes the option).
 `bb plugin config gpu-monitor set mountPaths /data/horse,/data/cat,/data/quokka`
 — filesystems to check.
 
