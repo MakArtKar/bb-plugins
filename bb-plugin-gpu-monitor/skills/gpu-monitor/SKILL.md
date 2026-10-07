@@ -85,6 +85,18 @@ reaches ZIH from the same address. The plugin therefore:
 Do not probe a paused login node yourself with ssh or a bare TCP connect:
 each dropped attempt adds penalty time and extends the block.
 
+## Job start notifications
+
+When a poll (background, page timer or manual) sees that a job which was
+PENDING at the last clean poll of that alias now holds nodes, or that a new
+job is already running, the plugin sends one Telegram message per alias via
+`~/.agents/clis/send-telegram` (job name and id, partition, nodes and GPUs,
+start and end time, script). Each job is announced once. The first poll of an
+alias and polls whose `squeue` failed only update nothing or the baseline, so
+they never announce jobs. `bb gpu-monitor notify-test` sends one sample
+message marked TEST. Turn it off with
+`bb plugin config gpu-monitor set notifyJobStarts false`.
+
 ## What runs in a job
 
 For every running job the status shows:

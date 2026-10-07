@@ -518,6 +518,13 @@ function parseOutput(alias: string, stdout: string): Parsed {
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
+    notifyJobStarts: {
+      type: "boolean",
+      label: "Telegram notification when a job starts",
+      description:
+        "Send a Telegram message (via ~/.agents/clis/send-telegram) when a pending job starts running, seen by any poll.",
+      default: true,
+    },
     backgroundMinutes: {
       type: "number",
       label: "Background refresh interval (minutes)",
@@ -744,6 +751,85 @@ export default async function plugin(bb: BbPluginApi) {
     bb.realtime.publish(CHANGED, { alias });
   }
 
+  /**
+   * Telegram notification when a job starts: a job that was PENDING at the
+   * last clean poll of this alias and now holds nodes, or a job that appeared
+   * already running since then. The first poll of an alias only records the
+   * baseline. Each job is announced once.
+   */
+  const TELEGRAM_CLI = join(
+    process.env.AGENTS_HOME ?? join(homedir(), ".agents"),
+    "clis",
+    "send-telegram",
+    "send_telegram",
+    "cli.py",
+  );
+  type JobStates = Record<string, Record<string, string>>;
+  const jobStates: JobStates = (await bb.storage.kv.get<JobStates>("jobStates")) ?? {};
+  const announced: string[] = (await bb.storage.kv.get<string[]>("announcedStarts")) ?? [];
+
+  async function noteJobStarts(alias: string, jobs: Job[]) {
+    const before = jobStates[alias];
+    jobStates[alias] = Object.fromEntries(jobs.map((job) => [job.id, job.state]));
+    const started =
+      before === undefined
+        ? []
+        : jobs.filter(
+            (job) =>
+              job.state !== "PENDING" &&
+              (before[job.id] === "PENDING" || before[job.id] === undefined) &&
+              !announced.includes(`${alias}:${job.id}`),
+          );
+    for (const job of started) announced.push(`${alias}:${job.id}`);
+    announced.splice(0, Math.max(0, announced.length - 1000));
+    await bb.storage.kv.set("jobStates", jobStates);
+    await bb.storage.kv.set("announcedStarts", announced);
+    if (started.length === 0 || !(await settings.get()).notifyJobStarts) return;
+    await sendTelegram(formatStarts(alias, started));
+  }
+
+  function formatStarts(alias: string, jobs: Job[]): string {
+    const shown = jobs.slice(0, 10);
+    const blocks = shown.map((job) =>
+      [
+        `${job.name} (#${job.id}) · ${job.partition} · ${job.state}`,
+        `Nodes: ${job.nodeCount}${job.nodeList ? ` (${job.nodeList})` : ""}${job.gres ? ` · ${job.gres.replace(/^gres\//, "")} per node` : ""}`,
+        `Started: ${job.start ?? "?"} · ends ${job.end ?? "?"} (limit ${job.timeLimit})`,
+        job.script ? `Script: ${job.script}` : job.workDir ? `Submitted from: ${job.workDir}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    const head = jobs.length === 1 ? `🚀 Job started on ${alias}` : `🚀 ${jobs.length} jobs started on ${alias}`;
+    const more = jobs.length > shown.length ? `\n\n…and ${jobs.length - shown.length} more` : "";
+    return `${head}\n\n${blocks.join("\n\n")}${more}`;
+  }
+
+  /** One send per event, no retries (see the telegram-notification skill). */
+  function sendTelegram(message: string): Promise<void> {
+    return new Promise((resolve) => {
+      const child = spawn("python3", [TELEGRAM_CLI, "send", "--message", message], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.stderr.on("data", (chunk) => (out += chunk));
+      const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+      const done = (code: number | null) => {
+        clearTimeout(timer);
+        const text = out.trim();
+        if (code === 0 && /Notification sent/.test(text)) bb.log.info("telegram: job start notification sent");
+        else bb.log.warn(`telegram: notification not sent (${text || `exit ${code}`})`);
+        resolve();
+      };
+      child.on("error", (error) => {
+        out += error.message;
+        done(-1);
+      });
+      child.on("close", done);
+    });
+  }
+
   /** What one poll did; background polling feeds this into the breaker. */
   type PollOutcome = "ok" | "paused" | "skipped" | "local" | "penalty" | "auth" | "failed";
 
@@ -867,6 +953,9 @@ export default async function plugin(bb: BbPluginApi) {
     });
     bb.realtime.publish(CHANGED, { alias });
     bb.log.info(`poll ${alias} done in ${Date.now() - started} ms`);
+    // Only a clean queue read may move the baseline: a failed squeue looks
+    // like an empty queue and would make every running job look new.
+    if (result.code === 0 && parsed.error === null) await noteJobStarts(alias, parsed.jobs);
     return "ok";
   }
 
@@ -1298,6 +1387,11 @@ GPUMON_PY
       },
       { name: "hosts", summary: "List hosts tagged in the SSH config", usage: "bb gpu-monitor hosts" },
       {
+        name: "notify-test",
+        summary: "Send one Telegram message in the job-start format, marked TEST",
+        usage: "bb gpu-monitor notify-test",
+      },
+      {
         name: "background-run",
         summary: "Run one background cycle now (same checks and breakers as the timer)",
         usage: "bb gpu-monitor background-run [--json]",
@@ -1335,6 +1429,13 @@ GPUMON_PY
                 stdout: only.hosts.length === 0 ? "" : json ? JSON.stringify(only) : formatText(only),
               }
             : print(only);
+        }
+        case "notify-test": {
+          const host = [...statuses.values()].find((status) => status.jobs.length > 0);
+          const job = host?.jobs[0];
+          const sample = job && host ? formatStarts(host.alias, [job]) : "🚀 Job started on <alias>\n\n(no jobs known yet)";
+          await sendTelegram(`TEST (gpu-monitor notify-test, nothing started)\n\n${sample}`);
+          return { exitCode: 0, stdout: "Sent one test message; see the plugin log for the result." };
         }
         case "background-run": {
           const waiting = backgroundWaiting();

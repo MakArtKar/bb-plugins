@@ -10,6 +10,10 @@ A BB sidebar page ("GPUs") that shows GPU hosts from your SSH config:
   with working directory, age and GPU memory (`procs.py`).
 - Plain machines: per-GPU utilization and memory.
 
+When a pending job starts, the plugin sends a Telegram message with the job,
+its nodes and GPUs, start and end time and script (setting `notifyJobStarts`;
+`bb gpu-monitor notify-test` sends a sample).
+
 Mark a host for monitoring with a `# gpu-monitor` line in its `Host` block of
 `~/.ssh/config`. Delete the line to stop monitoring it.
 
