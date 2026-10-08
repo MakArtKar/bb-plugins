@@ -2,9 +2,10 @@
 // Actions list:
 // - "Files": the thread environment's file tree, loaded lazily; a click opens
 //   the file in BB's preview.
-// - "Last step": the diff between the workspace before and after the latest
-//   agent turn (see server.ts for how the snapshots are taken).
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+// - "Changes": git diffs of the workspace or one of its submodules: all
+//   changes, committed, uncommitted, one commit, or the last agent turn
+//   ("Last step"; see server.ts for how its snapshots are taken).
+import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   definePluginApp,
   experimental_Diff as Diff,
@@ -14,7 +15,7 @@ import {
   useSdk,
   type PluginThreadPanelProps,
 } from "@get-bb/plugin-sdk/app";
-import type { StepDiff, StepFile } from "./contract";
+import type { ChangedFile, Changes, ChangesTarget } from "./contract";
 import type { rpcContract } from "./server";
 import { HugeiconsIcon } from "@hugeicons/react";
 import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
@@ -23,7 +24,16 @@ import File01Icon from "@hugeicons/core-free-icons/File01Icon";
 import Folder01Icon from "@hugeicons/core-free-icons/Folder01Icon";
 import FolderOpenIcon from "@hugeicons/core-free-icons/FolderOpenIcon";
 import RefreshIcon from "@hugeicons/core-free-icons/RefreshIcon";
+import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 const HIDDEN_NAMES = new Set([".git", ".DS_Store"]);
@@ -59,9 +69,9 @@ function relativePath(root: string, absolute: string): string {
 }
 
 // The host unmounts inactive panel tabs, so panel state lives outside the
-// components. Expanded folders and collapsed diff files are also written to
-// localStorage (per thread) and survive reloads; scroll offsets, workspaces,
-// listings, and diffs are kept in memory for the session.
+// components. Expanded folders, open diff files, and the Changes selection are
+// also written to localStorage (per thread) and survive reloads; scroll
+// offsets, workspaces, listings, and diffs are kept in memory for the session.
 const memory = new Map<string, unknown>();
 const STORAGE_PREFIX = "bb-file-tree:";
 
@@ -350,18 +360,23 @@ const STATUS_LABEL: Record<string, string> = {
   M: "Modified",
   R: "Renamed",
   T: "Type changed",
+  U: "Unmerged",
 };
 const STATUS_CLASS: Record<string, string> = {
   A: "text-green-600 dark:text-green-400",
   D: "text-red-600 dark:text-red-400",
   R: "text-blue-600 dark:text-blue-400",
+  U: "text-amber-600 dark:text-amber-400",
 };
+
+/** Files open by default only in small diffs, like BB's own Diff tab. */
+const AUTO_COLLAPSE_FILE_THRESHOLD = 10;
 
 function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function StepFileRow({ file, open, onToggle }: { file: StepFile; open: boolean; onToggle: () => void }) {
+function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; onToggle: () => void }) {
   const status = file.status[0] ?? "M";
   return (
     <li className="border-b last:border-b-0">
@@ -389,6 +404,8 @@ function StepFileRow({ file, open, onToggle }: { file: StepFile; open: boolean; 
         <div className="text-xs">
           {file.binary ? (
             <div className="px-3 py-2 text-muted-foreground">Binary file changed.</div>
+          ) : status === "U" && file.patch === null ? (
+            <div className="px-3 py-2 text-muted-foreground">Unmerged path.</div>
           ) : file.patch === null ? (
             <div className="px-3 py-2 text-muted-foreground">Diff is too large to show.</div>
           ) : file.patch.includes("\n@@") ? (
@@ -402,89 +419,375 @@ function StepFileRow({ file, open, onToggle }: { file: StepFile; open: boolean; 
   );
 }
 
-function LastStepPanel({ threadId }: PluginThreadPanelProps) {
+/** Persisted per-file open state; files without an entry use `defaultOpen`. */
+function useOpenFiles(key: string, defaultOpen: boolean) {
+  const [state, setState] = useState<Record<string, boolean>>(() => {
+    const stored = readStored<unknown>(key, {});
+    return stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as Record<string, boolean>) : {};
+  });
+  const isOpen = useCallback((path: string) => state[path] ?? defaultOpen, [state, defaultOpen]);
+  const toggle = useCallback(
+    (path: string) => {
+      setState((current) => {
+        const next = { ...current, [path]: !(current[path] ?? defaultOpen) };
+        writeStored(key, next, true);
+        return next;
+      });
+    },
+    [key, defaultOpen],
+  );
+  return { isOpen, toggle };
+}
+
+function FileList({ files, openKey, scrollKey }: { files: ChangedFile[]; openKey: string; scrollKey: string }) {
+  const { isOpen, toggle } = useOpenFiles(openKey, files.length <= AUTO_COLLAPSE_FILE_THRESHOLD);
+  const scroll = useScrollMemory(scrollKey, true);
+  return (
+    <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-auto">
+      <ul>
+        {files.map((file) => (
+          <FileRow
+            key={`${file.oldPath ?? ""}:${file.path}`}
+            file={file}
+            open={isOpen(file.path)}
+            onToggle={() => toggle(file.path)}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+interface MenuOption {
+  value: string;
+  label: string;
+  monoPrefix?: string;
+  disabled?: boolean;
+}
+
+interface MenuSection {
+  label?: string;
+  options: MenuOption[];
+}
+
+function SelectMenu({
+  value,
+  sections,
+  fallback,
+  onChange,
+  ariaLabel,
+  className,
+}: {
+  value: string;
+  sections: MenuSection[];
+  /** Shown when `value` is not among the options (yet). */
+  fallback: Omit<MenuOption, "value">;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+  className?: string;
+}) {
+  const selected = sections.flatMap((section) => section.options).find((option) => option.value === value) ?? fallback;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={ariaLabel}
+          className={cn(
+            "flex h-7 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-transparent px-2 text-xs",
+            "hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            className,
+          )}
+        >
+          <span className="flex min-w-0 items-baseline gap-1.5" title={selected.label}>
+            {selected.monoPrefix && <span className="shrink-0 font-mono text-muted-foreground">{selected.monoPrefix}</span>}
+            <span className="truncate">{selected.label}</span>
+          </span>
+          <HugeiconsIcon icon={ArrowDown01Icon} size={14} className="shrink-0 text-muted-foreground" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-56 max-w-[min(32rem,var(--radix-popper-available-width))]">
+        {sections.map((section, index) => (
+          <Fragment key={section.label ?? index}>
+            {index > 0 && <DropdownMenuSeparator />}
+            {section.label && <DropdownMenuLabel>{section.label}</DropdownMenuLabel>}
+            {section.options.map((option) => (
+              <DropdownMenuItem
+                key={option.value}
+                disabled={option.disabled}
+                onSelect={() => onChange(option.value)}
+                className="justify-between"
+              >
+                <span className="flex min-w-0 items-baseline gap-1.5" title={option.label}>
+                  {option.monoPrefix && <span className="shrink-0 font-mono text-muted-foreground">{option.monoPrefix}</span>}
+                  <span className="truncate">{option.label}</span>
+                </span>
+                <HugeiconsIcon
+                  icon={Tick02Icon}
+                  size={14}
+                  className={cn("shrink-0", option.value === value ? "opacity-100" : "opacity-0")}
+                />
+              </DropdownMenuItem>
+            ))}
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+type Mode = Exclude<ChangesTarget["type"], "commit">;
+
+const MODE_LABEL: Record<Mode, string> = {
+  all: "All changes",
+  committed: "Committed changes",
+  uncommitted: "Uncommitted changes",
+  "last-step": "Last step",
+};
+const GIT_MODES: Mode[] = ["all", "committed", "uncommitted", "last-step"];
+
+interface Selection {
+  /** "" for the workspace root, else a submodule path. */
+  repo: string;
+  target: ChangesTarget;
+}
+
+function targetValue(target: ChangesTarget): string {
+  return target.type === "commit" ? `commit:${target.sha}` : target.type;
+}
+
+function targetFromValue(value: string): ChangesTarget {
+  if (value.startsWith("commit:") && /^[0-9a-f]{4,64}$/.test(value.slice(7))) return { type: "commit", sha: value.slice(7) };
+  return value in MODE_LABEL ? { type: value as Mode } : { type: "all" };
+}
+
+function readSelection(key: string): Selection {
+  const stored = readStored<unknown>(key, null) as { repo?: unknown; target?: { type?: unknown; sha?: unknown } } | null;
+  if (!stored || typeof stored.repo !== "string" || typeof stored.target?.type !== "string") return { repo: "", target: { type: "all" } };
+  const { type, sha } = stored.target;
+  return { repo: stored.repo, target: targetFromValue(type === "commit" ? `commit:${String(sha)}` : type) };
+}
+
+interface Loaded {
+  key: string;
+  /** Null when the thread has no workspace. */
+  changes: Changes | null;
+}
+
+function ChangesSummary({ changes, target }: { changes: Changes; target: ChangesTarget }) {
+  const { diff, repo } = changes;
+  if (diff.state !== "ready") return null;
+  const additions = diff.files.reduce((sum, file) => sum + file.additions, 0);
+  const deletions = diff.files.reduce((sum, file) => sum + file.deletions, 0);
+  let detail = "";
+  if (target.type === "last-step" && diff.beforeAt !== null) {
+    detail = diff.running
+      ? `Running · ${formatTime(diff.beforeAt)} → now`
+      : `${formatTime(diff.beforeAt)} → ${diff.afterAt ? formatTime(diff.afterAt) : "now"}`;
+  } else if ((target.type === "all" || target.type === "committed") && repo.base) {
+    detail = `vs ${repo.base.label} · ${repo.base.sha.slice(0, 7)}`;
+  } else if (target.type === "uncommitted" && repo.head) {
+    detail = `vs HEAD · ${repo.head}`;
+  }
+  const count = diff.files.length;
+  return (
+    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={detail || undefined}>
+      {count}
+      {diff.truncated ? "+" : ""} file{count === 1 ? "" : "s"}
+      {(additions > 0 || deletions > 0) && (
+        <>
+          {" · "}
+          <span className="text-green-600 dark:text-green-400">+{additions}</span>{" "}
+          <span className="text-red-600 dark:text-red-400">−{deletions}</span>
+        </>
+      )}
+      {detail && ` · ${detail}`}
+    </span>
+  );
+}
+
+function ChangesPanel({ threadId }: PluginThreadPanelProps) {
   const rpc = useRpc<typeof rpcContract>();
-  const cacheKey = `diff:${threadId}`;
-  const [diff, setDiff] = useState<StepDiff | null>(() => (memory.get(cacheKey) as StepDiff | undefined) ?? null);
-  const { paths: collapsed, toggle } = usePathSet(`collapsed:${threadId}`);
-  const scroll = useScrollMemory(`step-scroll:${threadId}`, diff !== null);
+  const selectionKey = `selection:${threadId}`;
+  const [selection, setSelectionState] = useState<Selection>(() => readSelection(selectionKey));
+  const setSelection = useCallback(
+    (next: Selection) => {
+      setSelectionState(next);
+      writeStored(selectionKey, next, true);
+    },
+    [selectionKey],
+  );
+  const value = targetValue(selection.target);
+  const dataKey = `changes:${threadId}:${selection.repo}:${value}`;
+  // The latest response of any selection keeps the repository list and the
+  // commit list on screen while another selection loads.
+  const latestKey = `changes-latest:${threadId}`;
+  const [latest, setLatest] = useState<Changes | null>(() => (memory.get(latestKey) as Changes | undefined) ?? null);
+  const [result, setResult] = useState<Loaded | null>(null);
+  const loaded = result?.key === dataKey ? result : ((memory.get(dataKey) as Loaded | undefined) ?? null);
+  const changes = loaded?.changes ?? null;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
+
   const refetch = useCallback(() => {
+    const id = ++requestId.current;
     setLoading(true);
+    setError(null);
     rpc
-      .call("lastStepDiff", { threadId })
+      .call("changes", { threadId, repo: selection.repo, target: selection.target })
       .then(
-        (result) => {
-          memory.set(cacheKey, result);
-          setDiff(result);
-          setError(null);
+        (response) => {
+          if (id !== requestId.current) return;
+          const next = { key: dataKey, changes: response };
+          memory.set(dataKey, next);
+          setResult(next);
+          if (response) {
+            memory.set(latestKey, response);
+            setLatest(response);
+          }
         },
-        (cause) => setError(errorText(cause)),
+        (cause) => id === requestId.current && setError(errorText(cause)),
       )
-      .finally(() => setLoading(false));
-  }, [rpc, threadId, cacheKey]);
+      .finally(() => id === requestId.current && setLoading(false));
+  }, [rpc, threadId, selection, dataKey, latestKey]);
   useEffect(refetch, [refetch]);
   useRealtime("last-step-changed", (payload) => {
     if ((payload as { threadId?: unknown } | null)?.threadId === threadId) refetch();
   });
 
-  let summary: string;
-  if (!diff) summary = loading ? "Loading…" : "";
-  else if (diff.state === "none") summary = "No snapshot yet";
-  else if (diff.running) summary = `Running · ${formatTime(diff.beforeAt)} → now`;
-  else summary = `${formatTime(diff.beforeAt)} → ${diff.afterAt ? formatTime(diff.afterAt) : "now"}`;
+  // Fall back when the stored repository is gone, or when the workspace is
+  // not a git repository and only Last step can work.
+  useEffect(() => {
+    if (!changes) return;
+    if (changes.repo.path !== selection.repo) {
+      setSelection({ repo: changes.repo.path, target: selection.target.type === "commit" ? { type: "all" } : selection.target });
+    } else if (!changes.repo.isGit && selection.target.type !== "last-step") {
+      setSelection({ repo: selection.repo, target: { type: "last-step" } });
+    }
+  }, [changes, selection, setSelection]);
+
+  const repos = latest?.repos ?? [];
+  const repoInfo = changes?.repo ?? (latest?.repo.path === selection.repo ? latest.repo : null);
+  const isGit = repoInfo?.isGit ?? true;
+  const commits = repoInfo?.commits ?? [];
+
+  const repoSections: MenuSection[] = [
+    { options: repos.filter((repo) => !repo.path).map((repo) => ({ value: "", label: repo.name })) },
+    {
+      label: "Submodules",
+      options: repos
+        .filter((repo) => repo.path)
+        .map((repo) => ({
+          value: repo.path,
+          label: repo.initialized ? repo.name : `${repo.name} (not checked out)`,
+          disabled: !repo.initialized,
+        })),
+    },
+  ];
+  const modeSections: MenuSection[] = [
+    { options: (isGit ? GIT_MODES : (["last-step"] as Mode[])).map((mode) => ({ value: mode, label: MODE_LABEL[mode] })) },
+    ...(commits.length > 0
+      ? [
+          {
+            label: "Commits",
+            options: commits.map((commit) => ({
+              value: `commit:${commit.sha}`,
+              label: commit.subject || commit.shortSha,
+              monoPrefix: commit.shortSha,
+            })),
+          },
+        ]
+      : []),
+  ];
+  const modeFallback =
+    selection.target.type === "commit"
+      ? { label: "Commit", monoPrefix: selection.target.sha.slice(0, 7) }
+      : { label: MODE_LABEL[selection.target.type] };
+
+  const diff = changes?.diff;
+  let body: ReactNode;
+  if (error) {
+    body = <div className="p-3 text-sm text-destructive">{error}</div>;
+  } else if (!loaded) {
+    body = <div className="p-3 text-sm text-muted-foreground">Loading…</div>;
+  } else if (!changes) {
+    body = <div className="p-3 text-sm text-muted-foreground">This thread has no workspace yet.</div>;
+  } else if (diff?.state === "none") {
+    body = <div className="p-3 text-sm text-muted-foreground">{diff.message}</div>;
+  } else if (diff?.state === "ready" && diff.files.length === 0) {
+    body = (
+      <div className="p-3 text-sm text-muted-foreground">
+        {selection.target.type === "last-step" ? "The last step did not change any files." : "No changes."}
+      </div>
+    );
+  } else if (diff?.state === "ready") {
+    body = (
+      <FileList
+        key={dataKey}
+        files={diff.files}
+        openKey={`open:${threadId}:${selection.repo}:${value}`}
+        scrollKey={`changes-scroll:${dataKey}`}
+      />
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {summary}
-          {diff?.state === "ready" && ` · ${diff.files.length}${diff.truncated ? "+" : ""} files`}
-        </span>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-7 text-muted-foreground hover:text-foreground"
-          aria-label="Refresh"
-          disabled={loading}
-          onClick={refetch}
-        >
-          <HugeiconsIcon icon={RefreshIcon} size={15} />
-        </Button>
-      </div>
-      <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-auto">
-        {error ? (
-          <div className="p-3 text-sm text-destructive">{error}</div>
-        ) : diff?.state === "none" ? (
-          <div className="p-3 text-sm text-muted-foreground">
-            The next message you send will record the workspace state before the step.
+      <div className="flex flex-col gap-1.5 border-b px-2 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {repos.length > 1 && (
+            <SelectMenu
+              ariaLabel="Repository"
+              value={selection.repo}
+              sections={repoSections}
+              fallback={{ label: selection.repo || "Workspace" }}
+              onChange={(repo) =>
+                setSelection({ repo, target: selection.target.type === "commit" ? { type: "all" } : selection.target })
+              }
+              className="min-w-0 flex-1 basis-32"
+            />
+          )}
+          <SelectMenu
+            ariaLabel="Changes to show"
+            value={value}
+            sections={modeSections}
+            fallback={modeFallback}
+            onChange={(next) => setSelection({ repo: selection.repo, target: targetFromValue(next) })}
+            className="min-w-0 flex-[2] basis-40"
+          />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+            aria-label="Refresh"
+            disabled={loading}
+            onClick={refetch}
+          >
+            <HugeiconsIcon icon={RefreshIcon} size={15} />
+          </Button>
+        </div>
+        {changes?.diff.state === "ready" && (
+          <div className="flex min-w-0 items-center px-0.5">
+            <ChangesSummary changes={changes} target={selection.target} />
           </div>
-        ) : diff?.state === "ready" && diff.files.length === 0 ? (
-          <div className="p-3 text-sm text-muted-foreground">The last step did not change any files.</div>
-        ) : diff?.state === "ready" ? (
-          <ul>
-            {diff.files.map((file) => (
-              <StepFileRow
-                key={`${file.oldPath ?? ""}:${file.path}`}
-                file={file}
-                open={!collapsed.has(file.path)}
-                onToggle={() => toggle(file.path)}
-              />
-            ))}
-          </ul>
-        ) : null}
+        )}
       </div>
+      {diff?.state === "ready" && diff.files.length > 0 && !error ? (
+        body
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+      )}
     </div>
   );
 }
 
 export default definePluginApp((app) => {
   app.slots.threadPanelAction({
-    id: "last-step",
-    title: "Last step",
+    id: "changes",
+    title: "Changes",
     layout: "flush",
-    component: LastStepPanel,
+    component: ChangesPanel,
   });
   app.slots.threadPanelAction({
     id: "files",

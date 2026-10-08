@@ -4,21 +4,55 @@ Adds two entries to the thread right panel's **New tab → Actions** list:
 
 - **Files** — file tree of the thread's environment. Directories load on
   expand; a click on a file opens it in BB's preview.
-- **Last step** — diff of the workspace before and after the latest agent turn.
+- **Changes** — git diffs of the workspace and its submodules.
+
+## Changes
+
+The tab has two selectors:
+
+- **Repository** — the workspace or one of its submodules (nested submodules
+  too). It shows only when the workspace has submodules. When you switch the
+  repository, the selected mode stays. A selected commit falls back to
+  **All changes**.
+- **Mode**:
+  - **All changes** — merge base with the base branch → working tree,
+    untracked files included.
+  - **Committed changes** — merge base → `HEAD`.
+  - **Uncommitted changes** — `HEAD` → working tree, untracked files included.
+  - **Last step** — the workspace before and after the latest agent turn.
+  - One commit from the list — that commit against its first parent.
+
+The base branch of the workspace is the one BB's Diff tab uses (the
+environment's merge-base branch, else its base branch, else the default
+branch). A submodule's base is the commit that the parent repository pinned at
+its own base, so the submodule diff explains the parent's submodule pointer
+change. If the parent's base does not have the submodule, the submodule's
+default branch (`origin/HEAD`, `main`, `master`) is the base.
+
+The selection and the open or closed state of each file are kept per thread.
+Diffs with more than 10 files start collapsed.
+
+BB's built-in **Diff** tab is not changed: plugins cannot extend or hide it.
+
+Git diffs are read-only. Untracked files enter the diff through a temporary
+copy of the index, and git writes its scratch objects to a temporary
+directory, not to the repository.
+
+Limits: 300 files, 20,000 changed lines or 256 KiB per file patch, 4 MiB total.
 
 ## How "Last step" works
 
 - Before a thread starts a turn, the `message.dispatch` hook snapshots the
-  workspace (timeout 20 s; on failure the message still goes through).
+  workspace and each checked-out submodule (timeout 20 s; on failure the
+  message still goes through).
 - When the thread goes idle or the turn fails, a second snapshot closes the step.
 - While the turn runs, the panel compares the "before" snapshot with live files.
 
 Snapshots live in a shadow git repository per environment under the plugin's
-host data dir (`snapshots/<environment>.git`). The workspace's own `.git` is
-never touched. `.gitignore` rules apply, plus default excludes such as
-`node_modules/`, `.venv/`, and `__pycache__/`.
-
-Limits: 300 files, 256 KiB per file patch, 4 MiB total.
+host data dir (`snapshots/<environment>.git`); each submodule has its own index
+file and refs there. The workspace's own `.git` is never touched. `.gitignore`
+rules apply, plus default excludes such as `node_modules/`, `.venv/`, and
+`__pycache__/`.
 
 ## Develop
 

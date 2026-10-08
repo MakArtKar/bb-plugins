@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "File Tree",
-    "description": "Adds Files (workspace file tree) and Last step (diff of the latest agent turn) tabs to the right panel.",
+    "description": "Adds Files (workspace file tree) and Changes (git diffs of the workspace and its submodules, including the latest agent turn) tabs to the right panel.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
@@ -20,6 +20,7 @@
   "dependencies": {
     "@hugeicons/core-free-icons": "^4.3.4",
     "@hugeicons/react": "^1.1.6",
+    "@radix-ui/react-dropdown-menu": "^2.1.20",
     "@radix-ui/react-slot": "^1.3.0",
     "zod": "^4.3.6"
   },
@@ -37,7 +38,6 @@
     "@radix-ui/react-alert-dialog": "^1.1.19",
     "@radix-ui/react-context-menu": "^2.3.3",
     "@radix-ui/react-dialog": "^1.1.19",
-    "@radix-ui/react-dropdown-menu": "^2.1.20",
     "@radix-ui/react-hover-card": "^1.1.19",
     "@radix-ui/react-menubar": "^1.1.20",
     "@radix-ui/react-navigation-menu": "^1.2.18",

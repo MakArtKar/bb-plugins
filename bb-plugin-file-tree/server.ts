@@ -1,11 +1,13 @@
 // bb-plugin-file-tree — backend entry.
 //
-// "Last step" diff: before a thread starts a turn, the message.dispatch hook
-// snapshots the workspace on its host; when the thread goes idle or the turn
-// fails, a second snapshot closes the step. The panel diffs the two (or the
-// "before" snapshot against live files while the step is still running).
+// Changes panel: git diffs of the workspace and its submodules, computed on
+// the workspace's host. Its "Last step" mode needs snapshots: before a thread
+// starts a turn, the message.dispatch hook snapshots the workspace on its
+// host; when the thread goes idle or the turn fails, a second snapshot closes
+// the step. The panel diffs the two (or the "before" snapshot against live
+// files while the step is still running).
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { hostContract, rpcContract, type StepDiff } from "./contract";
+import { hostContract, rpcContract, type Changes } from "./contract";
 
 const BEFORE_SNAPSHOT_TIMEOUT_MS = 20_000;
 
@@ -15,6 +17,7 @@ interface Workspace {
   environmentId: string;
   hostId: string;
   path: string;
+  mergeBaseBranch: string | null;
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -25,10 +28,16 @@ export default async function plugin(bb: BbPluginApi) {
     if (!thread.environmentId) return null;
     const environment = await bb.sdk.environments.get({ environmentId: thread.environmentId });
     if (!environment.hostId || !environment.path) return null;
-    return { environmentId: environment.id, hostId: environment.hostId, path: environment.path };
+    return {
+      environmentId: environment.id,
+      hostId: environment.hostId,
+      path: environment.path,
+      // Same order as BB's own Diff tab.
+      mergeBaseBranch: environment.mergeBaseBranch ?? environment.baseBranch ?? environment.defaultBranch ?? null,
+    };
   }
 
-  async function snapshot(threadId: string, workspace: Workspace, kind: "before" | "after", signal?: AbortSignal) {
+  async function snapshot(threadId: string, workspace: Omit<Workspace, "mergeBaseBranch">, kind: "before" | "after", signal?: AbortSignal) {
     const result = await host.call(
       "snapshot",
       { threadId, environmentId: workspace.environmentId, path: workspace.path, kind },
@@ -77,14 +86,21 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.rpc.register(rpcContract, {
-    lastStepDiff: async ({ threadId }): Promise<StepDiff> => {
+    changes: async ({ threadId, repo, target }): Promise<Changes | null> => {
       const workspace = await workspaceOf(threadId);
-      if (!workspace) return { state: "none" };
+      if (!workspace) return null;
       return host.call(
-        "diff",
-        { threadId, environmentId: workspace.environmentId, path: workspace.path },
+        "changes",
+        {
+          threadId,
+          environmentId: workspace.environmentId,
+          path: workspace.path,
+          repo,
+          target,
+          mergeBaseBranch: workspace.mergeBaseBranch,
+        },
         { hostId: workspace.hostId },
-      ) as Promise<StepDiff>;
+      ) as Promise<Changes>;
     },
   });
 }
