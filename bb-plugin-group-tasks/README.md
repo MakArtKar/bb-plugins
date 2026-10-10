@@ -18,6 +18,35 @@ only the tracker projects of that group.
 
 Without thread-groups, the plugin works like the built-in Tasks.
 
+## Mentions
+
+The task editor (description, comments, new-task dialog) offers the same
+mentions as the thread composer:
+
+- `@` lists tasks and threads. After you type a query, it also lists files
+  and folders of the linked bb project, skills, bb projects, sections, and
+  items of other plugins' mention providers.
+- `$` lists skills. `#` lists plugin providers that use `#`, such as Linear.
+- Without a linked bb project, the editor offers no files, and skills come
+  from the personal project.
+
+The markdown stores each mention as a link with a `bb…://` scheme
+(`shared/mention-links.ts`). `bbtask://` and `bbthread://` are the upstream
+forms; the fork adds `bbproject://`, `bbsection://`, `bbfile://`, `bbdir://`,
+`bbskill://`, and `bbplugin://`.
+
+- Delegation and comment notifications send the text with bb's native
+  mentions (`@thread:thr_…`, `@path`, `$skill`, plugin mentions). bb then
+  attaches the context of mentioned tasks and plugin items, as for a message
+  from the composer. If a plugin item cannot be resolved, the plugin sends
+  again without plugin mentions.
+- `bb tasks show` and the `@task` mention context print the same tokens.
+  `--json` keeps the stored links.
+- Files and skills come from the `searchMentionResources` RPC
+  (`mentions/resources.ts`). Skills are listed for the providers of the
+  presets, or for the first available provider when there are no presets.
+  Other plugins' items come from bb's `/api/v1/plugins/mentions/search`.
+
 ## How the filter works
 
 - `groups/server.ts` registers two RPC methods. `groupFilter` reads
@@ -60,6 +89,13 @@ Changes to the upstream files:
 - `shared/plugin-id.ts` holds the plugin id. `shared/attachments.ts` and
   `views/detail/attachments.tsx` use it in attachment URLs.
   `cli/cli.test.ts` and `views/manage/manage.test.tsx` expect these URLs.
+- Mentions: `editor/extensions.ts`, `editor/tasks-editor.tsx`,
+  `shell/data.ts` (`useMentionItems`), `shared/contract.ts`, `api/index.ts`,
+  `delegate/index.ts`, `steer/index.ts`, `mentions/index.ts`, `cli/index.ts`,
+  `views/detail/index.tsx`, `views/activity/task-activity.tsx`,
+  `views/manage/new-task-dialog.tsx`, the tasks skill, and their tests. The
+  new files are `shared/mention-links.ts`, `mentions/resources.ts`,
+  `mentions/prompt.ts`, and `shell/mention-sources.ts`.
 - `package.json` and `tsconfig.json` are rewritten for a standalone package.
   This README replaces the upstream one.
 

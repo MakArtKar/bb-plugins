@@ -79,9 +79,15 @@ describe("task delegation", () => {
           serviceTier: "fast",
           permissionMode: "full",
           title: "TASK-1 · Implement delegation",
-          prompt: expect.stringContaining(
-            "Run the focused tests before reporting back.",
-          ),
+          input: [
+            {
+              type: "text",
+              text: expect.stringContaining(
+                "Run the focused tests before reporting back.",
+              ),
+              mentions: [],
+            },
+          ],
           origin: "plugin",
           originPluginId: "tasks",
         }),
@@ -313,6 +319,103 @@ describe("task delegation", () => {
           },
         }),
       ],
+    ]);
+
+    await harness.dispose();
+  });
+
+  it("sends description mentions as bb mentions and falls back when a plugin item cannot resolve", async () => {
+    const resolveError = Object.assign(
+      new Error("HTTP 422: Could not resolve @ENG-42"),
+      { code: "plugin_mention_resolve_failed", status: 422 },
+    );
+    let spawnAttempts = 0;
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: {
+        threads: {
+          spawn: async () => {
+            spawnAttempts += 1;
+            if (spawnAttempts === 1) throw resolveError;
+            return { id: "thr_mentions" };
+          },
+          get: async () =>
+            makeThreadResponse({ id: "thr_mentions", status: "starting" }),
+        },
+      },
+    });
+    const store = createStore(bb);
+    const project = store.tasks.createProject({
+      name: "Mentions",
+      prefix: "MEN",
+      color: "blue",
+      linkedBbProjectId: "proj_bb",
+    });
+    const related = store.tasks.createTask({
+      projectId: project.id,
+      title: "Related work",
+    });
+    const task = store.tasks.createTask({
+      projectId: project.id,
+      title: "Use mentions",
+      description:
+        "After [MEN-1](bbtask://MEN-1), read [Fix login](bbthread://thr_1) and [ENG-42](bbplugin://linear/issue%3AENG-42). Self: [MEN-2](bbtask://MEN-2).",
+    });
+    registerDelegation(bb, store);
+    const preset = createTestPreset(store);
+
+    await harness.callRpc("delegate", { taskId: task.id, presetId: preset.id });
+
+    const inputs = harness.sdk
+      .callsTo("threads.spawn")
+      .map(([args]) => (args as { input: unknown[] }).input[0]);
+    expect(inputs).toHaveLength(2);
+    const [withPlugins, withoutPlugins] = inputs as {
+      text: string;
+      mentions: { start: number; end: number; resource: unknown }[];
+    }[];
+    expect(withPlugins!.text).toContain(
+      "After @MEN-1, read @thread:thr_1 and @ENG-42. Self: MEN-2.",
+    );
+    expect(
+      withPlugins!.mentions.map((mention) => ({
+        text: withPlugins!.text.slice(mention.start, mention.end),
+        resource: mention.resource,
+      })),
+    ).toEqual([
+      {
+        text: "@MEN-1",
+        resource: {
+          kind: "plugin",
+          label: "MEN-1",
+          pluginId: "tasks",
+          itemId: `task:${related.id}`,
+        },
+      },
+      {
+        text: "@thread:thr_1",
+        resource: { kind: "thread", label: "Fix login", threadId: "thr_1" },
+      },
+      {
+        text: "@ENG-42",
+        resource: {
+          kind: "plugin",
+          label: "ENG-42",
+          pluginId: "linear",
+          itemId: "issue:ENG-42",
+        },
+      },
+    ]);
+    expect(withoutPlugins!.text).toContain(
+      "After MEN-1, read @thread:thr_1 and @ENG-42. Self: MEN-2.",
+    );
+    expect(
+      withoutPlugins!.mentions.map(
+        (mention) => (mention.resource as { kind: string }).kind,
+      ),
+    ).toEqual(["thread"]);
+    expect(store.tasks.listTaskThreads(task.id)).toEqual([
+      expect.objectContaining({ threadId: "thr_mentions" }),
     ]);
 
     await harness.dispose();

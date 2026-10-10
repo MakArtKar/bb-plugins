@@ -113,6 +113,27 @@ shows the live status, title, and priority, opens the task in the thread
 side panel, and links to the full Tasks app. Emit one directive per line;
 each renders its own card.
 
+## Mentions in descriptions and comments
+
+Descriptions and comments can mention other records. `bb tasks show` prints
+each mention as a bb token:
+
+| Token | Meaning |
+|---|---|
+| `ABC-7` | Another task. Read it with `bb tasks show ABC-7`. |
+| `@thread:thr_…` | A bb thread. Read it with `bb thread show thr_…`. |
+| `@project:proj_…`, `@section:…` | A bb project or sidebar section. |
+| `@src/auth.ts`, `@src/` | A file or folder in the linked bb project's workspace. |
+| `$review` | A skill or command to use. |
+| `@Title` | An item from another plugin, such as a Linear issue. |
+
+`--json` keeps the stored form: markdown links such as
+`[Fix login](bbthread://thr_abc)`. To add a mention that shows as a pill in the
+Tasks app, write that link form in `--description` or `--body`:
+`[ABC-7](bbtask://ABC-7)`, `[Fix login](bbthread://thr_abc)`,
+`[bb-plugins](bbproject://proj_abc)`, `[auth.ts](bbfile://src/auth.ts)`,
+`[src](bbdir://src)`, `[review](bbskill://review)`.
+
 ## CLI conventions
 
 - `bb tasks --help` lists every command, and `bb tasks <command> --help` prints

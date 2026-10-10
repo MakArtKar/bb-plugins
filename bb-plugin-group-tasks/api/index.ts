@@ -11,6 +11,7 @@ import {
   deleteAttachmentById,
   removeAttachmentBlobs,
 } from "../attachments";
+import { createMentionResourceSearch } from "../mentions/resources";
 import { deliverCommentToLatestAgent } from "../steer";
 import { displayName } from "../shared/display-name";
 import { errorMessage } from "../shared/errors";
@@ -582,6 +583,7 @@ export function registerHandlers(
   bb: BbPluginApi,
   store: TasksApiStore,
 ): PluginRpcHandlers<typeof tasksRpcContract> {
+  const searchMentionResources = createMentionResourceSearch(bb, store);
   return {
     createFolder(input) {
       const folder = store.tasks.createFolder(input);
@@ -1021,6 +1023,9 @@ export function registerHandlers(
             status: thread.status,
           })),
       };
+    },
+    async searchMentionResources(input) {
+      return { items: await searchMentionResources(input) };
     },
     async listBbProjects() {
       const projects = await bb.sdk.projects.list({ includePersonal: true });

@@ -9,6 +9,7 @@ import {
   type TaskThread,
 } from "../db";
 import { displayName } from "../shared/display-name";
+import { markdownToAgentText } from "../shared/mention-links";
 
 const SEARCH_LIMIT = 10;
 const RECENT_COMMENT_LIMIT = 5;
@@ -115,7 +116,7 @@ function formatComments(comments: readonly Comment[]): string {
   return comments
     .map(
       (comment) =>
-        `### ${comment.authorName} · ${displayName(comment.kind)} · ${comment.createdAt}\n\n${comment.body}`,
+        `### ${comment.authorName} · ${displayName(comment.kind)} · ${comment.createdAt}\n\n${markdownToAgentText(comment.body)}`,
     )
     .join("\n\n");
 }
@@ -164,7 +165,7 @@ function buildTaskContext(
 
 ## Description
 
-${task.description.trim() || "No description provided."}
+${markdownToAgentText(task.description).trim() || "No description provided."}
 
 ## Sub-tasks
 

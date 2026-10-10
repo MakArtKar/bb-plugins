@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Editor, isNodeSelection, type ChainedCommands } from "@tiptap/core";
 import { BubbleMenuPlugin } from "@tiptap/extension-bubble-menu";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -18,9 +18,15 @@ import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
 import { cn } from "@/lib/utils";
 import {
   createEditorExtensions,
+  mentionResourceIcon,
   type MentionItem,
   type MentionSuggestionHandle,
+  type MentionTrigger,
 } from "./extensions.js";
+import {
+  parseMentionHref,
+  type MentionResource,
+} from "../shared/mention-links.js";
 
 function isImeComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
@@ -95,13 +101,49 @@ const EDITOR_CSS = `
   color: var(--primary); padding: 0.05em 0.35em;
   font-size: 0.9em; font-weight: 500; white-space: nowrap;
 }
-.bb-tasks-editor .bb-tasks-thread-mention { cursor: pointer; }
-.bb-tasks-editor .bb-tasks-thread-mention:hover { background: color-mix(in oklab, var(--primary) 20%, transparent); }
+.bb-tasks-editor .bb-tasks-thread-mention,
+.bb-tasks-editor .bb-tasks-resource-mention[role="link"],
+.bb-tasks-editor[data-open-mentions] [data-task-mention] { cursor: pointer; }
+.bb-tasks-editor .bb-tasks-thread-mention:hover,
+.bb-tasks-editor .bb-tasks-resource-mention[role="link"]:hover,
+.bb-tasks-editor[data-open-mentions] [data-task-mention]:hover { background: color-mix(in oklab, var(--primary) 20%, transparent); }
 .bb-tasks-editor .bb-tasks-mention-icon {
   display: inline-block; width: 0.95em; height: 0.95em;
   vertical-align: -0.12em; margin-right: 0.3em;
 }
 `;
+
+const MENTION_POPUP_GAP = 4;
+
+/**
+ * Place the fixed mention popup at the caret: below it, or above when only
+ * that fits. A transformed ancestor (such as an open dialog) becomes the
+ * containing block of a fixed element, so measure where the popup landed and
+ * cancel that offset.
+ */
+function positionMentionPopup(popup: HTMLElement, caret: DOMRect): void {
+  popup.style.maxHeight = "";
+  const { width, height: fullHeight } = popup.getBoundingClientRect();
+  const below = caret.bottom + MENTION_POPUP_GAP;
+  const spaceBelow = window.innerHeight - below - MENTION_POPUP_GAP;
+  const spaceAbove = caret.top - 2 * MENTION_POPUP_GAP;
+  const placeAbove = fullHeight > spaceBelow && spaceAbove > spaceBelow;
+  const height = Math.min(
+    fullHeight,
+    Math.max(placeAbove ? spaceAbove : spaceBelow, 0),
+  );
+  if (height < fullHeight) popup.style.maxHeight = `${height}px`;
+  const top = placeAbove ? caret.top - MENTION_POPUP_GAP - height : below;
+  const left = Math.max(
+    MENTION_POPUP_GAP,
+    Math.min(caret.left, window.innerWidth - width - MENTION_POPUP_GAP),
+  );
+  popup.style.top = `${top}px`;
+  popup.style.left = `${left}px`;
+  const placed = popup.getBoundingClientRect();
+  popup.style.top = `${2 * top - placed.top}px`;
+  popup.style.left = `${2 * left - placed.left}px`;
+}
 
 function ensureEditorStyles(): void {
   const existing = document.head.querySelector<HTMLStyleElement>(
@@ -201,8 +243,13 @@ interface TasksEditorProps {
     file: File,
   ) => Promise<{ url: string; attachmentId: string }>;
   onAttachFiles?: (files: File[]) => void;
-  mentionItems?: (query: string) => Promise<MentionItem[]>;
+  mentionItems?: (
+    query: string,
+    trigger: MentionTrigger,
+  ) => Promise<MentionItem[]>;
   onOpenThread?: (threadId: string) => void;
+  /** Open a task or project pill; other kinds are not clickable. */
+  onOpenMention?: (resource: MentionResource) => void;
   onSubmit?: () => void;
   onEditorReady?: (editor: Editor) => void;
   className?: string;
@@ -218,12 +265,14 @@ export function TasksEditor({
   onAttachFiles,
   mentionItems,
   onOpenThread,
+  onOpenMention,
   onSubmit,
   onEditorReady,
   className,
 }: TasksEditorProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const mentionPopupRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const lastMarkdownRef = useRef(value);
@@ -239,6 +288,8 @@ export function TasksEditor({
   mentionItemsRef.current = mentionItems;
   const openThreadRef = useRef(onOpenThread);
   openThreadRef.current = onOpenThread;
+  const openMentionRef = useRef(onOpenMention);
+  openMentionRef.current = onOpenMention;
   const onSubmitRef = useRef(onSubmit);
   onSubmitRef.current = onSubmit;
   const readyRef = useRef(onEditorReady);
@@ -279,10 +330,22 @@ export function TasksEditor({
         .run();
       return true;
     };
+    // Suggestion awaits every lookup and then renders it, so a slow, stale
+    // lookup could overwrite a newer one or reopen a closed menu. Only the
+    // newest lookup's items are shown; closing the menu invalidates lookups
+    // still in flight.
+    let latestLookup = 0;
+    let latestItems: MentionItem[] | null = null;
     const mentionHandle: MentionSuggestionHandle = {
-      getItems: (query) =>
-        mentionItemsRef.current?.(query) ?? Promise.resolve([]),
+      getItems: async (query, trigger) => {
+        const lookup = ++latestLookup;
+        const items = await (mentionItemsRef.current?.(query, trigger) ??
+          Promise.resolve([]));
+        if (lookup === latestLookup) latestItems = items;
+        return items;
+      },
       onChange: (props: SuggestionProps<MentionItem, MentionItem>) => {
+        if (props.items !== latestItems) return;
         const previous = mentionRef.current;
         setMentionRef.current({
           items: props.items,
@@ -294,7 +357,10 @@ export function TasksEditor({
           ),
         });
       },
-      onExit: () => setMentionRef.current(null),
+      onExit: () => {
+        latestLookup += 1;
+        setMentionRef.current(null);
+      },
       onKeyDown: (event) => {
         const state = mentionRef.current;
         if (!state || state.items.length === 0) return false;
@@ -446,6 +512,23 @@ export function TasksEditor({
       if (threadId && openThreadRef.current) {
         event.preventDefault();
         openThreadRef.current(threadId);
+        return;
+      }
+      const openMention = openMentionRef.current;
+      if (!openMention) return;
+      const taskKey = event.target
+        .closest("[data-task-mention]")
+        ?.getAttribute("data-task-mention");
+      const resource = taskKey
+        ? ({ kind: "task", key: taskKey } as const)
+        : parseMentionHref(
+            event.target
+              .closest("[data-bb-mention]")
+              ?.getAttribute("data-bb-mention") ?? "",
+          );
+      if (resource?.kind === "task" || resource?.kind === "project") {
+        event.preventDefault();
+        openMention(resource);
       }
     };
     root.addEventListener("click", onClick);
@@ -476,13 +559,26 @@ export function TasksEditor({
   }, [editorEnterKeyHint]);
 
   const editor = editorRef.current;
-  const mentionRect = mention?.clientRect?.() ?? null;
-  const taskItems = (mention?.items ?? [])
-    .map((item, index) => ({ item, index }))
-    .filter((entry) => entry.item.type === "task");
-  const threadItems = (mention?.items ?? [])
-    .map((item, index) => ({ item, index }))
-    .filter((entry) => entry.item.type === "thread");
+  useLayoutEffect(() => {
+    const popup = mentionPopupRef.current;
+    const caret = mention?.clientRect?.();
+    if (popup && caret) positionMentionPopup(popup, caret);
+  });
+  const mentionGroups: {
+    label: string;
+    entries: { item: MentionItem; index: number }[];
+  }[] = [];
+  (mention?.items ?? []).forEach((item, index) => {
+    const label =
+      item.type === "task"
+        ? "Tasks"
+        : item.type === "thread"
+          ? "Threads"
+          : item.group;
+    const group = mentionGroups.find((candidate) => candidate.label === label);
+    if (group) group.entries.push({ item, index });
+    else mentionGroups.push({ label, entries: [{ item, index }] });
+  });
 
   const mentionRow = ({
     item,
@@ -511,11 +607,20 @@ export function TasksEditor({
         </span>
       ) : (
         <HugeiconsIcon
-          icon={BubbleChatIcon}
+          icon={
+            item.type === "thread"
+              ? BubbleChatIcon
+              : mentionResourceIcon(parseMentionHref(item.href))
+          }
           className="size-3.5 shrink-0 text-muted-foreground"
         />
       )}
       <span className="min-w-0 flex-1 truncate">{item.title}</span>
+      {item.type === "resource" && item.subtitle ? (
+        <span className="min-w-0 max-w-[45%] shrink truncate text-xs text-muted-foreground">
+          {item.subtitle}
+        </span>
+      ) : null}
     </button>
   );
 
@@ -535,6 +640,7 @@ export function TasksEditor({
       ref={wrapperRef}
       className={cn("bb-tasks-editor relative min-w-0", className)}
       data-variant={variant}
+      data-open-mentions={onOpenMention ? "" : undefined}
       onMouseDown={variant === "doc" ? focusOnEmptyMouseDown : undefined}
     >
       {variant === "doc" && !readOnly ? (
@@ -575,26 +681,18 @@ export function TasksEditor({
       {mention && mention.items.length > 0 ? (
         <div
           role="listbox"
-          aria-label="Mention a task or thread"
-          className="fixed z-50 max-h-64 w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-          style={
-            mentionRect
-              ? { top: mentionRect.bottom + 4, left: mentionRect.left }
-              : undefined
-          }
+          aria-label="Mention"
+          ref={mentionPopupRef}
+          className="fixed z-50 max-h-80 w-80 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
         >
-          {taskItems.length > 0 ? (
-            <div className="px-2 pb-0.5 pt-1 text-2xs font-semibold text-muted-foreground">
-              Tasks
+          {mentionGroups.map((group) => (
+            <div key={group.label} role="group" aria-label={group.label}>
+              <div className="px-2 pb-0.5 pt-1 text-2xs font-semibold text-muted-foreground">
+                {group.label}
+              </div>
+              {group.entries.map(mentionRow)}
             </div>
-          ) : null}
-          {taskItems.map(mentionRow)}
-          {threadItems.length > 0 ? (
-            <div className="px-2 pb-0.5 pt-1 text-2xs font-semibold text-muted-foreground">
-              Threads
-            </div>
-          ) : null}
-          {threadItems.map(mentionRow)}
+          ))}
         </div>
       ) : null}
     </div>

@@ -38,6 +38,37 @@ const input = {
 };
 
 describe("comment notification delivery", () => {
+  it("delivers comment mentions as bb mentions", async () => {
+    const { bb, harness, store, task } = setup();
+    store.createComment({
+      taskId: task.id,
+      kind: "agent",
+      authorName: "Worker",
+      threadId: "thr_worker",
+      body: "Prior reply",
+    });
+
+    await expect(
+      deliverCommentToLatestAgent(bb, store, {
+        taskId: task.id,
+        ...input,
+        body: "Compare with [Old run](bbthread://thr_old) and [notes.md](bbfile://docs/notes.md).",
+      }),
+    ).resolves.toBe(1);
+    const [[args]] = harness.sdk.callsTo("threads.send") as [
+      [{ input: { text: string; mentions: { start: number; end: number }[] }[] }],
+    ];
+    const [text] = args.input;
+    expect(text!.text).toContain(
+      "Compare with @thread:thr_old and @docs/notes.md.",
+    );
+    expect(
+      text!.mentions.map((mention) =>
+        text!.text.slice(mention.start, mention.end),
+      ),
+    ).toEqual(["@thread:thr_old", "@docs/notes.md"]);
+  });
+
   it("notifies only the latest replying agent despite newer unrelated task activity", async () => {
     const { bb, db, harness, store, task } = setup();
     const older = store.createComment({

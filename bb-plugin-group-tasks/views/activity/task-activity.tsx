@@ -20,6 +20,7 @@ import {
   useTasksQuery,
   useTasksRpc,
 } from "../../shell/data.js";
+import { useOpenMention } from "../../shell/mention-sources.js";
 import { Lightbox } from "../detail/attachments.js";
 import {
   AttachmentChip,
@@ -242,6 +243,7 @@ function CommentCard({ entry, nowMs }: { entry: FeedEntry; nowMs: number }) {
   const { comment, attachments } = entry;
   const agent = comment.kind === "agent";
   const navigate = useBbNavigate();
+  const openMention = useOpenMention();
   const [lightbox, setLightbox] = useState<Attachment | null>(null);
   return (
     <div className="relative mb-3.5 flex gap-2.5">
@@ -268,6 +270,7 @@ function CommentCard({ entry, nowMs }: { entry: FeedEntry; nowMs: number }) {
           readOnly
           variant="comment"
           onOpenThread={(threadId) => navigate.toThread(threadId)}
+          onOpenMention={openMention}
         />
         {attachments.length > 0 ? (
           <AttachmentTracks
@@ -292,12 +295,19 @@ function CommentCard({ entry, nowMs }: { entry: FeedEntry; nowMs: number }) {
 interface ComposerProps {
   taskId: string;
   notificationTarget: AgentNotificationTarget;
+  /** bb project linked to the task's tracker project, for file and skill mentions. */
+  bbProjectId?: string | null;
 }
 
-export function CommentComposer({ taskId, notificationTarget }: ComposerProps) {
+export function CommentComposer({
+  taskId,
+  notificationTarget,
+  bbProjectId = null,
+}: ComposerProps) {
   const rpc = useTasksRpc();
   const navigate = useBbNavigate();
-  const mentionItems = useMentionItems();
+  const openMention = useOpenMention();
+  const mentionItems = useMentionItems({ bbProjectId });
   const [body, setBody] = useState("");
   const [notify, setNotify] = useState(true);
   const [pendingFiles, setPendingFiles] = useState<StagedAttachment[]>([]);
@@ -355,10 +365,11 @@ export function CommentComposer({ taskId, notificationTarget }: ComposerProps) {
         value={body}
         onChange={setBody}
         variant="comment"
-        placeholder="Leave a comment… @-mention tasks and threads to link them"
+        placeholder="Leave a comment… @ mentions tasks, threads, files, projects; $ skills"
         className="min-h-11"
         mentionItems={mentionItems}
         onOpenThread={(threadId) => navigate.toThread(threadId)}
+        onOpenMention={openMention}
         onSubmit={() => void send()}
       />
       {pendingFiles.length > 0 ? (
@@ -476,9 +487,10 @@ export function AgentNotificationControl({
 
 interface TaskActivityProps {
   taskId: string;
+  bbProjectId?: string | null;
 }
 
-export function TaskActivity({ taskId }: TaskActivityProps) {
+export function TaskActivity({ taskId, bbProjectId = null }: TaskActivityProps) {
   const feed = useActivityFeed(taskId);
   const nowMs = useNowTick();
   const entries = useMemo(() => feed.data ?? [], [feed.data]);
@@ -519,6 +531,7 @@ export function TaskActivity({ taskId }: TaskActivityProps) {
       <CommentComposer
         taskId={taskId}
         notificationTarget={notificationTarget}
+        bbProjectId={bbProjectId}
       />
     </section>
   );

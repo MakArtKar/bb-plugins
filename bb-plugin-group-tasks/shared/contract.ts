@@ -91,6 +91,14 @@ const threadSearchStatusSchema = z.enum([
   "stopping",
   "error",
 ]);
+export const MENTION_RESOURCE_KINDS = [
+  "project",
+  "section",
+  "path",
+  "skill",
+] as const;
+const mentionResourceKindSchema = z.enum(MENTION_RESOURCE_KINDS);
+export type MentionResourceKind = z.infer<typeof mentionResourceKindSchema>;
 
 const folderSchema = z
   .object({
@@ -698,6 +706,30 @@ export const tasksRpcContract = defineRpcContract({
               id: z.string(),
               title: z.string(),
               status: threadSearchStatusSchema,
+            })
+            .strict(),
+        ),
+      })
+      .strict(),
+  },
+  searchMentionResources: {
+    input: z
+      .object({
+        query: z.string(),
+        bbProjectId: z.string().startsWith("proj_").nullable(),
+        kinds: z.array(mentionResourceKindSchema).min(1),
+      })
+      .strict(),
+    output: z
+      .object({
+        items: z.array(
+          z
+            .object({
+              kind: mentionResourceKindSchema,
+              title: z.string(),
+              subtitle: z.string().nullable(),
+              label: z.string(),
+              href: z.string(),
             })
             .strict(),
         ),

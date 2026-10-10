@@ -39,6 +39,7 @@ import {
 } from "../shared/contract";
 import { attachmentDownloadUrl } from "../shared/attachments";
 import { errorMessage } from "../shared/errors";
+import { markdownToAgentText } from "../shared/mention-links";
 import {
   TASK_SORTS,
   TASKS_PAGE_DEFAULT_LIMIT,
@@ -1566,7 +1567,7 @@ export function registerTasksCli(
                   ["Created", task.createdAt],
                   ["Updated", task.updatedAt],
                 ]),
-                `Description\n${task.description || "(none)"}`,
+                `Description\n${markdownToAgentText(task.description) || "(none)"}`,
                 `Sub-tasks\n${table(
                   ["KEY", "STATUS", "PRIORITY", "TITLE"],
                   subtasks.map((subtask) => [
@@ -1617,7 +1618,7 @@ export function registerTasksCli(
                     comment.kind,
                     comment.threadTitle ?? comment.authorName,
                     comment.provider?.name ?? "-",
-                    comment.body,
+                    markdownToAgentText(comment.body),
                   ]),
                   "(none)",
                 )}`,

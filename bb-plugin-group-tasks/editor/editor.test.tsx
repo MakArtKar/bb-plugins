@@ -5,6 +5,7 @@ import { Editor } from "@tiptap/core";
 import { POINTER_COARSE_QUERY } from "@/components/ui/hooks/use-pointer-coarse";
 import { createEditorExtensions } from "./extensions.js";
 import { TasksEditor } from "./tasks-editor.js";
+import { mentionHref, type MentionResource } from "../shared/mention-links.js";
 
 afterEach(cleanup);
 
@@ -307,6 +308,192 @@ describe("thread mention extension", () => {
     );
     fireEvent.click(pill!);
     expect(onOpenThread).toHaveBeenCalledWith("thr_a82u8wp8qq");
+  });
+});
+
+describe("resource mention extension", () => {
+  const resources: Array<[string, string, MentionResource]> = [
+    ["project", "bb-plugins", { kind: "project", projectId: "proj_w8gjsde6sp" }],
+    ["section", "Research", { kind: "section", sectionId: "sec_9x2" }],
+    [
+      "file",
+      "Отчёт (v2) #1.md",
+      { kind: "path", path: "docs/Отчёт (v2) #1.md", entryKind: "file" },
+    ],
+    [
+      "directory",
+      "workflows",
+      { kind: "path", path: ".github/workflows", entryKind: "directory" },
+    ],
+    [
+      "skill",
+      "bb-global-skills:tasks",
+      {
+        kind: "skill",
+        name: "bb-global-skills:tasks",
+        source: "skill",
+        origin: "user",
+        argumentHint: null,
+      },
+    ],
+    [
+      "plugin item",
+      "ENG-42 · Crash on [save]",
+      { kind: "plugin", pluginId: "linear", itemId: "issue:ENG-42", icon: "Linear" },
+    ],
+  ];
+
+  it.each(resources)(
+    "parses a %s link into a pill and serializes it back",
+    (_name, label, resource) => {
+      const href = mentionHref(resource);
+      const escaped = label.replace(/[\\[\]]/g, (char) => `\\${char}`);
+      const markdown = `See [${escaped}](${href}) now.`;
+      const editor = new Editor({
+        extensions: createEditorExtensions(),
+        content: markdown,
+      });
+      try {
+        const pills: Array<Record<string, unknown>> = [];
+        editor.state.doc.descendants((node) => {
+          if (node.type.name === "resourceMention")
+            pills.push(node.attrs as Record<string, unknown>);
+        });
+        expect(pills).toEqual([{ href, label }]);
+        const pill = editor.view.dom.querySelector("[data-bb-mention]");
+        expect(pill?.getAttribute("data-mention-kind")).toBe(resource.kind);
+        expect(pill?.textContent).toBe(label);
+        expect(pill?.querySelector("svg.bb-tasks-mention-icon")).toBeTruthy();
+        expect(editor.storage.markdown.getMarkdown()).toBe(markdown);
+      } finally {
+        editor.destroy();
+      }
+    },
+  );
+
+  it("escapes brackets in thread pill labels", () => {
+    expect(roundTrip("See [Fix \\[login\\]](bbthread://thr_a82u8wp8qq).")).toBe(
+      "See [Fix \\[login\\]](bbthread://thr_a82u8wp8qq).",
+    );
+  });
+
+  it("lists rows under their groups and inserts a resource pill", async () => {
+    let instance: Editor | null = null;
+    const onChange = vi.fn();
+    const href = mentionHref({
+      kind: "path",
+      path: "src/auth.ts",
+      entryKind: "file",
+    });
+    const screen = render(
+      <TasksEditor
+        value=""
+        onChange={onChange}
+        mentionItems={() =>
+          Promise.resolve([
+            { type: "thread" as const, id: "thr_1", title: "Fix login flow" },
+            {
+              type: "resource" as const,
+              id: `path:${href}`,
+              group: "Files",
+              title: "auth.ts",
+              subtitle: "src/auth.ts",
+              href,
+              label: "auth.ts",
+            },
+          ])
+        }
+        onEditorReady={(editor) => {
+          instance = editor;
+        }}
+      />,
+    );
+    instance!.chain().focus().insertContent("@").run();
+    await screen.findByText("Files");
+    expect(screen.getByText("src/auth.ts")).toBeTruthy();
+    fireEvent.click(screen.getByText("auth.ts").closest("button")!);
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith(`[auth.ts](${href}) `),
+    );
+  });
+
+  it.each(["$", "#"] as const)(
+    "asks for items with the %s trigger",
+    async (trigger) => {
+      let instance: Editor | null = null;
+      const mentionItems = vi.fn(() => Promise.resolve([]));
+      render(
+        <TasksEditor
+          value=""
+          onChange={() => undefined}
+          mentionItems={mentionItems}
+          onEditorReady={(editor) => {
+            instance = editor;
+          }}
+        />,
+      );
+      instance!.chain().focus().insertContent(`${trigger}rev`).run();
+      await waitFor(() =>
+        expect(mentionItems).toHaveBeenCalledWith("rev", trigger),
+      );
+    },
+  );
+
+  it("shows only the newest lookup when an older one resolves later", async () => {
+    let instance: Editor | null = null;
+    const pending = new Map<string, (title: string) => void>();
+    const screen = render(
+      <TasksEditor
+        value=""
+        onChange={() => undefined}
+        mentionItems={(query) =>
+          new Promise((resolve) => {
+            pending.set(query, (title) =>
+              resolve([{ type: "thread" as const, id: query, title }]),
+            );
+          })
+        }
+        onEditorReady={(editor) => {
+          instance = editor;
+        }}
+      />,
+    );
+    instance!.chain().focus().insertContent("@a").run();
+    await waitFor(() => expect(pending.has("a")).toBe(true));
+    instance!.chain().insertContent("b").run();
+    await waitFor(() => expect(pending.has("ab")).toBe(true));
+    pending.get("ab")!("Newest");
+    await screen.findByText("Newest");
+    pending.get("a")!("Stale");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("Stale")).toBeNull();
+    expect(screen.getByText("Newest")).toBeTruthy();
+  });
+
+  it("opens task and project pills through onOpenMention", () => {
+    const onOpenMention = vi.fn();
+    const screen = render(
+      <TasksEditor
+        value="[PROD-1](bbtask://PROD-1) in [bb-plugins](bbproject://proj_1) and [Research](bbsection://sec_1)"
+        onChange={() => undefined}
+        readOnly
+        variant="comment"
+        onOpenMention={onOpenMention}
+      />,
+    );
+    fireEvent.click(
+      screen.container.querySelector('[data-task-mention="PROD-1"]')!,
+    );
+    fireEvent.click(
+      screen.container.querySelector('[data-mention-kind="project"]')!,
+    );
+    fireEvent.click(
+      screen.container.querySelector('[data-mention-kind="section"]')!,
+    );
+    expect(onOpenMention.mock.calls).toEqual([
+      [{ kind: "task", key: "PROD-1" }],
+      [{ kind: "project", projectId: "proj_1" }],
+    ]);
   });
 });
 

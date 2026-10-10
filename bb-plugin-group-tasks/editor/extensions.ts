@@ -25,10 +25,57 @@ import {
 import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
 import type { IconSvgElement } from "@hugeicons/react";
 import BubbleChatIcon from "@hugeicons/core-free-icons/BubbleChatIcon";
+import File01Icon from "@hugeicons/core-free-icons/File01Icon";
+import Folder02Icon from "@hugeicons/core-free-icons/Folder02Icon";
+import FolderLibraryIcon from "@hugeicons/core-free-icons/FolderLibraryIcon";
+import Layers01Icon from "@hugeicons/core-free-icons/Layers01Icon";
+import MagicWand01Icon from "@hugeicons/core-free-icons/MagicWand01Icon";
+import PuzzleIcon from "@hugeicons/core-free-icons/PuzzleIcon";
+import {
+  escapeMentionLabel,
+  MENTION_LINK_SCHEMES,
+  parseMentionHref,
+  type MentionResource,
+} from "../shared/mention-links.js";
 
 export type MentionItem =
   | { type: "task"; id: string; key: string; title: string }
-  | { type: "thread"; id: string; title: string };
+  | { type: "thread"; id: string; title: string }
+  | {
+      /** Any other mention, stored as a `bb…://` link (see shared/mention-links). */
+      type: "resource";
+      id: string;
+      /** Menu section the row is listed under, such as "Files" or "Linear issues". */
+      group: string;
+      title: string;
+      subtitle?: string;
+      href: string;
+      label: string;
+    };
+
+/** Characters that open the mention menu: `@` for everything, `$` for skills, `#` for plugin providers that use it. */
+export const MENTION_TRIGGERS = ["@", "$", "#"] as const;
+export type MentionTrigger = (typeof MENTION_TRIGGERS)[number];
+
+/** Icon drawn in a resource pill and its menu row. */
+export function mentionResourceIcon(
+  resource: MentionResource | null,
+): IconSvgElement {
+  switch (resource?.kind) {
+    case "thread":
+      return BubbleChatIcon;
+    case "project":
+      return FolderLibraryIcon;
+    case "section":
+      return Layers01Icon;
+    case "path":
+      return resource.entryKind === "directory" ? Folder02Icon : File01Icon;
+    case "skill":
+      return MagicWand01Icon;
+    default:
+      return PuzzleIcon;
+  }
+}
 
 const MENTION_SCHEME = "bbtask://";
 const THREAD_MENTION_SCHEME = "bbthread://";
@@ -263,7 +310,9 @@ function createMentionNode({
             node: { attrs: Record<string, string> },
           ) {
             const id = node.attrs[idAttribute];
-            state.write(`[${node.attrs.label || id}](${scheme}${id})`);
+            state.write(
+              `[${escapeMentionLabel(node.attrs.label || id)}](${scheme}${id})`,
+            );
           },
         },
       };
@@ -289,6 +338,83 @@ const ThreadMention = createMentionNode({
   icon: BubbleChatIcon,
 });
 
+/** Pills for projects, sections, files, skills, and other plugins' items. */
+const ResourceMention = Node.create({
+  name: "resourceMention",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      href: { default: "" },
+      label: { default: "" },
+    };
+  },
+  parseHTML() {
+    const resourceHref = (href: string) => {
+      const resource = parseMentionHref(href);
+      return resource && resource.kind !== "task" && resource.kind !== "thread"
+        ? resource
+        : null;
+    };
+    return [
+      {
+        tag: "span[data-bb-mention]",
+        getAttrs: (element) => {
+          const href = element.getAttribute("data-bb-mention") ?? "";
+          return resourceHref(href)
+            ? { href, label: element.textContent ?? "" }
+            : false;
+        },
+      },
+      ...MENTION_LINK_SCHEMES.map((scheme) => ({
+        tag: `a[href^="${scheme}"]`,
+        priority: 100,
+        getAttrs: (element: HTMLElement) => {
+          const href = element.getAttribute("href") ?? "";
+          return resourceHref(href)
+            ? { href, label: element.textContent ?? "" }
+            : false;
+        },
+      })),
+    ];
+  },
+  renderHTML({ node }) {
+    const href = String(node.attrs.href);
+    const resource = parseMentionHref(href);
+    const label = String(node.attrs.label || href);
+    return [
+      "span",
+      {
+        "data-bb-mention": href,
+        "data-mention-kind": resource?.kind ?? "plugin",
+        class: "bb-tasks-mention bb-tasks-resource-mention",
+        ...(resource?.kind === "project" ? { role: "link" } : {}),
+        ...(resource?.kind === "path" ? { title: resource.path } : {}),
+      },
+      mentionIconSpec(mentionResourceIcon(resource)),
+      label,
+    ];
+  },
+  renderText({ node }) {
+    return String(node.attrs.label || node.attrs.href);
+  },
+  addStorage() {
+    return {
+      markdown: {
+        serialize(
+          state: { write(value: string): void },
+          node: { attrs: Record<string, string> },
+        ) {
+          const href = node.attrs.href ?? "";
+          state.write(`[${escapeMentionLabel(node.attrs.label || href)}](${href})`);
+        },
+      },
+    };
+  },
+});
+
 const TrailingParagraph = Extension.create({
   name: "trailingParagraph",
   addProseMirrorPlugins() {
@@ -312,7 +438,7 @@ const TrailingParagraph = Extension.create({
 });
 
 export interface MentionSuggestionHandle {
-  getItems(query: string): Promise<MentionItem[]>;
+  getItems(query: string, trigger: MentionTrigger): Promise<MentionItem[]>;
   onChange(props: SuggestionProps<MentionItem, MentionItem>): void;
   onExit(): void;
   onKeyDown(event: KeyboardEvent): boolean;
@@ -328,12 +454,16 @@ const MentionSuggestion = Extension.create<{
   addProseMirrorPlugins() {
     const handle = this.options.handle;
     if (!handle) return [];
-    return [
+    return MENTION_TRIGGERS.map((trigger) =>
       Suggestion<MentionItem, MentionItem>({
         editor: this.editor,
-        char: "@",
-        pluginKey: new PluginKey("taskMentionSuggestion"),
-        items: ({ query }) => handle.getItems(query),
+        char: trigger,
+        pluginKey: new PluginKey(
+          trigger === "@"
+            ? "taskMentionSuggestion"
+            : `taskMentionSuggestion${trigger.charCodeAt(0)}`,
+        ),
+        items: ({ query }) => handle.getItems(query, trigger),
         command: ({ editor, range, props }) => {
           const node =
             props.type === "thread"
@@ -341,10 +471,15 @@ const MentionSuggestion = Extension.create<{
                   type: ThreadMention.name,
                   attrs: { threadId: props.id, label: props.title },
                 }
-              : {
-                  type: TaskMention.name,
-                  attrs: { key: props.key, label: props.key },
-                };
+              : props.type === "resource"
+                ? {
+                    type: ResourceMention.name,
+                    attrs: { href: props.href, label: props.label },
+                  }
+                : {
+                    type: TaskMention.name,
+                    attrs: { key: props.key, label: props.key },
+                  };
           editor
             .chain()
             .focus()
@@ -358,7 +493,7 @@ const MentionSuggestion = Extension.create<{
           onKeyDown: (props) => handle.onKeyDown(props.event),
         }),
       }),
-    ];
+    );
   },
 });
 
@@ -379,6 +514,7 @@ export function createEditorExtensions(options?: {
     MarkdownTaskInput,
     TaskMention,
     ThreadMention,
+    ResourceMention,
     TrailingParagraph,
     MentionSuggestion.configure({
       handle: options?.mentionHandle ?? null,

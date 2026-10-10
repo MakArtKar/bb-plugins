@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { TasksStore } from "../db";
+import { taskPromptText, withPluginMentionFallback } from "../mentions/prompt";
 import { errorMessage } from "../shared/errors";
 import { isSideChatShapedThread } from "../shared/side-chat";
 
@@ -41,11 +42,21 @@ export async function deliverCommentToLatestAgent(
   try {
     const thread = await bb.sdk.threads.get({ threadId });
     if (isSideChatShapedThread(thread)) return 0;
-    await bb.sdk.threads.send({
-      threadId,
-      input: [{ type: "text", text: prompt, mentions: [] }],
-      mode: "steer-if-active",
-    });
+    await withPluginMentionFallback(bb, (includePluginMentions) =>
+      bb.sdk.threads.send({
+        threadId,
+        input: [
+          {
+            type: "text",
+            ...taskPromptText(bb, store, prompt, {
+              taskKey: task.key,
+              includePluginMentions,
+            }),
+          },
+        ],
+        mode: "steer-if-active",
+      }),
+    );
     return 1;
   } catch (error) {
     bb.log.warn(

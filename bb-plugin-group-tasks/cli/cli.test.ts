@@ -267,6 +267,24 @@ describe("bb tasks CLI", () => {
     expect(agentRow).toContain("CLI provider worker");
     expect(agentRow).toContain("Codex");
 
+    stdout(
+      await harness.runCli([
+        "update",
+        "CLI-1",
+        "--description",
+        "Compare with [Old run](bbthread://thr_old) and [CLI-1](bbtask://CLI-1).",
+      ]),
+    );
+    expect(stdout(await harness.runCli(["show", "CLI-1"]))).toContain(
+      "Description\nCompare with @thread:thr_old and CLI-1.",
+    );
+    expect(
+      JSON.parse(stdout(await harness.runCli(["show", "CLI-1", "--json"])))
+        .task.description,
+    ).toBe(
+      "Compare with [Old run](bbthread://thr_old) and [CLI-1](bbtask://CLI-1).",
+    );
+
     await harness.dispose();
   });
 

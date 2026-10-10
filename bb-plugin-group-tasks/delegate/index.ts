@@ -20,6 +20,7 @@ import {
   presetServiceTierSchema,
   type ThreadsChangedEvent,
 } from "../shared/contract";
+import { taskPromptText, withPluginMentionFallback } from "../mentions/prompt";
 import { errorMessage } from "../shared/errors";
 import { truncateToWidth } from "../shared/text-measure";
 import { delegationRpcContract } from "./contract";
@@ -326,8 +327,8 @@ export function handlers(
       });
 
       const environment = await presetSpawnEnvironment(bb, preset);
-      const thread = await bb.sdk.threads
-        .spawn({
+      const thread = await withPluginMentionFallback(bb, (includePluginMentions) =>
+        bb.sdk.threads.spawn({
           projectId: linkedBbProjectId,
           environment,
           providerId: execution.providerId,
@@ -338,9 +339,17 @@ export function handlers(
             : { serviceTier: execution.serviceTier }),
           permissionMode: execution.permissionMode,
           title,
-          prompt,
-        })
-        .catch((error: unknown) => mapSpawnTargetError(error, preset));
+          input: [
+            {
+              type: "text",
+              ...taskPromptText(bb, store.tasks, prompt, {
+                taskKey: task.key,
+                includePluginMentions,
+              }),
+            },
+          ],
+        }),
+      ).catch((error: unknown) => mapSpawnTargetError(error, preset));
 
       const taskThread = store.transaction(() => {
         const attached = store.tasks.upsertTaskThread({

@@ -188,6 +188,37 @@ describe("@task mention provider", () => {
     }
   });
 
+  it("writes mention links in the description and comments as bb tokens", async () => {
+    const { harness, provider, store } = setup();
+    try {
+      const project = store.tasks.createProject({
+        name: "Tokens",
+        prefix: "TOK",
+        color: "blue",
+      });
+      const task = store.tasks.createTask({
+        projectId: project.id,
+        title: "Read tokens",
+        description:
+          "See [Fix login](bbthread://thr_1) and [auth.ts](bbfile://src/auth.ts).",
+      });
+      store.tasks.createComment({
+        taskId: task.id,
+        kind: "user",
+        authorName: "Sawyer",
+        body: "Use [review](bbskill://review?source=skill&origin=user).",
+      });
+
+      const { context } = await provider.resolve(task.id);
+
+      expect(context).toContain("See @thread:thr_1 and @src/auth.ts.");
+      expect(context).toContain("Use $review.");
+      expect(context).not.toContain("bbthread://");
+    } finally {
+      await harness.dispose();
+    }
+  });
+
   it("rejects an unknown task id", async () => {
     const { harness, provider } = setup();
     try {

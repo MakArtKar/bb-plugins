@@ -6,10 +6,19 @@ import {
   tasksRpcContract,
   type TasksRpcContract,
 } from "../shared/contract.js";
-import type { Task, TaskPriority, TaskStatus } from "../shared/contract.js";
+import type {
+  MentionResourceKind,
+  Task,
+  TaskPriority,
+  TaskStatus,
+} from "../shared/contract.js";
 import { errorMessage } from "../shared/errors.js";
 import { TASKS_PAGE_MAX_LIMIT, type TaskSort } from "../shared/pagination.js";
-import type { MentionItem } from "../editor/extensions.js";
+import type { MentionItem, MentionTrigger } from "../editor/extensions.js";
+import {
+  resourceMentionItem,
+  searchPluginMentions,
+} from "./mention-sources.js";
 import {
   claimQuerySnapshotRevision,
   readQuerySnapshot,
@@ -420,20 +429,44 @@ export function useSidebarSummary() {
   );
 }
 
-export function useMentionItems() {
+/**
+ * Mention menu rows for the task editor, from the same sources as the thread
+ * composer: `@` lists tasks and threads, and once a query is typed also files
+ * of the linked bb project, skills, bb projects, sections, and other plugins'
+ * mention providers; `$` lists skills; `#` lists plugin providers that use it.
+ */
+export function useMentionItems(options: { bbProjectId?: string | null } = {}) {
   const rpc = useTasksRpc();
+  const bbProjectId = options.bbProjectId ?? null;
   return useCallback(
-    async (query: string): Promise<MentionItem[]> => {
+    async (
+      query: string,
+      trigger: MentionTrigger = "@",
+    ): Promise<MentionItem[]> => {
       const trimmed = query.trim();
-      const [taskResult, threadResult] = await Promise.all([
-        rpc.call("listTasks", {
-          ...(trimmed ? { search: trimmed } : {}),
-          limit: 8,
-        }),
+      const resources = (kinds: MentionResourceKind[]) =>
         rpc
-          .call("searchThreads", { query: trimmed, limit: 5 })
-          .catch(() => ({ threads: [] })),
-      ]);
+          .call("searchMentionResources", { query: trimmed, bbProjectId, kinds })
+          .then((result) => result.items.map(resourceMentionItem))
+          .catch(() => []);
+      if (trigger === "$") return resources(["skill"]);
+      if (trigger === "#") {
+        return searchPluginMentions({ query: trimmed, trigger, bbProjectId });
+      }
+      const [taskResult, threadResult, resourceItems, pluginItems] =
+        await Promise.all([
+          rpc.call("listTasks", {
+            ...(trimmed ? { search: trimmed } : {}),
+            limit: 8,
+          }),
+          rpc
+            .call("searchThreads", { query: trimmed, limit: 5 })
+            .catch(() => ({ threads: [] })),
+          trimmed
+            ? resources(["path", "skill", "project", "section"])
+            : Promise.resolve([]),
+          searchPluginMentions({ query: trimmed, trigger, bbProjectId }),
+        ]);
       return [
         ...taskResult.tasks.slice(0, 8).map((task) => ({
           type: "task" as const,
@@ -446,9 +479,11 @@ export function useMentionItems() {
           id: thread.id,
           title: thread.title,
         })),
+        ...resourceItems,
+        ...pluginItems,
       ];
     },
-    [rpc],
+    [bbProjectId, rpc],
   );
 }
 

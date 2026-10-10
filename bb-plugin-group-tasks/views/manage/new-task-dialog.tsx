@@ -15,7 +15,12 @@ import {
   useStagedAttachmentRetry,
   type StagedAttachment,
 } from "../../components/staged-attachments.js";
-import { useProjects, useTasksQuery, useTasksRpc } from "../../shell/data.js";
+import {
+  useMentionItems,
+  useProjects,
+  useTasksQuery,
+  useTasksRpc,
+} from "../../shell/data.js";
 import { useTasksNavigation } from "../../shell/routes.js";
 import { TasksEditor } from "../../editor/tasks-editor.js";
 import {
@@ -209,6 +214,9 @@ export function NewTaskDialog({
     projectList[0] ??
     null;
   const effectiveProjectId = project?.id ?? null;
+  const mentionItems = useMentionItems({
+    bbProjectId: project?.linkedBbProjectId,
+  });
 
   useEffect(() => {
     if (!open || draft.projectId !== null || effectiveProjectId === null)
@@ -471,9 +479,10 @@ export function NewTaskDialog({
             onChange={(markdown) =>
               updateDraft(() => ({ description: markdown }))
             }
-            placeholder="Description — rich text, round-trips as markdown for agents"
+            placeholder="Description — rich text, round-trips as markdown for agents; @ mentions, $ skills"
             className="mt-2 min-h-16 flex-auto overflow-y-auto"
             onAttachFiles={stageMore}
+            mentionItems={mentionItems}
           />
           {pendingFiles.length > 0 ? (
             <div className="mt-2 flex max-h-24 shrink-0 flex-wrap gap-1.5 overflow-y-auto">

@@ -11,6 +11,7 @@ import {
   useTasksQuery,
   useTasksRpc,
 } from "../../shell/data.js";
+import { useOpenMention } from "../../shell/mention-sources.js";
 import { useTasksNavigation } from "../../shell/routes.js";
 import { TasksEditor } from "../../editor/tasks-editor.js";
 import { TaskActivity } from "../activity/task-activity.js";
@@ -368,7 +369,10 @@ function TaskDetail({ task }: { task: Task }) {
     }
   };
 
-  const mentionItems = useMentionItems();
+  const mentionItems = useMentionItems({
+    bbProjectId: project?.linkedBbProjectId,
+  });
+  const openMention = useOpenMention();
   const navigate = useBbNavigate();
 
   const descriptionValue =
@@ -431,10 +435,11 @@ function TaskDetail({ task }: { task: Task }) {
             onChange={onDescriptionChange}
             variant="doc"
             className="min-h-24"
-            placeholder="Add a description… rich text: headings, lists, code, checkboxes, @mentions"
+            placeholder="Add a description… rich text: headings, lists, code, checkboxes; @ mentions tasks, threads, files, projects; $ skills"
             onUploadImage={uploadForTask}
             mentionItems={mentionItems}
             onOpenThread={(threadId) => navigate.toThread(threadId)}
+            onOpenMention={openMention}
           />
 
           <div className="mb-1 mt-3 flex items-center gap-1">
@@ -510,7 +515,10 @@ function TaskDetail({ task }: { task: Task }) {
           ) : null}
 
           <div className="mt-1">
-            <TaskActivity taskId={task.id} />
+            <TaskActivity
+              taskId={task.id}
+              bbProjectId={project?.linkedBbProjectId ?? null}
+            />
           </div>
         </div>
 

@@ -14,6 +14,8 @@ Link a tracker project to a bb project. Delegation then creates a worker thread 
 
 Type `@` in the composer and choose **Tasks** to send a task as context. Agents see a `::task{key="PROD-1"}` card when they reference a task.
 
+In a task description or comment, `@` mentions the same things as the thread composer: tasks, threads, files and folders of the linked bb project, skills, bb projects, sections, and items of other plugins' mention providers. `$` lists skills, and `#` lists plugin providers that use it. A delegated or notified worker gets these mentions as bb mentions, with the context of mentioned tasks and plugin items attached.
+
 ## For agents
 
 The `bb tasks` CLI covers the full tracker: `create`, `list`, `show`, `update`, `move`, `comment`, `attachment`, `preset`, `delegate`, `attach`, `detach`, `threads`, `label`, `project`, and `folder`. Add `--json` for machine-readable output. The bundled `tasks` skill tells workers to read the task, comment at milestones, attach artifacts, and move finished work to `in_review`.
