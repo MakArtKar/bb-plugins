@@ -25,6 +25,31 @@ import { groupCliCommands } from "./server-groups.js";
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
 
+/** Plugins that filter by thread group (bb-plugin-group-tasks) and refetch on change. */
+const GROUP_LISTENER_PLUGIN_IDS = ["group-tasks"];
+const GROUP_PREFERENCE_KEYS: ReadonlySet<PreferenceKey> = new Set([
+  "activeGroup",
+  "groups",
+  "groupAssignments",
+]);
+
+function notifyGroupListeners(bb: BbPluginApi, key: PreferenceKey): void {
+  if (!GROUP_PREFERENCE_KEYS.has(key)) return;
+  for (const pluginId of GROUP_LISTENER_PLUGIN_IDS) {
+    // A listener that is not installed or not running has nothing to refetch.
+    void Promise.resolve()
+      .then(() =>
+        bb.sdk.plugins.callRpc({
+          pluginId,
+          method: "threadGroupsChanged",
+          input: null,
+          outputSchema: z.unknown(),
+        }),
+      )
+      .catch(() => undefined);
+  }
+}
+
 const preferenceKeySchema = z.enum(
   PREFERENCE_KEYS as [PreferenceKey, ...PreferenceKey[]],
 );
@@ -95,6 +120,7 @@ export function createPreferenceStore(bb: BbPluginApi) {
       key,
       value: parsed.value,
     });
+    notifyGroupListeners(bb, key);
     return parsed.value;
   }
 
@@ -104,6 +130,7 @@ export function createPreferenceStore(bb: BbPluginApi) {
     await bb.storage.kv.delete(kvKey(key));
     const value = getPreferenceDefault(key);
     bb.realtime.publish(PREFERENCES_CHANGED_CHANNEL, { key, value });
+    notifyGroupListeners(bb, key);
     return value;
   }
 

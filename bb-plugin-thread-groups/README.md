@@ -18,6 +18,9 @@ with one click.
 - The plugin also renders the sidebar navigation rows. A row's menu has
   **Show in groups** (all groups or a chosen set); rows outside the active
   group move into **More**. By default every row shows in every group.
+- After a change to the active group, the groups, or the assignments, the
+  plugin tells [bb-plugin-group-tasks](../bb-plugin-group-tasks) to refresh
+  its project filter. Nothing happens when that plugin is not installed.
 - `bb thread-groups groups ...` and `bb thread-groups nav ...` manage groups
   and navigation rows from the CLI; see
   `skills/thread-groups/SKILL.md`.

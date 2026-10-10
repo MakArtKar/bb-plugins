@@ -261,3 +261,44 @@ it("validates lifecycle selection through CLI and RPC and broadcasts it", async 
     channel: "preferences", payload: { key: "threadLifecycles", value: ["archived"] },
   });
 });
+
+describe("group listeners", () => {
+  it("tells group-tasks about group changes and ignores other preferences", async () => {
+    const { bb, harness } = setup();
+    harness.sdk.stub("plugins.callRpc", async () => ({ ok: true }));
+    await plugin(bb);
+
+    await harness.behavior.callRpc("setPreference", {
+      key: "organizationMode",
+      value: "machine",
+    });
+    await harness.behavior.callRpc("setPreference", {
+      key: "activeGroup",
+      value: "all",
+    });
+    await harness.behavior.callRpc("resetPreference", { key: "groupAssignments" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(
+      harness.sdk
+        .callsTo("plugins.callRpc")
+        .map(([args]) => (args as { pluginId: string; method: string })),
+    ).toEqual([
+      expect.objectContaining({ pluginId: "group-tasks", method: "threadGroupsChanged" }),
+      expect.objectContaining({ pluginId: "group-tasks", method: "threadGroupsChanged" }),
+    ]);
+  });
+
+  it("saves the change when group-tasks is not running", async () => {
+    const { bb, harness } = setup();
+    harness.sdk.stub("plugins.callRpc", async () => {
+      throw new Error("plugin group-tasks is not running");
+    });
+    await plugin(bb);
+
+    await expect(
+      harness.behavior.callRpc("setPreference", { key: "activeGroup", value: "all" }),
+    ).resolves.toEqual({ key: "activeGroup", value: "all" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});
