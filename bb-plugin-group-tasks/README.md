@@ -1,7 +1,32 @@
 # bb-plugin-group-tasks
 
-bb's Tasks tracker as a standalone plugin with its own id (`group-tasks`), so
-it can change without waiting for bb releases.
+bb's Tasks tracker with a thread-groups filter. When a group tile is active in
+[bb-plugin-thread-groups](../bb-plugin-thread-groups), the Tasks panel shows
+only the tracker projects of that group.
+
+- A tracker project belongs to the group of its linked bb project
+  (`--link-bb-project`, or **Linked bb project** in the UI).
+- The rule matches the thread list: the active group shows its own projects
+  plus everything without a group. Tracker projects without a linked bb
+  project and bb projects that are not in a group show in every group.
+- **All** in thread-groups shows every project.
+- The filter applies to the project list in the Tasks navigation, the
+  **All tasks** and **Active** lists, and their counts. A line at the top of
+  the navigation names the active group and the number of hidden projects.
+- Project pages, task pages, `::task` cards, dialogs, the `bb tasks` CLI, and
+  the open-task count next to **Tasks** in the sidebar are not filtered.
+
+Without thread-groups, the plugin works like the built-in Tasks.
+
+## How the filter works
+
+- `groups/server.ts` registers two RPC methods. `groupFilter` reads
+  `listPreferences` from thread-groups through `bb.sdk.plugins.callRpc` and
+  returns the active group and the bb projects to hide.
+  `threadGroupsChanged` publishes `groups:changed` to the app.
+- thread-groups calls `group-tasks.threadGroupsChanged` after it saves
+  `activeGroup`, `groups`, or `groupAssignments`. The app then reads the
+  filter again (`groups/use-group-filter.ts`).
 
 ## Install
 
@@ -28,6 +53,10 @@ the component registry items under `components/ui/`, `components/ui/hooks/`,
 
 Changes to the upstream files:
 
+- `server.ts` calls `registerGroupFilter`.
+- `shell/navigation-panel.tsx` and `shell/sidebar.tsx` filter the project
+  list and show the group line.
+- `views/list/index.tsx` filters **All tasks** and **Active**.
 - `shared/plugin-id.ts` holds the plugin id. `shared/attachments.ts` and
   `views/detail/attachments.tsx` use it in attachment URLs.
   `cli/cli.test.ts` and `views/manage/manage.test.tsx` expect these URLs.

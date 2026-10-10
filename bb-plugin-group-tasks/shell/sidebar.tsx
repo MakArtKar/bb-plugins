@@ -163,6 +163,8 @@ interface TasksSidebarProps {
   presets: Preset[] | undefined;
   activeTasks: Task[] | undefined;
   isLoading: boolean;
+  /** Shown above the rows, e.g. the thread group that filters the projects. */
+  notice?: ReactNode;
   onNavigate: (route: TasksRoute) => void;
   onNewProject: () => void;
 }
@@ -175,6 +177,7 @@ export function TasksSidebar({
   presets,
   activeTasks,
   isLoading,
+  notice,
   onNavigate,
   onNewProject,
 }: TasksSidebarProps) {
@@ -248,6 +251,7 @@ export function TasksSidebar({
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar">
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-2">
+        {notice}
         <div className="space-y-px">
           <SidebarRow
             active={route.kind === "all"}

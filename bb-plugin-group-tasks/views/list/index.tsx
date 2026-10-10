@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Label, Task } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import { useProjects, useTasksRpc } from "../../shell/data.js";
+import { useGroupFilter } from "../../groups/use-group-filter.js";
 import { useTasksNavigation } from "../../shell/routes.js";
 import { NewTaskDialog } from "../manage/new-task-dialog.js";
 import { DetailToasts, useDetailToasts } from "../detail/toast.js";
@@ -77,6 +78,7 @@ export function ListView({ projectId, activeOnly = false }: ListViewProps) {
     [navigation],
   );
   const projects = useProjects();
+  const { isVisible: isProjectVisible } = useGroupFilter();
   const { toasts, push, dismiss } = useDetailToasts();
   const preferenceScope = listPreferenceScope(projectId, activeOnly);
   const [preference, setPreference] = useState<ListPreference>(() =>
@@ -166,20 +168,28 @@ export function ListView({ projectId, activeOnly = false }: ListViewProps) {
 
   const displayTasks = useMemo(() => {
     if (tasksQuery.data === undefined) return undefined;
-    return editedTasks(tasksQuery.data, edits.entries).filter((task) =>
-      matchesFilters(
-        task,
-        filters.statuses,
-        filters.priorities,
-        labelIds ?? [],
-      ),
-    );
+    return editedTasks(tasksQuery.data, edits.entries).filter((task) => {
+      const project =
+        projectId === null ? projectsById.get(task.projectId) : undefined;
+      return (
+        (project === undefined || isProjectVisible(project)) &&
+        matchesFilters(
+          task,
+          filters.statuses,
+          filters.priorities,
+          labelIds ?? [],
+        )
+      );
+    });
   }, [
     tasksQuery.data,
     edits.entries,
     filters.statuses,
     filters.priorities,
     labelIds,
+    projectId,
+    projectsById,
+    isProjectVisible,
   ]);
   const groups = useMemo(
     () => groupTasksByStatus(sortTasks(displayTasks ?? [], sort)),

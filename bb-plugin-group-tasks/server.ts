@@ -5,6 +5,7 @@ import { createStore, registerTasksApi } from "./api";
 import { registerAttachments } from "./attachments";
 import { registerTasksCli } from "./cli";
 import { registerDelegation } from "./delegate";
+import { registerGroupFilter } from "./groups/server";
 import { registerLifecycle } from "./lifecycle";
 import { registerMentions } from "./mentions";
 
@@ -32,6 +33,7 @@ export default async function plugin(bb: BbPluginApi) {
   registerDelegation(bb, store);
   registerMentions(bb, store);
   await registerLifecycle(bb, store);
+  registerGroupFilter(bb);
 
   bb.rpc.register(tasksRpcContract, {
     ping(): { ok: true; version: string } {
