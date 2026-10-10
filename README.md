@@ -9,6 +9,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-gpu-monitor](bb-plugin-gpu-monitor) | Monitors GPU hosts and Slurm clusters listed in your SSH config. |
 | [bb-plugin-ml-watch](bb-plugin-ml-watch) | Dashboard and script-only health monitor for ML runs (wandb, Slurm, SSH hosts) with Telegram crash alerts. |
 | [bb-plugin-thread-groups](bb-plugin-thread-groups) | Fork of the sidebar thread list with group tiles (ML research, documents, daily, ...) that filter projects and threads. |
+| [bb-plugin-group-tasks](bb-plugin-group-tasks) | Fork of bb's Tasks tracker that shows only the tracker projects of the active thread group. |
 
 ## Install
 
@@ -26,6 +27,9 @@ bb plugin install ~/bb-plugins/bb-plugin-<name> --yes
 `node_modules/` and `dist/` are not committed. Run `npm install` and
 `bb plugin build` after a fresh clone.
 
-`bb-plugin-thread-groups` is a copy of bb's bundled thread list; its
-`scripts/sync-upstream.sh` pulls upstream changes from
+`bb-plugin-thread-groups` is a copy of bb's bundled thread list, and
+`bb-plugin-group-tasks` is a copy of bb's bundled Tasks. Each has a
+`scripts/sync-upstream.sh` that pulls upstream changes from
 [get-bb/bb](https://github.com/get-bb/bb) when bb updates.
+`bb-plugin-group-tasks` replaces the built-in Tasks: run
+`bb plugin disable tasks` before you install it.
