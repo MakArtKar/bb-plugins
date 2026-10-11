@@ -133,7 +133,7 @@ export function ThreadInfo({ context }: { context: ThreadContext }) {
         </Row>
       ) : null}
       {environment?.isGitRepo ? (
-        <Row icon="GitCompare" label="Git status">
+        <Row icon="FileDiff" label="Git status">
           <GitStatus environmentId={environment.id} />
         </Row>
       ) : null}

@@ -31,7 +31,7 @@ interface ToolState {
 const FIXED: { id: string; title: string; icon: IconName }[] = [
   { id: "chat", title: "Chat", icon: "MessageSquare" },
   { id: "info", title: "Info", icon: "Info" },
-  { id: "changes", title: "Changes", icon: "GitCompare" },
+  { id: "changes", title: "Changes", icon: "FileDiff" },
 ];
 
 const STORAGE_PREFIX = "bb-tasks:thread-tools:";
@@ -262,7 +262,7 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
           <StripButton
             key={tool.id}
             title={tool.kind === "terminal" ? tool.title : "Browser"}
-            icon={tool.kind === "terminal" ? "Terminal" : "Globe"}
+            icon={tool.kind === "terminal" ? "Terminal" : "Browser"}
             selected={state.active === tool.id}
             onSelect={() => select(tool.id)}
             onClose={() => close(tool.id)}
@@ -287,7 +287,7 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
             <DropdownMenuItem
               onSelect={() => add({ id: newId(), kind: "browser", tabId: null })}
             >
-              <Icon name="Globe" className="size-3.5" />
+              <Icon name="Browser" className="size-3.5" />
               Browser
             </DropdownMenuItem>
             {terminals.data && terminals.data.length > 0 ? (

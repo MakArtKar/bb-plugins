@@ -67,13 +67,40 @@ export function ThreadTerminal({ terminalId }: { terminalId: string }) {
     observer.observe(host);
     resize();
 
+    // Keystrokes go out one request at a time, in order; what arrives while
+    // a request is in flight is batched into the next one.
+    let pendingInput = "";
+    let sending = false;
+    const flushInput = async () => {
+      if (sending) return;
+      sending = true;
+      while (pendingInput && !disposed) {
+        const data = pendingInput;
+        pendingInput = "";
+        try {
+          await sdk.terminals.input({
+            terminalId,
+            dataBase64: encodeBase64(data),
+          });
+        } catch (error) {
+          setStatus(errorMessage(error));
+        }
+        // Poll right away so the echo shows without the idle delay.
+        void poll();
+      }
+      sending = false;
+    };
     const input = term.onData((data) => {
-      void sdk.terminals
-        .input({ terminalId, dataBase64: encodeBase64(data) })
-        .catch((error: unknown) => setStatus(errorMessage(error)));
+      pendingInput += data;
+      void flushInput();
     });
 
+    let polling = false;
+    let finished = false;
     const poll = async () => {
+      if (polling || finished) return;
+      polling = true;
+      window.clearTimeout(timer);
       let delay = POLL_MS;
       try {
         const output = await sdk.terminals.output(
@@ -93,6 +120,8 @@ export function ThreadTerminal({ terminalId }: { terminalId: string }) {
               ? `Process exited${output.exitCode === null ? "" : ` with code ${output.exitCode}`}.`
               : "Terminal disconnected.",
           );
+          finished = true;
+          polling = false;
           return;
         }
         setStatus(null);
@@ -101,7 +130,8 @@ export function ThreadTerminal({ terminalId }: { terminalId: string }) {
         setStatus(errorMessage(error));
         delay = IDLE_POLL_MS * 3;
       }
-      timer = window.setTimeout(() => void poll(), delay);
+      polling = false;
+      if (!disposed) timer = window.setTimeout(() => void poll(), delay);
     };
     void poll();
 
