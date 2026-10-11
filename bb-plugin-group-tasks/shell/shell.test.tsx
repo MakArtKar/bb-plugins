@@ -245,18 +245,12 @@ describe("task pager", () => {
 });
 
 describe("tasks app shell", () => {
-  it("registers navigation and thread as BB-owned fixed panel tabs", () => {
+  it("registers navigation as a BB-owned fixed panel tab", () => {
     expect(tasksRegistration.fixedTabs).toMatchObject([
       {
         id: "navigation",
         title: "Navigation",
         icon: "ListView",
-        layout: "flush",
-      },
-      {
-        id: "thread",
-        title: "Thread",
-        icon: "MessageSquare",
         layout: "flush",
       },
     ]);

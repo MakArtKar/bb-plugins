@@ -1,79 +1,114 @@
-import { useCallback } from "react";
 import {
-  ThreadChat,
-  experimental_useAppPanel,
-  experimental_useFixedTabTarget,
-  useBbNavigate,
-  type ExperimentalPluginFixedTabReference,
-  type JsonValue,
-} from "@get-bb/plugin-sdk/app";
-import { EmptyState } from "../../components/empty-state.js";
+  createContext,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { ThreadChat, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
 
-export interface ThreadTabTarget {
-  [key: string]: JsonValue;
-  threadId: string;
-  title: string | null;
-}
+type OpenThread = (threadId: string) => void;
 
-function isThreadTabTarget(value: JsonValue): value is ThreadTabTarget {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  return (
-    typeof value.threadId === "string" &&
-    value.threadId.length > 0 &&
-    (value.title === null || typeof value.title === "string")
-  );
-}
+const OpenThreadContext = createContext<OpenThread | null>(null);
 
-// The Thread tab in the Tasks page's right panel (cmd+J).
-export const THREAD_TAB: ExperimentalPluginFixedTabReference<ThreadTabTarget> =
-  {
-    panelId: "tasks",
-    id: "thread",
-    experimental_target: { validate: isThreadTabTarget },
-  };
+export const OpenThreadProvider = OpenThreadContext.Provider;
 
-type OpenThread = (threadId: string, title?: string | null) => void;
-
-// Opens a task's thread. On the Tasks page the thread opens in the right
-// panel's Thread tab, so the task stays in view. Other surfaces (the Task
-// panel inside a thread) have no such tab and navigate to the thread.
+// Opens a thread from the task page. Inside a task page with a thread panel,
+// the thread opens beside the task; elsewhere it falls back to navigation.
 export function useOpenThread(): OpenThread {
   const navigate = useBbNavigate();
-  const appPanel = experimental_useAppPanel();
-  return useCallback(
-    (threadId, title = null) => {
-      const opened = appPanel.openFixedTab({
-        surface: { kind: "current" },
-        tab: THREAD_TAB,
-        target: { threadId, title },
-      });
-      if (!opened) navigate.toThread(threadId);
-    },
-    [appPanel, navigate],
-  );
+  return useContext(OpenThreadContext) ?? navigate.toThread;
 }
 
-export function TaskThreadTab() {
-  const navigate = useBbNavigate();
-  const target = experimental_useFixedTabTarget(THREAD_TAB);
-  if (!target) {
-    return (
-      <EmptyState
-        icon="MessageSquare"
-        title="No thread open"
-        description="Open a thread from a task to see it here."
-      />
-    );
+const WIDTH_STORAGE_KEY = "bb-tasks:thread-panel-width";
+const DEFAULT_WIDTH = 480;
+const MIN_WIDTH = 320;
+const MIN_TASK_WIDTH = 360;
+
+function loadWidth(): number {
+  try {
+    const stored = Number(window.localStorage.getItem(WIDTH_STORAGE_KEY));
+    return Number.isFinite(stored) && stored >= MIN_WIDTH
+      ? stored
+      : DEFAULT_WIDTH;
+  } catch {
+    return DEFAULT_WIDTH;
   }
-  const { threadId, title } = target.target;
+}
+
+function storeWidth(width: number): void {
+  try {
+    window.localStorage.setItem(WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {}
+}
+
+interface TaskThreadPanelProps {
+  threadId: string;
+  title: string;
+  onClose: () => void;
+  className?: string;
+}
+
+export function TaskThreadPanel({
+  threadId,
+  title,
+  onClose,
+  className,
+}: TaskThreadPanelProps) {
+  const navigate = useBbNavigate();
+  const panelRef = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState(loadWidth);
+
+  const startResize = useCallback((event: ReactPointerEvent) => {
+    const panel = panelRef.current;
+    const container = panel?.parentElement;
+    if (!panel || !container) return;
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+    const right = container.getBoundingClientRect().right;
+    const maxWidth = Math.max(
+      MIN_WIDTH,
+      container.clientWidth - MIN_TASK_WIDTH,
+    );
+    let next = panel.getBoundingClientRect().width;
+    const move = (moveEvent: PointerEvent) => {
+      next = Math.min(maxWidth, Math.max(MIN_WIDTH, right - moveEvent.clientX));
+      setWidth(next);
+    };
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      storeWidth(next);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  }, []);
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <aside
+      ref={panelRef}
+      style={{ width }}
+      className={cn(
+        "relative flex h-full min-h-0 max-w-[calc(100%-22.5rem)] shrink-0 flex-col rounded-lg border border-border bg-card shadow-2xs",
+        className,
+      )}
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize thread panel"
+        className="absolute inset-y-0 -left-2 z-10 w-2 cursor-col-resize touch-none"
+        onPointerDown={startResize}
+      />
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
-          {title ?? "Thread"}
+          {title}
         </span>
         <button
           type="button"
@@ -86,10 +121,10 @@ export function TaskThreadTab() {
         </button>
         <button
           type="button"
-          aria-label="Close thread"
+          aria-label="Close thread panel"
           title="Close"
           className="shrink-0 rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
-          onClick={target.clear}
+          onClick={onClose}
         >
           <Icon name="X" className="size-3.5" />
         </button>
@@ -100,6 +135,6 @@ export function TaskThreadTab() {
         variant="compact"
         className="min-h-0 flex-1"
       />
-    </div>
+    </aside>
   );
 }
