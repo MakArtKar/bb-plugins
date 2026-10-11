@@ -106,7 +106,7 @@ function ThreadCard({
       <button
         type="button"
         className="flex shrink-0 items-center gap-1 text-xs font-medium underline decoration-input underline-offset-2 hover:decoration-current"
-        onClick={() => openThread(thread.threadId)}
+        onClick={() => openThread(thread.threadId, thread.title)}
       >
         Open thread
         <Icon name="ArrowUpRight" className="size-3" />
@@ -193,7 +193,7 @@ export function CoreThreadControl({
           "flex min-w-0 items-center gap-1.5 text-left text-sm",
           className,
         )}
-        onClick={() => openThread(core.threadId)}
+        onClick={() => openThread(core.threadId, core.title)}
       >
         <span
           aria-hidden
@@ -217,7 +217,7 @@ export function CoreThreadControl({
         taskId,
         presetId: preset.id,
       });
-      openThread(result.threadId);
+      openThread(result.threadId, "Core thread");
     } catch (error) {
       onError(errorMessage(error));
     } finally {

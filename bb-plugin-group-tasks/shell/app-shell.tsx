@@ -83,7 +83,6 @@ function TaskRouteView({ taskKey }: { taskKey: string }) {
       key={taskKey}
       taskKey={taskKey}
       onCanonicalKey={onCanonicalKey}
-      threadPanel
     />
   );
 }
