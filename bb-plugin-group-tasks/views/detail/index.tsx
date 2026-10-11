@@ -28,7 +28,7 @@ import {
   type TaskPropertyUpdate,
 } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
-import { WorkflowsSection } from "./workflows.js";
+import { TaskWorkflowPanel, WorkflowsSection } from "./workflows.js";
 import {
   OpenThreadProvider,
   TaskThreadPanel,
@@ -276,9 +276,15 @@ function TaskDetail({
     [task.id],
     { relevantTaskIds: [task.id] },
   );
-  const [panelThreadId, setPanelThreadId] = useState<string | null>(null);
+  // The panel beside the task shows one thread or one workflow.
+  const [panel, setPanel] = useState<
+    | { kind: "thread"; threadId: string }
+    | { kind: "workflow"; workflowId: string; title: string }
+    | null
+  >(null);
+  const panelThreadId = panel?.kind === "thread" ? panel.threadId : null;
   const openInPanel = useCallback(
-    (threadId: string) => setPanelThreadId(threadId),
+    (threadId: string) => setPanel({ kind: "thread", threadId }),
     [],
   );
   const navigateToThread = useOpenThread();
@@ -541,7 +547,19 @@ function TaskDetail({
             </div>
           ) : null}
 
-          <WorkflowsSection taskId={task.id} />
+          <WorkflowsSection
+            taskId={task.id}
+            onOpen={
+              threadPanel
+                ? (workflow) =>
+                    setPanel({
+                      kind: "workflow",
+                      workflowId: workflow.id,
+                      title: workflow.title,
+                    })
+                : undefined
+            }
+          />
 
           <div className="mt-1">
             <TaskActivity
@@ -569,16 +587,24 @@ function TaskDetail({
   );
 
   if (!threadPanel) return page;
-  // Threads open beside the task so the task stays in view.
+  // Threads and workflows open beside the task so the task stays in view.
   return (
     <OpenThreadProvider value={openInPanel}>
       <div className="flex h-full min-h-0 bg-surface-recessed-solid">
         <div className="min-w-0 flex-1 overflow-y-auto">{page}</div>
+        {panel?.kind === "workflow" ? (
+          <TaskWorkflowPanel
+            workflowId={panel.workflowId}
+            title={panel.title}
+            onClose={() => setPanel(null)}
+            className="my-3 mr-3 h-auto"
+          />
+        ) : null}
         {panelThreadId ? (
           <TaskThreadPanel
             threadId={panelThreadId}
             title={panelThread?.title ?? "Thread"}
-            onClose={() => setPanelThreadId(null)}
+            onClose={() => setPanel(null)}
             className="my-3 mr-3 h-auto"
           />
         ) : null}

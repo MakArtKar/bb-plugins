@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeTask, rpcInput } from "../../test-fixtures.js";
@@ -16,6 +16,13 @@ if (!window.matchMedia) {
     dispatchEvent: () => false,
   });
 }
+
+// The workflow graph measures its width.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
 
 const app = await loadPluginApp(() => import("../../app"));
 
@@ -62,30 +69,55 @@ const workflow = {
   updatedAt: "2026-10-11T00:00:00.000Z",
 };
 
+const detail = {
+  workflow: {
+    id: "wf-k2p9qa",
+    title: "Release plan",
+    goal: "Ship it",
+    nodes: [
+      { id: "build", title: "Build the release", description: "", deps: [], owner: "agent", due: null, status: "done", threadId: null, waitingFor: null, notes: [], links: [] },
+      { id: "announce", title: "Announce it", description: "", deps: ["build"], owner: "user", due: null, status: "todo", threadId: null, waitingFor: null, notes: [], links: [] },
+    ],
+    threads: [],
+    tasks: [{ id: TASK_ID, key: "TSK-7" }],
+    history: [],
+    createdAt: "2026-10-11T00:00:00.000Z",
+    updatedAt: "2026-10-11T00:00:00.000Z",
+  },
+  threads: [],
+  tasks: [{ id: TASK_ID, key: "TSK-7", title: "Plan the release", status: "todo" }],
+};
+
+type CallRpcArgs = {
+  method: string;
+  input: unknown;
+  outputSchema: { parse: (value: unknown) => unknown };
+};
+
+/** workflow-graph's RPC as the task page sees it through useSdk(). */
+const workflowGraph = {
+  plugins: {
+    callRpc: async ({ method, outputSchema }: CallRpcArgs) => {
+      if (method === "listForTask") return outputSchema.parse({ workflows: [workflow] });
+      if (method === "get") return outputSchema.parse(detail);
+      throw new Error(`unexpected ${method}`);
+    },
+  },
+} as never;
+
 describe("task detail workflows", () => {
-  it("lists the task's workflows with progress and a link to each", async () => {
+  it("opens a workflow's graph in the panel beside the task", async () => {
     const slot = renderSlot(
       app.navPanels[0]!,
       { subPath: "task/TSK-7" },
-      {
-        rpc,
-        sdk: {
-          plugins: {
-            callRpc: async (args: { outputSchema: { parse: (value: unknown) => unknown } }) =>
-              args.outputSchema.parse({ workflows: [workflow] }),
-          },
-        } as never,
-      },
+      { rpc, sdk: workflowGraph },
     );
 
-    const link = (await slot.findByRole("link", {
+    const card = await slot.findByRole("button", {
       name: "Open workflow Release plan",
-    })) as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toBe(
-      "/plugins/workflow-graph/workflows/wf-k2p9qa",
-    );
-    expect(link.textContent).toContain("3/5 done");
-    expect(link.textContent).toContain("2 in progress");
+    });
+    expect(card.textContent).toContain("3/5 done");
+    expect(card.textContent).toContain("2 in progress");
     expect(slot.sdkCalls).toContainEqual(
       expect.objectContaining({
         method: "plugins.callRpc",
@@ -97,6 +129,34 @@ describe("task detail workflows", () => {
           }),
         ],
       }),
+    );
+
+    fireEvent.click(card);
+    await slot.findByRole("button", { name: /^Announce it/ });
+    expect(slot.getByRole("button", { name: "Build the release" })).toBeTruthy();
+    expect(
+      (slot.getByRole("link", { name: "Open workflow as a page" }) as HTMLAnchorElement).getAttribute("href"),
+    ).toBe("/plugins/workflow-graph/workflows/wf-k2p9qa");
+    expect(slot.navigateCalls).toEqual([]);
+
+    fireEvent.click(slot.getByRole("button", { name: "Close workflow panel" }));
+    await waitFor(() =>
+      expect(slot.queryByRole("button", { name: /^Announce it/ })).toBeNull(),
+    );
+  });
+
+  it("links to the Workflows page where the task has no side panel", async () => {
+    const slot = renderSlot(
+      app.threadPanelActions[0]!,
+      { threadId: "thr_1", params: { taskKey: "TSK-7" } },
+      { rpc, sdk: workflowGraph },
+    );
+
+    const link = (await slot.findByRole("link", {
+      name: "Open workflow Release plan",
+    })) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(
+      "/plugins/workflow-graph/workflows/wf-k2p9qa",
     );
   });
 
