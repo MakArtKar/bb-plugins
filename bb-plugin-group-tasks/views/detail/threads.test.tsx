@@ -226,6 +226,14 @@ describe("task detail pull request pills", () => {
   });
 });
 
+/** What a thread tab of the side panel reads through useSdk(). */
+const workspaceSdk = {
+  threads: {
+    get: async () => ({ id: "thr", environmentId: null, projectId: "proj", parentThreadId: null }),
+    tabs: { get: async () => ({ revision: 1, tabs: [] }) },
+  },
+} as never;
+
 describe("task side panel tabs", () => {
   afterEach(() => window.localStorage.clear());
 
@@ -249,7 +257,7 @@ describe("task side panel tabs", () => {
     const slot = renderSlot(
       app.navPanels[0]!,
       { subPath: "task/TSK-5" },
-      { rpc: twoThreadRpc() },
+      { rpc: twoThreadRpc(), sdk: workspaceSdk },
     );
 
     await slot.findByText("Second worker");
@@ -286,7 +294,7 @@ describe("task side panel tabs", () => {
     const first = renderSlot(
       app.navPanels[0]!,
       { subPath: "task/TSK-5" },
-      { rpc: twoThreadRpc() },
+      { rpc: twoThreadRpc(), sdk: workspaceSdk },
     );
     await first.findByText("Second worker");
     fireEvent.click(first.getAllByRole("button", { name: "Open thread" })[1]!);
@@ -296,7 +304,7 @@ describe("task side panel tabs", () => {
     const again = renderSlot(
       app.navPanels[0]!,
       { subPath: "task/TSK-5" },
-      { rpc: twoThreadRpc() },
+      { rpc: twoThreadRpc(), sdk: workspaceSdk },
     );
     await again.findByRole("tablist", { name: "Side panel tabs" });
     await waitFor(() =>

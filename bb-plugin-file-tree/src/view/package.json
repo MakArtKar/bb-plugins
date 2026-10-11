@@ -1,0 +1,11 @@
+{
+  "name": "file-tree-view",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Files and Changes panels of bb-plugin-file-tree, for other plugins to bundle.",
+  "type": "module",
+  "exports": "./index.tsx",
+  "bb": {
+    "pluginTailwindContent": ["index.tsx"]
+  }
+}

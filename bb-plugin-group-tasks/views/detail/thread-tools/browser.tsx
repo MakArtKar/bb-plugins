@@ -1,116 +1,73 @@
 import { useState } from "react";
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
-import { cn } from "@/lib/utils";
 import { errorMessage } from "../../../shared/errors.js";
 import { usePolled } from "./data.js";
 
 const CAPTURE_MS = 1_500;
-const TABS_MS = 5_000;
 
-interface BrowserScope {
+export interface BrowserTarget {
   hostId: string;
   instanceId: string;
   generation: string;
-  threadId: string;
 }
 
-function useBrowserScope(
-  threadId: string,
-  hostId: string | null,
-): { scope: BrowserScope | null; error: string | null } {
-  const sdk = useSdk();
-  const instances = usePolled(
-    async (signal) => {
-      void signal;
-      if (!hostId) return null;
-      return sdk.experimental_desktopBrowsers.listInstances({ hostId });
-    },
-    [sdk, hostId],
-    30_000,
-  );
-  const instance = instances.data?.instances[0];
-  if (!hostId) return { scope: null, error: "This thread has no host." };
-  if (instances.data && !instance) {
-    return { scope: null, error: "No bb desktop browser on this host." };
-  }
+/** The bb desktop browser window a new tab should open in. */
+export async function findBrowserTarget(
+  sdk: ReturnType<typeof useSdk>,
+  hostId: string,
+): Promise<BrowserTarget> {
+  const { instances } = await sdk.experimental_desktopBrowsers.listInstances({
+    hostId,
+  });
+  const instance = instances[0];
+  if (!instance) throw new Error("No bb desktop browser on this host.");
   return {
-    scope: instance
-      ? {
-          hostId,
-          instanceId: instance.instanceId,
-          generation: instance.generation,
-          threadId,
-        }
-      : null,
-    error: instances.error,
+    hostId,
+    instanceId: instance.instanceId,
+    generation: instance.generation,
   };
 }
 
-// The thread's browser tabs, the ones bb's own Browser panel shows. A plugin
-// cannot embed a live tab, so this shows a screenshot that refreshes while
-// visible; "Show in bb" brings the real tab up in bb's browser.
+// One of the thread's browser tabs, the same tab the thread page's Browser
+// shows (its id is the desktop tab id). A plugin cannot embed a live tab, so
+// this shows a screenshot that refreshes while visible; "Show in bb" brings
+// the real tab up in bb's browser.
 export function ThreadBrowser({
   threadId,
-  hostId,
   tabId,
-  onTabChange,
+  title,
+  url,
+  target,
+  onOpenUrl,
+  onClose,
 }: {
   threadId: string;
-  hostId: string | null;
-  tabId: string | null;
-  onTabChange: (tabId: string | null) => void;
+  tabId: string;
+  title: string | null;
+  url: string;
+  target: BrowserTarget | null;
+  onOpenUrl: (url: string) => void;
+  onClose: () => void;
 }) {
   const sdk = useSdk();
   const browsers = sdk.experimental_desktopBrowsers;
-  const { scope, error: scopeError } = useBrowserScope(threadId, hostId);
-  const [url, setUrl] = useState("");
+  const [address, setAddress] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
-
-  const tabs = usePolled(
-    async () => (scope ? (await browsers.listTabs(scope)).tabs : null),
-    [browsers, scope?.instanceId, scope?.generation, threadId],
-    TABS_MS,
-  );
-  const current = tabs.data?.find((tab) => tab.tabId === tabId) ?? null;
+  const scope = target ? { ...target, threadId, tabId } : null;
   const capture = usePolled(
-    async () =>
-      scope && current
-        ? browsers.captureTab({ ...scope, tabId: current.tabId })
-        : null,
-    [browsers, scope?.instanceId, current?.tabId],
+    async () => (scope ? browsers.captureTab(scope) : null),
+    [browsers, scope?.instanceId, scope?.generation, tabId],
     CAPTURE_MS,
   );
-
-  if (!scope) {
-    return (
-      <p className="p-4 text-sm text-muted-foreground">
-        {scopeError ?? "Connecting to the browser…"}
-      </p>
-    );
-  }
 
   const run = async (action: () => Promise<unknown>) => {
     setNotice(null);
     try {
       await action();
-      tabs.refresh();
     } catch (error) {
       setNotice(errorMessage(error));
     }
-  };
-
-  const open = () => {
-    const target = url.trim();
-    if (!target) return;
-    void run(async () => {
-      const created = await browsers.createTab({
-        ...scope,
-        url: target,
-        presentation: "hidden",
-      });
-      onTabChange(created.tab.tabId);
-    });
   };
 
   return (
@@ -119,29 +76,18 @@ export function ThreadBrowser({
         className="flex shrink-0 items-center gap-1.5 border-b border-border px-2 py-1.5"
         onSubmit={(event) => {
           event.preventDefault();
-          open();
+          const next = address.trim();
+          if (!next) return;
+          setAddress("");
+          onOpenUrl(next);
         }}
       >
-        <select
-          aria-label="Browser tab"
-          className="h-7 max-w-40 shrink-0 truncate rounded-md border border-border bg-card px-1.5 text-xs"
-          value={current?.tabId ?? ""}
-          onChange={(event) => onTabChange(event.currentTarget.value || null)}
-        >
-          <option value="">
-            {tabs.data?.length ? "Pick a tab…" : "No tabs"}
-          </option>
-          {(tabs.data ?? []).map((tab) => (
-            <option key={tab.tabId} value={tab.tabId}>
-              {tab.title || tab.url}
-            </option>
-          ))}
-        </select>
         <input
           aria-label="URL"
-          placeholder={current?.url ?? "Open a URL in a new tab"}
-          value={url}
-          onChange={(event) => setUrl(event.currentTarget.value)}
+          placeholder={url || "Open a URL in a new tab"}
+          title={title ?? url}
+          value={address}
+          onChange={(event) => setAddress(event.currentTarget.value)}
           className="h-7 min-w-0 flex-1 rounded-md border border-border bg-card px-2 text-xs"
         />
         <button
@@ -152,37 +98,30 @@ export function ThreadBrowser({
         >
           <Icon name="ArrowRight" className="size-3.5" />
         </button>
-        {current ? (
-          <>
-            <button
-              type="button"
-              aria-label="Show in bb browser"
-              title="Show in bb browser"
-              className="rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
-              onClick={() =>
-                void run(() =>
-                  browsers.revealTab({ ...scope, tabId: current.tabId }),
-                )
-              }
-            >
-              <Icon name="ArrowUpRight" className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Close browser tab"
-              title="Close tab"
-              className="rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
-              onClick={() =>
-                void run(async () => {
-                  await browsers.closeTab({ ...scope, tabId: current.tabId });
-                  onTabChange(null);
-                })
-              }
-            >
-              <Icon name="X" className="size-3.5" />
-            </button>
-          </>
-        ) : null}
+        <button
+          type="button"
+          aria-label="Show in bb browser"
+          title="Show in bb browser"
+          disabled={!scope}
+          className="rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:opacity-50"
+          onClick={() => scope && void run(() => browsers.revealTab(scope))}
+        >
+          <Icon name="ArrowUpRight" className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-label="Close browser tab"
+          title="Close tab"
+          className="rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          onClick={() =>
+            void run(async () => {
+              if (scope) await browsers.closeTab(scope).catch(() => {});
+              onClose();
+            })
+          }
+        >
+          <Icon name="X" className="size-3.5" />
+        </button>
       </form>
       {notice ? (
         <p className="shrink-0 border-b border-border px-3 py-1.5 text-xs text-destructive">
@@ -190,15 +129,15 @@ export function ThreadBrowser({
         </p>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto bg-surface-recessed-solid p-2">
-        {!current ? (
+        {!scope ? (
           <p className="p-2 text-sm text-muted-foreground">
-            Pick one of the thread&apos;s browser tabs or open a URL.
+            This tab has no desktop browser window. Open it on the thread page.
           </p>
         ) : capture.data ? (
           <img
-            alt={current.title || current.url}
+            alt={title || url}
             src={`data:${capture.data.mimeType};base64,${capture.data.base64}`}
-            className={cn("w-full rounded border border-border bg-card")}
+            className="w-full rounded border border-border bg-card"
           />
         ) : (
           <p className="p-2 text-sm text-muted-foreground">

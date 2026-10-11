@@ -47,6 +47,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cron-parser": "^5.5.0",
+    "file-tree-view": "file:../bb-plugin-file-tree/src/view",
     "hono": "4.11.9",
     "jsdom": "^29.0.1",
     "react": "^19.0.0",

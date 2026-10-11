@@ -238,3 +238,100 @@ export function TaskWorkflowTab({ workflowId }: { workflowId: string }) {
     </div>
   );
 }
+
+const listForThreadOutput = z.object({
+  workflows: z.array(workflowSummarySchema),
+});
+
+/**
+ * workflow-graph's Workflow panel for a thread: the workflows linked to it
+ * or to its tasks, with a switcher when there are several.
+ */
+export function ThreadWorkflowsTab({ threadId }: { threadId: string }) {
+  const sdk = useSdk();
+  const { client, revision } = useWorkflowClient();
+  const [list, setList] = useState<{
+    workflows: TaskWorkflow[] | null;
+    error: string | null;
+  }>({ workflows: null, error: null });
+  const [selected, setSelected] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    sdk.plugins
+      .callRpc({
+        pluginId: WORKFLOW_PLUGIN_ID,
+        method: "list",
+        input: { threadId },
+        outputSchema: listForThreadOutput,
+      })
+      .then(
+        (result) => !cancelled && setList({ workflows: result.workflows, error: null }),
+        (error: unknown) =>
+          !cancelled &&
+          setList((previous) => ({
+            ...previous,
+            error: error instanceof Error ? error.message : String(error),
+          })),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [sdk, threadId, revision]);
+
+  if (list.workflows === null) {
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        {list.error ?? "Loading workflows…"}
+      </p>
+    );
+  }
+  if (list.workflows.length === 0) {
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        No workflow is linked to this thread or its tasks.
+      </p>
+    );
+  }
+  const current =
+    list.workflows.find((workflow) => workflow.id === selected) ??
+    list.workflows[0]!;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {list.workflows.length > 1 ? (
+        <nav
+          aria-label="Workflows"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2"
+        >
+          {list.workflows.map((workflow) => (
+            <button
+              key={workflow.id}
+              type="button"
+              aria-pressed={workflow.id === current.id}
+              className={
+                workflow.id === current.id
+                  ? "flex max-w-56 shrink-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-xs"
+                  : "flex max-w-56 shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-state-hover"
+              }
+              onClick={() => setSelected(workflow.id)}
+            >
+              <span className="truncate">{workflow.title}</span>
+              <span className="tabular-nums text-muted-foreground">
+                {workflow.counts.closed}/{workflow.counts.total}
+              </span>
+            </button>
+          ))}
+        </nav>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <WorkflowView
+          key={current.id}
+          client={client}
+          revision={revision}
+          workflowId={current.id}
+          currentThreadId={threadId}
+        />
+      </div>
+    </div>
+  );
+}

@@ -68,17 +68,26 @@ threads.
   own tabs, stored in localStorage (`bb-tasks:side-panel:<taskId>`), so they
   come back when the task opens again. A button opens the active tab as a
   page. The **Task** panel inside a thread still navigates to the thread.
-- A thread tab follows the thread page. Its icon strip has **Chat**, **Info**
-  (parent, project, environment, directory, branch, merge base, git status),
-  and **Changes** (uncommitted or all changes against the merge base, with
-  diffs and Commit). **+** adds **Terminal** tabs (a new terminal, or one of
-  the thread's running terminals, drawn with xterm.js) and **Browser** tabs.
-  A plugin cannot embed a live browser tab, so a Browser tab shows a
-  screenshot of one of the thread's bb browser tabs that refreshes every
-  1.5 s, can open a URL in a new tab, and can show the tab in bb's browser.
-  Each thread keeps its tool tabs in localStorage
-  (`bb-tasks:thread-tools:<threadId>`). The expand button makes the panel
-  fill the page.
+- A thread tab follows the thread page. Its icon strip starts with **Chat**,
+  then shows the thread's own right-panel tabs (cmd+J on the thread page).
+  They come from `sdk.threads.tabs`, the same server list the thread page
+  uses, so a tab opened or closed in either place changes both (the list is
+  refetched every 3 s). Only the selected tab is local
+  (`bb-tasks:thread-tab:<threadId>`).
+  - Drawn here: **Info**, **Changes** (bb's git diff, with Commit),
+    **Terminal** (the thread's terminal, xterm.js over `sdk.terminals`),
+    **Browser** (a screenshot of the thread's bb browser tab, refreshed every
+    1.5 s; a plugin cannot embed a live tab), side chats, and the panels of
+    plugins in this repo: **Task**, **Workflow** (workflow-graph, through its
+    `list` and `get` RPC), **Files** and **Changes** (file-tree, from the
+    bundled `file-tree-view` package and its `changes` RPC).
+  - Any other tab (another plugin's panel, a file preview) shows a card with
+    **Open beside**, which opens the thread as a bb split pane with its own
+    cmd+J panel. A plugin cannot list or mount other plugins' panels.
+  - **+** adds a terminal, a browser tab, Info or Changes if closed, the
+    panels of running plugins from the list above, one of the thread's
+    running terminals, or **More on the thread page…** (open beside).
+  - The expand button makes the side panel fill the page.
 - `task_threads.role` is `core` or `worker` (schema migration 9). The
   **Agent threads** list on the task page shows only workers.
   `bb tasks threads` and `bb tasks show` print a ROLE column.
@@ -107,8 +116,9 @@ bb plugin install ~/bb-plugins/bb-plugin-group-tasks --yes
 ```
 
 The build bundles the workflow graph view from the sibling
-`bb-plugin-workflow-graph/src/view` folder (a `file:` devDependency), so keep
-both plugin folders of this repo side by side. The workflow-graph plugin itself
+`bb-plugin-workflow-graph/src/view` folder and the Files and Changes panels
+from `bb-plugin-file-tree/src/view` (both `file:` devDependencies), so keep
+the plugin folders of this repo side by side. The workflow-graph plugin itself
 is optional at runtime: without it the task page hides its Workflows section.
 
 The fork has its own plugin id (`group-tasks`) and its own database. It does

@@ -57,3 +57,10 @@ rules apply, plus default excludes such as `node_modules/`, `.venv/`, and
 ## Develop
 
     bb plugin build && bb plugin reload file-tree
+
+The Files and Changes panels live in `src/view` (package `file-tree-view`),
+so other plugins can bundle them: the Tasks plugin shows them in a thread tab
+of its task side panel. `ChangesView` reads data through a
+`FileTreeChangesClient`; this plugin passes its own RPC, another plugin calls
+`changes` through `sdk.plugins.callRpc`. Keep the view free of runtime
+imports other than React, the plugin SDK, and the `@/` UI components.
