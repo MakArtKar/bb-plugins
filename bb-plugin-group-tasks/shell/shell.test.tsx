@@ -1003,6 +1003,30 @@ describe("tasks app shell", () => {
     expect(bbProjectCalls).toBeGreaterThan(0);
   });
 
+  it("offers New project when the thread group hides every project", async () => {
+    const slot = renderSlot(
+      navigationRegistration,
+      { subPath: "all" },
+      {
+        rpc: seededRpc({
+          listProjects: () => ({
+            projects: [{ ...project, linkedBbProjectId: "proj_ml" }],
+          }),
+          groupFilter: () => ({
+            activeGroup: { id: "bb", name: "bb tools" },
+            hiddenBbProjectIds: ["proj_ml"],
+          }),
+        }),
+      },
+    );
+    await slot.findByText("1 hidden");
+    expect(slot.queryByText("Tasks Plugin")).toBeNull();
+
+    fireEvent.click(slot.getByRole("button", { name: "New project" }));
+
+    await slot.findByText("Projects group tasks under a shared key prefix.");
+  });
+
   it("routes 'manage' to the manage panel from right-panel navigation", async () => {
     const panel = renderSlot(
       navigationRegistration,

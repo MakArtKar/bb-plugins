@@ -74,6 +74,7 @@ function TasksNavigationPanelContent({ subPath }: PluginNavPanelProps) {
             }
           />
         }
+        hasProjects={(projects.data?.length ?? 0) > 0}
         onNavigate={navigation.go}
         onNewProject={() => setNewProjectOpen(true)}
       />

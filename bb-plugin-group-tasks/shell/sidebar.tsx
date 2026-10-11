@@ -165,6 +165,11 @@ interface TasksSidebarProps {
   isLoading: boolean;
   /** Shown above the rows, e.g. the thread group that filters the projects. */
   notice?: ReactNode;
+  /**
+   * Whether the tracker has any project, including projects the group filter
+   * hides. Without projects, the main view shows New project instead.
+   */
+  hasProjects: boolean;
   onNavigate: (route: TasksRoute) => void;
   onNewProject: () => void;
 }
@@ -178,6 +183,7 @@ export function TasksSidebar({
   activeTasks,
   isLoading,
   notice,
+  hasProjects,
   onNavigate,
   onNewProject,
 }: TasksSidebarProps) {
@@ -292,7 +298,7 @@ export function TasksSidebar({
               </>
             ) : null}
             {rootFolders.map((folder) => renderFolder(folder, false))}
-            {(projects ?? []).length > 0 ? (
+            {hasProjects ? (
               <div className="mt-1.5">
                 <SidebarRow onClick={onNewProject} title="New project">
                   <Icon name="Plus" className="size-3.5 shrink-0" />

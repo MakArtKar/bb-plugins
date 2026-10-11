@@ -84,7 +84,8 @@ Changes to the upstream files:
 
 - `server.ts` calls `registerGroupFilter`.
 - `shell/navigation-panel.tsx` and `shell/sidebar.tsx` filter the project
-  list and show the group line.
+  list and show the group line. **New project** stays in the navigation when
+  the group hides every project.
 - `views/list/index.tsx` filters **All tasks** and **Active**.
 - `shared/plugin-id.ts` holds the plugin id. `shared/attachments.ts` and
   `views/detail/attachments.tsx` use it in attachment URLs.
