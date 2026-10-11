@@ -602,6 +602,82 @@ describe("task thread detach", () => {
   });
 });
 
+describe("task workflows in the seed prompt", () => {
+  function setupWorkflowTask(brief: string | null) {
+    const host = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: {
+        threads: {
+          spawn: async () => ({ id: "thr_delegated" }),
+          get: async () =>
+            makeThreadResponse({ id: "thr_delegated", status: "starting" }),
+        },
+        plugins: {
+          callRpc: async () => ({ text: brief }),
+        },
+      },
+    });
+    const store = createStore(host.bb);
+    const project = store.tasks.createProject({
+      name: "Tasks plugin",
+      prefix: "TASK",
+      color: "blue",
+      linkedBbProjectId: "proj_bb",
+    });
+    const task = store.tasks.createTask({
+      projectId: project.id,
+      title: "Ship the graph",
+    });
+    registerDelegation(host.bb, store);
+    return { ...host, store, task, preset: createTestPreset(store) };
+  }
+
+  const spawnedText = (harness: { sdk: { callsTo: (name: string) => unknown[][] } }) =>
+    (harness.sdk.callsTo("threads.spawn")[0]![0] as { input: { text: string }[] }).input[0]!.text;
+
+  it("gives a worker workflow-graph's brief and asks it to keep the plan in step", async () => {
+    const { harness, task, preset } = setupWorkflowTask("Plan of wf-abc123 and its rules.");
+    await harness.callRpc("delegate", {
+      taskId: task.id,
+      presetId: preset.id,
+      extraInstructions: "Fix the CLI flag and the help text.",
+    });
+
+    expect(harness.sdk.callsTo("plugins.callRpc")).toEqual([
+      [
+        expect.objectContaining({
+          pluginId: "workflow-graph",
+          method: "taskBrief",
+          input: { taskId: task.id },
+        }),
+      ],
+    ]);
+    const text = spawnedText(harness);
+    expect(text).toContain("## Workflows\n\nPlan of wf-abc123 and its rules.");
+    expect(text).toContain("check it against every new request");
+    // The request comes after the plan, so the worker reads both.
+    expect(text.indexOf("## Workflows")).toBeLessThan(
+      text.indexOf("## Additional instructions"),
+    );
+  });
+
+  it("makes the core thread the owner of the plan", async () => {
+    const { harness, store, task, preset } = setupWorkflowTask("Plan of wf-abc123.");
+    await harness.callRpc("startCoreThread", { taskId: task.id, presetId: preset.id });
+    const text = spawnedText(harness);
+    expect(text).toContain("## Workflows\n\nPlan of wf-abc123.");
+    expect(text).toContain("Own the task's plan when it has a workflow");
+  });
+
+  it("leaves the section out when the task has no workflow", async () => {
+    const { harness, task, preset } = setupWorkflowTask(null);
+    await harness.callRpc("delegate", { taskId: task.id, presetId: preset.id });
+    const text = spawnedText(harness);
+    expect(text).not.toContain("## Workflows");
+    expect(text).not.toContain("check it against every new request");
+  });
+});
+
 describe("delegation seed prompt", () => {
   it("captures task context and the complete report-back contract", () => {
     const project: Project = {

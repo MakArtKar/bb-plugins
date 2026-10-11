@@ -527,6 +527,34 @@ export function setStatus(
   };
 }
 
+/** setStatus for several steps at once, in the given order. All ids must
+ * exist; the change is one write, so it applies fully or not at all. */
+export function setStatuses(
+  workflow: Workflow,
+  ids: readonly string[],
+  status: NodeStatus,
+  actor: Actor,
+  at: string,
+  extra: { note?: string; links?: Link[]; waitingFor?: string } = {},
+): StatusChange {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) throw new WorkflowError("name at least one step", "no_step");
+  for (const id of unique) findNode(workflow, id);
+  const readyBefore = new Set(readyNodes(workflow).map((ready) => ready.id));
+  let updated = workflow;
+  for (const id of unique) updated = setStatus(updated, id, status, actor, at, extra).workflow;
+  const named = new Set(unique);
+  const byId = new Map(updated.nodes.map((node) => [node.id, node]));
+  const openDeps = new Set(
+    unique.flatMap((id) => byId.get(id)!.deps.filter((dep) => !named.has(dep) && !CLOSED.has(byId.get(dep)?.status ?? "todo"))),
+  );
+  return {
+    workflow: updated,
+    unblocked: readyNodes(updated).filter((ready) => !readyBefore.has(ready.id) && !named.has(ready.id)),
+    openDeps: [...openDeps],
+  };
+}
+
 export function addNote(workflow: Workflow, id: string, text: string, links: Link[], actor: Actor, at: string): Workflow {
   const node = findNode(workflow, id);
   const next = { ...node, notes: withNote(node, at, actor, text), links: withLinks(node, links), updatedAt: at };

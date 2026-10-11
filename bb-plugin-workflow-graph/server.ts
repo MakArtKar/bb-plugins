@@ -31,6 +31,7 @@ import {
   removeNode,
   setMeta,
   setStatus,
+  setStatuses,
   TASK_KEY,
   threadIdSchema,
   unlinkAnchors,
@@ -50,6 +51,7 @@ import {
   formatNode,
   formatWorkflow,
   headline,
+  taskBrief,
   threadInstructions,
   type VisibleWorkflow,
 } from "./src/format";
@@ -97,6 +99,12 @@ export const rpcContract = defineRpcContract({
   listForTask: {
     input: z.object({ taskId: z.string().min(1) }).strict(),
     output: z.object({ workflows: z.array(summarySchema) }),
+  },
+  /** The Workflows section for a task thread's first message (current plans
+   * and how to keep them in step); null when no workflow is linked. */
+  taskBrief: {
+    input: z.object({ taskId: z.string().min(1) }).strict(),
+    output: z.object({ text: z.string().nullable() }),
   },
   get: {
     input: workflowInput,
@@ -438,6 +446,12 @@ export default async function plugin(bb: BbPluginApi) {
         .map((workflow) => ({ workflow, via: [] }));
       return { workflows: await summarize(linked) };
     },
+    taskBrief: async ({ taskId }) => {
+      const linked = [...store.values()]
+        .filter((workflow) => workflow.tasks.some((task) => task.id === taskId))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      return { text: taskBrief(linked, await namesFor(linked)) };
+    },
     get: async ({ workflowId }) => {
       const workflow = store.get(workflowId) ?? null;
       if (!workflow) return { workflow, threads: [], tasks: [] };
@@ -556,6 +570,9 @@ export default async function plugin(bb: BbPluginApi) {
     ...context,
   } as const;
   const stepArg = [{ name: "step", description: "Step id, e.g. send-docs", required: true }] as const;
+  const stepsArg = [
+    { name: "steps", description: "One or more step ids, e.g. send-docs pay-fee (or comma-separated)", required: true, variadic: true },
+  ] as const;
   const noteOptions = {
     note: { type: "string", aliases: ["message"], description: "What happened, in Markdown (kept on the step)" },
     link: {
@@ -582,7 +599,7 @@ export default async function plugin(bb: BbPluginApi) {
     const waiting = status === "waiting";
     return cliCommand({
       summary,
-      positionals: stepArg,
+      positionals: stepsArg,
       options: {
         ...noteOptions,
         ...(waiting ? { for: { type: "string", required: true, aliases: ["reason"], description: "What the step waits for" } } : {}),
@@ -591,18 +608,24 @@ export default async function plugin(bb: BbPluginApi) {
       run: ({ positionals, options }, ctx) =>
         guard(async () => {
           const workflow = await resolveWorkflow(options.workflow, options.thread, ctx);
+          const ids = positionals.steps.flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
           const change = await mutate(workflow.id, (latest) =>
-            setStatus(latest, positionals.step, status, actorOf(ctx), new Date().toISOString(), {
+            setStatuses(latest, ids, status, actorOf(ctx), new Date().toISOString(), {
               note: options.note,
               links: parseLinks(options.link),
               waitingFor: (options as { for?: string }).for,
             }),
           );
-          const node = findNode(change.workflow, positionals.step);
+          const nodes = [...new Set(ids)].map((id) => findNode(change.workflow, id));
           return reply(
             options.json,
-            { workflowId: workflow.id, step: node, unblocked: change.unblocked.map((ready) => ready.id) },
-            changeSummary(`${verb} ${node.id}: ${node.title}`, change.unblocked, status === "done" ? change.openDeps : []) +
+            {
+              workflowId: workflow.id,
+              ...(nodes.length === 1 ? { step: nodes[0] } : {}),
+              steps: nodes,
+              unblocked: change.unblocked.map((ready) => ready.id),
+            },
+            changeSummary(nodes.map((node) => `${verb} ${node.id}: ${node.title}`).join("\n"), change.unblocked, status === "done" ? change.openDeps : []) +
               `\n${headline(change.workflow)}`,
           );
         }),
@@ -838,12 +861,12 @@ export default async function plugin(bb: BbPluginApi) {
               return reply(options.json, updated, `Removed ${positionals.step}\n${headline(updated)}`);
             }),
         }),
-        start: statusCommand("in_progress", "Take a step: mark it in progress by this thread", "Started"),
-        done: statusCommand("done", "Mark a step done; prints the steps it unblocked", "Done"),
-        wait: statusCommand("waiting", "Mark a step as waiting for something outside (a reply, a date); no automatic checks", "Waiting"),
-        skip: statusCommand("skipped", "Skip a step; it unblocks the steps after it like done", "Skipped"),
-        fail: statusCommand("failed", "Mark a step failed (it blocks the steps after it)", "Failed"),
-        reopen: statusCommand("todo", "Set a step back to todo and free it", "Reopened"),
+        start: statusCommand("in_progress", "Take one or more steps: mark them in progress by this thread", "Started"),
+        done: statusCommand("done", "Mark one or more steps done; prints the steps that became ready", "Done"),
+        wait: statusCommand("waiting", "Mark steps as waiting for something outside (a reply, a date); no automatic checks", "Waiting"),
+        skip: statusCommand("skipped", "Skip one or more steps; they unblock the steps after them like done", "Skipped"),
+        fail: statusCommand("failed", "Mark one or more steps failed (they block the steps after them)", "Failed"),
+        reopen: statusCommand("todo", "Set one or more steps back to todo and free them", "Reopened"),
         note: cliCommand({
           summary: "Add a note or result links to a step without changing its status",
           positionals: [...stepArg, { name: "text", description: "Note text in Markdown", required: true, variadic: true }],

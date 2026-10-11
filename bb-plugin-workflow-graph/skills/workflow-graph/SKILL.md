@@ -20,24 +20,32 @@ scripts); do not mix them up.
 
 ## Work by the plan
 
-When the thread sees a workflow:
+Do the work you were asked for, and keep the plan in step with it. A request
+rarely matches exactly one step: it can cover several steps, one, none, or
+work the plan does not have yet. When the thread sees a workflow:
 
-1. Run `bb workflow-graph show` (add `-w <id>` when the thread sees several)
-   before you act on it. It marks ready steps and who took which step.
-2. Take a step before you work on it: `bb workflow-graph start <step>`. This
-   records your thread on the step, so other threads see who does it.
-3. Close it when it is finished:
-   `bb workflow-graph done <step> --note "what happened" --link 'PR=https://...'`.
-   The output lists the steps that became ready.
-4. Use `wait <step> --for "..."` when a step waits for something outside
-   (a reply, a review, a date), `fail <step> --note "why"` when it cannot
-   succeed, and `skip <step>` when it is not needed.
-5. When the work differs from the plan, change the plan
-   (`add`, `edit`, `remove`) instead of working outside it.
+1. Compare the request with the plan before you start:
+   `bb workflow-graph show` (add `-w <id>` when the thread sees several). It
+   marks ready steps and who holds which step.
+2. Take the steps your work covers: `bb workflow-graph start <step> [<step>...]`.
+   This records your thread on them, so other threads see who does them.
+   Taking no step is fine when the request is outside the plan.
+3. When the work differs from the plan, change the plan instead of working
+   outside it: `add` a step for new work, `edit` or `remove` steps that no
+   longer fit.
+4. As work finishes, close each step it settles, several at once if needed:
+   `bb workflow-graph done <step> [<step>...] --note "what happened" --link 'PR=https://...'`.
+   The output lists the steps that became ready. Use `wait <step> --for "..."`
+   when a step waits for something outside (a reply, a review, a date),
+   `fail <step> --note "why"` when it cannot succeed, and `skip <step>` when it
+   is not needed.
+5. Before you report back, run `show` again and check that the plan matches
+   what you did.
 
-You can do only part of a plan. In a task, several threads share the task's
-workflows: take the steps you do, leave the rest. Do not mark a step done
-without evidence (a commit, a sent message, the user's confirmation).
+In a task, several threads share the task's workflows: take the steps you
+do, leave the steps other threads hold. Do not mark a step done without
+evidence (a commit, a sent message, the user's confirmation). The counts in
+your instructions can be old; `show` is always current.
 
 ## 1. Break the work into steps
 
@@ -89,8 +97,8 @@ plan contains and which step you take first.
 | `create --plan '<json>' [--task KEY]` | Create and link a workflow. |
 | `list [--all \| --task KEY]` | Workflows this thread sees, a task's, or all. |
 | `show [<step>] [--detail]` | The graph in dependency order, or one step in full. |
-| `start` / `done` / `skip` / `fail` / `reopen <step>` | Change a step's status. `--note`, `--link` add the outcome. |
-| `wait <step> --for "..."` | Mark a step as waiting for something outside. |
+| `start` / `done` / `skip` / `fail` / `reopen <step> [<step>...]` | Change the status of one or more steps in one write. `--note`, `--link` add the outcome to each. |
+| `wait <step> [<step>...] --for "..."` | Mark a step as waiting for something outside. |
 | `add` / `edit` / `remove <step>` | Change the plan. |
 | `note <step> "text"` | Add a note or links without a status change. |
 | `link` / `unlink <ABC-12 \| thr_...>` | Link the workflow to more tasks or threads, or remove a link. |

@@ -98,25 +98,49 @@ export interface VisibleWorkflow {
   via: string[];
 }
 
-/** Instructions for a thread that sees one or more workflows. */
+// The rules every thread follows with the plans it sees. A request rarely
+// maps to exactly one step: the agent does what it was asked and keeps the
+// plan in step with it.
+const reconcileRules = (workflowId = "<id>") => [
+  "Do the work you were asked for, and keep the plan in step with it (workflow-graph skill):",
+  `- Before you start, compare the request with the plan (\`bb workflow-graph show -w ${workflowId}\`). It may cover several steps, one, or none, or work the plan does not have yet.`,
+  "- `start` the steps you take on (several ids at once are fine). Leave steps that other threads hold.",
+  "- When the work differs from the plan, change the plan: `add` steps for new work, `edit` or `remove` steps that no longer fit.",
+  "- As work finishes, close each step it settles: `done <step> [<step>...] --note \"...\" --link 'label=url'`, `fail` with the reason, `skip` what became unnecessary. Mark nothing done without evidence.",
+  "- Before you report back, run `show` again and check that the plan matches what you did.",
+];
+
+/** Instructions for a thread that sees one or more workflows. Providers keep
+ * a session's instructions, so the counts here can be old. */
 export function threadInstructions(visible: readonly VisibleWorkflow[], threadId: string): string {
-  const lines = ["Workflows (plans with progress, shown in the Workflow tab) linked to this thread:"];
+  const lines = ["Workflows this thread sees (plans as graphs of steps, shown in the Workflow tab):"];
   for (const { workflow, via } of visible.slice(0, 8)) {
     const c = counts(workflow);
     const mine = workflow.nodes.filter((node) => node.threadId === threadId && !["done", "skipped", "todo"].includes(node.status));
-    const ready = readyNodes(workflow).slice(0, 8);
     const source = via.map((item) => (item === "thread" ? "this thread" : `task ${item}`)).join(", ");
     lines.push(
-      `- ${workflow.id} "${workflow.title}" via ${source}: ${c.closed}/${c.total} done.` +
-        (mine.length ? ` Yours in progress: ${mine.map((node) => node.id).join(", ")}.` : "") +
-        (ready.length ? ` Ready: ${ready.map((node) => node.id).join(", ")}.` : ""),
+      `- ${workflow.id} "${workflow.title}" via ${source}: ${c.closed}/${c.total} done when this was written.` +
+        (mine.length ? ` Yours in progress: ${mine.map((node) => node.id).join(", ")}.` : ""),
     );
   }
   if (visible.length > 8) lines.push(`- and ${visible.length - 8} more: \`bb workflow-graph list\``);
-  lines.push(
-    "Work according to these plans (workflow-graph skill): run `bb workflow-graph show -w <id>` before you act on one,",
-    "mark the steps you take with `start`, close them with `done`/`skip`/`fail`, and change the plan with `add`/`edit`/`remove` when the work differs.",
-    "You can do only part of a plan; leave the other steps for other threads or the user.",
-  );
+  lines.push(...reconcileRules(visible.length === 1 ? visible[0]!.workflow.id : undefined));
   return lines.join("\n");
+}
+
+/** The Workflows section of a task thread's first message: the current plan
+ * of each workflow linked to the task, and the rules above. */
+export function taskBrief(workflows: readonly Workflow[], names: ThreadNames): string | null {
+  if (workflows.length === 0) return null;
+  const plans = workflows.slice(0, 4).map((workflow) => formatWorkflow(workflow, names, null));
+  if (workflows.length > 4) plans.push(`... and ${workflows.length - 4} more: bb workflow-graph list`);
+  return [
+    `This task has ${workflows.length === 1 ? "a workflow" : `${workflows.length} workflows`}: a plan as a graph of steps, shared by the task's threads. Current state:`,
+    "",
+    "```",
+    plans.join("\n\n"),
+    "```",
+    "",
+    ...reconcileRules(workflows.length === 1 ? workflows[0]!.id : undefined),
+  ].join("\n");
 }

@@ -26,6 +26,7 @@ import { taskPromptText, withPluginMentionFallback } from "../mentions/prompt";
 import { errorMessage } from "../shared/errors";
 import { truncateToWidth } from "../shared/text-measure";
 import { delegationRpcContract } from "./contract";
+import { taskWorkflowBrief } from "./workflows";
 
 const MAX_DELEGATED_THREAD_TITLE_WIDTH = 120;
 const SYSTEM_AUTHOR_NAME = "Tasks";
@@ -62,6 +63,8 @@ interface SeedPromptInput {
   presetInstructions: string;
   extraInstructions?: string;
   role?: TaskThreadRole;
+  /** workflow-graph's Workflows section, when the task has a workflow. */
+  workflows?: string | null;
 }
 
 function markdownSection(title: string, body: string): string {
@@ -98,8 +101,13 @@ function formatComments(comments: readonly Comment[]): string {
     .join("\n\n");
 }
 
-function workerContract(taskKey: string): string {
-  return `You are working on task ${taskKey}. Use the bb tasks CLI: comment substantive updates (bb tasks comment ${taskKey} --body ...), attach result artifacts, set status when done (bb tasks update ${taskKey} --status in_review) or explain blockage in a comment. Your thread is already attached to the task.`;
+function workerContract(taskKey: string, hasWorkflows: boolean): string {
+  return (
+    `You are working on task ${taskKey}. Use the bb tasks CLI: comment substantive updates (bb tasks comment ${taskKey} --body ...), attach result artifacts, set status when done (bb tasks update ${taskKey} --status in_review) or explain blockage in a comment. Your thread is already attached to the task.` +
+    (hasWorkflows
+      ? " Keep the task's workflow in step with your work for as long as you work on the task (see Workflows): check it against every new request, and update it before you report back."
+      : "")
+  );
 }
 
 function coreContract(taskKey: string): string {
@@ -109,6 +117,7 @@ function coreContract(taskKey: string): string {
     `- Orchestrate worker threads: dispatch with bb tasks dispatch ${taskKey} --preset <name> --instructions "...", follow them with bb tasks threads ${taskKey} and bb thread show/wait, and review what they deliver.`,
     `- Write the report: comment progress and the final outcome (bb tasks comment ${taskKey} --body ...), attach artifacts, and set the status (bb tasks update ${taskKey} --status ...).`,
     "This thread is hidden from the project sidebar and is opened from the task page. It is a normal thread: you have the project files, skills, and tools. You can also do small pieces of work yourself.",
+    `- Own the task's plan when it has a workflow (see Workflows): keep it current, and tell each worker which part of the plan its request covers. To plan a task without one, use bb workflow-graph create --task ${taskKey} when the user asks for a plan.`,
     "Start by reading the task. Reply with a short summary and a proposed plan. Do not dispatch workers or change the task until the user asks.",
   ].join("\n");
 }
@@ -127,9 +136,13 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     markdownSection("Sub-tasks", formatSubtasks(input.subtasks)),
     markdownSection("Attachments", formatAttachments(input.attachments)),
     markdownSection("Recent comments", formatComments(input.recentComments)),
+    ...(input.workflows ? [markdownSection("Workflows", input.workflows)] : []),
     input.role === "core"
       ? markdownSection("Core thread role", coreContract(input.task.key))
-      : markdownSection("Report-back contract", workerContract(input.task.key)),
+      : markdownSection(
+          "Report-back contract",
+          workerContract(input.task.key, Boolean(input.workflows)),
+        ),
   ];
 
   if (input.presetInstructions.trim()) {
@@ -345,6 +358,7 @@ async function spawnTaskThread(
   const prompt = buildSeedPrompt({
     task,
     project,
+    workflows: await taskWorkflowBrief(bb, task.id),
     subtasks: store.tasks.listSubtasks(task.id),
     attachments: collectAttachments(store.tasks, task.id, comments),
     recentComments: comments.slice(-5),

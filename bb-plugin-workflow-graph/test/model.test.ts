@@ -11,13 +11,14 @@ import {
   readyNodes,
   removeNode,
   setStatus,
+  setStatuses,
   unlinkAnchors,
   WORKFLOW_ID,
   WorkflowError,
   type Actor,
   type Workflow,
 } from "../src/model";
-import { formatWorkflow, threadInstructions } from "../src/format";
+import { formatWorkflow, taskBrief, threadInstructions } from "../src/format";
 
 const T0 = "2026-10-05T10:00:00.000Z";
 const AGENT_A: Actor = { kind: "agent", threadId: "thr_a" };
@@ -201,5 +202,46 @@ describe("text output", () => {
     expect(text).toMatch(/Yours in progress: fill-docs/);
     expect(threadInstructions([{ workflow, via: ["thread"] }], "thr_other")).not.toMatch(/Yours/);
     expect(formatWorkflow(workflow, NO_NAMES, null)).toMatch(/by thr_a/);
+  });
+});
+
+describe("several steps at once", () => {
+  it("closes several steps in one change and reports what became ready", () => {
+    const change = setStatuses(phd(), ["fill-docs", "send-docs", "fill-docs"], "done", AGENT_A, T0, { note: "both sent" });
+    const byId = new Map(change.workflow.nodes.map((node) => [node.id, node]));
+    expect(byId.get("fill-docs")?.status).toBe("done");
+    expect(byId.get("send-docs")?.status).toBe("done");
+    expect(byId.get("send-docs")?.notes.at(-1)?.text).toBe("both sent");
+    expect(change.unblocked.map((node) => node.id)).toEqual(["wait-link"]);
+    expect(change.openDeps).toEqual([]);
+  });
+
+  it("changes nothing when one id is unknown", () => {
+    const workflow = phd();
+    expect(() => setStatuses(workflow, ["fill-docs", "nope"], "done", AGENT_A, T0)).toThrow(WorkflowError);
+    expect(workflow.nodes.find((node) => node.id === "fill-docs")?.status).toBe("todo");
+  });
+
+  it("reports open steps before the named ones", () => {
+    const change = setStatuses(phd(), ["send-docs"], "done", AGENT_A, T0);
+    expect(change.openDeps).toEqual(["fill-docs"]);
+  });
+});
+
+describe("agent texts", () => {
+  it("briefs a task thread with the plan and the rules to keep it in step", () => {
+    const text = taskBrief([phd({ threads: [], tasks: [{ id: "t1", key: "DOC-1" }] })], NO_NAMES)!;
+    expect(text).toContain("Workflow wf-abc123  PhD enrollment — 0/9 done");
+    expect(text).toContain("fill-docs");
+    expect(text).toContain("several steps, one, or none");
+    expect(text).toContain("change the plan");
+    expect(taskBrief([], NO_NAMES)).toBeNull();
+  });
+
+  it("gives the reconcile rules in the session instructions too", () => {
+    const text = threadInstructions([{ workflow: phd(), via: ["thread"] }], "thr_a");
+    expect(text).toContain("wf-abc123");
+    expect(text).toContain("compare the request with the plan");
+    expect(text).not.toContain("Ready:");
   });
 });

@@ -10,6 +10,7 @@ function setup(
   getThread: (threadId: string) => ReturnType<typeof makeThreadResponse> = (
     threadId,
   ) => makeThreadResponse({ id: threadId, status: "active" }),
+  workflowBrief?: string,
 ) {
   const host = createFakePluginHost({
     pluginId: "tasks",
@@ -18,6 +19,9 @@ function setup(
         get: async ({ threadId }) => getThread(threadId),
         send: async () => undefined,
       },
+      ...(workflowBrief === undefined
+        ? {}
+        : { plugins: { callRpc: async () => ({ text: workflowBrief }) } }),
     },
   });
   const db = host.bb.storage.database();
@@ -157,6 +161,29 @@ describe("comment notification delivery", () => {
         }),
       ],
     ]);
+  });
+
+  it("reminds the agent to check the comment against the task's workflow", async () => {
+    const sentText = async (brief?: string) => {
+      const { bb, harness, store, task } = setup(undefined, brief);
+      store.createComment({
+        taskId: task.id,
+        kind: "agent",
+        authorName: "Worker",
+        threadId: "thr_worker",
+        body: "Done with the first part",
+      });
+      await deliverCommentToLatestAgent(bb, store, { taskId: task.id, ...input });
+      const [args] = harness.sdk.callsTo("threads.send")[0]! as [
+        { input: { text: string }[] },
+      ];
+      return args.input[0]!.text;
+    };
+
+    expect(await sentText("Plan of wf-abc123.")).toContain(
+      "Compare this comment with the plan (bb workflow-graph show)",
+    );
+    expect(await sentText()).not.toContain("workflow");
   });
 
   it("does nothing when no agent has replied", async () => {
