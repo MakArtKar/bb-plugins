@@ -88,6 +88,23 @@ function TaskRouteView({ taskKey }: { taskKey: string }) {
   );
 }
 
+/**
+ * The project a new task defaults to: the open project, the project of the
+ * open task, or the project the user browsed before opening the task.
+ */
+function contextProjectId(
+  route: TasksRoute,
+  lastBrowseRoute: TasksRoute | null,
+  projects: ReadonlyArray<{ id: string; prefix: string }> | undefined,
+): string | null {
+  if (route.kind === "project") return route.projectId;
+  if (route.kind !== "task") return null;
+  const prefix = route.taskKey.split("-")[0]?.toUpperCase();
+  const owner = projects?.find((project) => project.prefix === prefix);
+  if (owner) return owner.id;
+  return lastBrowseRoute?.kind === "project" ? lastBrowseRoute.projectId : null;
+}
+
 function resolveRoute(route: TasksRoute): ResolvedTasksRoute {
   if (route.kind !== "project") return route;
   return { ...route, view: route.view ?? loadViewMode(route.projectId) };
@@ -149,7 +166,11 @@ function TasksAppShellContent({ subPath }: PluginNavPanelProps) {
   }, [onTaskRoute]);
 
   const noProjects = projects.data !== undefined && projects.data.length === 0;
-  const newTaskProjectId = route.kind === "project" ? route.projectId : null;
+  const newTaskProjectId = contextProjectId(
+    route,
+    lastBrowseRouteRef.current,
+    projects.data,
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

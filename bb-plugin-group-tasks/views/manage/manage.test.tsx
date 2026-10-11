@@ -438,7 +438,7 @@ describe("NewTaskDialog drafts", () => {
     expect(window.localStorage.getItem(NEW_TASK_DRAFT_STORAGE_KEY)).toBeNull();
   });
 
-  it("keeps the default project and labels when reopened from another project", async () => {
+  it("moves a saved draft to the open project and drops its labels", async () => {
     const createCalls: Array<Record<string, unknown>> = [];
     const otherProject = {
       ...project,
@@ -462,7 +462,7 @@ describe("NewTaskDialog drafts", () => {
     const initial = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc });
     fireEvent.click(await initial.findByRole("button", { name: /New task/ }));
     fireEvent.change(await initial.findByLabelText("Task title"), {
-      target: { value: "Preserve my project" },
+      target: { value: "Follow the open project" },
     });
     fireEvent.click(initial.getByRole("button", { name: "Labels" }));
     fireEvent.click(await initial.findByRole("option", { name: "Automation" }));
@@ -477,10 +477,69 @@ describe("NewTaskDialog drafts", () => {
     fireEvent.click(restored.getByRole("button", { name: "Create task" }));
     await waitFor(() => expect(createCalls).toHaveLength(1));
     expect(createCalls[0]).toMatchObject({
-      projectId: PROJECT_ID,
-      labelIds: [label.id],
-      title: "Preserve my project",
+      projectId: otherProject.id,
+      labelIds: [],
+      title: "Follow the open project",
     });
+  });
+
+  it.each([
+    { where: "a task of that project", subPath: "task/HOME-3" },
+    { where: "that project", subPath: "01HZZZZZZZZZZZZZZZZZZZZZP2" },
+  ])("defaults to the second project when $where is open", async ({ subPath }) => {
+    const otherProject = {
+      ...project,
+      id: "01HZZZZZZZZZZZZZZZZZZZZZP2",
+      name: "Personal",
+      prefix: "HOME",
+    };
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath },
+      {
+        rpc: {
+          ...draftRpc([]),
+          listProjects: () => ({ projects: [project, otherProject] }),
+          getTask: () => ({ task: null }),
+        },
+      },
+    );
+    await slot.findByRole("button", { name: "Refresh tasks" });
+    fireEvent.keyDown(document.body, { key: "c" });
+    expect(
+      (await slot.findByRole("button", { name: "Project" })).textContent,
+    ).toBe("Personal");
+  });
+
+  it("defaults to the last used project when no project is open", async () => {
+    const createCalls: Array<Record<string, unknown>> = [];
+    const otherProject = {
+      ...project,
+      id: "01HZZZZZZZZZZZZZZZZZZZZZP2",
+      name: "Personal",
+      prefix: "HOME",
+    };
+    const rpc = {
+      ...draftRpc(createCalls),
+      listProjects: () => ({ projects: [project, otherProject] }),
+    };
+    const first = renderSlot(
+      app.navPanels[0]!,
+      { subPath: otherProject.id },
+      { rpc },
+    );
+    fireEvent.click(await first.findByRole("button", { name: /New task/ }));
+    fireEvent.change(await first.findByLabelText("Task title"), {
+      target: { value: "Remember this project" },
+    });
+    fireEvent.click(first.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(createCalls).toHaveLength(1));
+    first.unmount();
+    const all = renderSlot(app.navPanels[0]!, { subPath: "all" }, { rpc });
+    fireEvent.click(await all.findByRole("button", { name: /New task/ }));
+    expect(
+      (await all.findByRole("button", { name: "Project" })).textContent,
+    ).toBe("Personal");
   });
 
   it("persists the default project when projects load after typing begins", async () => {
@@ -560,7 +619,7 @@ describe("NewTaskDialog drafts", () => {
       fireEvent.click(slot.getByRole("button", { name: "Create task" }));
       await waitFor(() => expect(createCalls).toHaveLength(1));
       expect(createCalls[0]).toMatchObject({
-        projectId: removed === "project" ? otherProject.id : PROJECT_ID,
+        projectId: otherProject.id,
         labelIds: [],
         title: "Recovered draft",
         description: "Keep this body",

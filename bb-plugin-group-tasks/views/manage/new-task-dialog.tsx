@@ -50,7 +50,9 @@ import { CheckboxField, DEFAULT_COLOR } from "./shared.js";
 import {
   clearNewTaskDraft,
   hasDraftContent,
+  loadLastTaskProjectId,
   loadNewTaskDraft,
+  storeLastTaskProjectId,
   storeNewTaskDraft,
   type NewTaskDraft,
 } from "./new-task-draft.js";
@@ -150,6 +152,10 @@ function blankDraft(
 interface NewTaskDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * The project the user is looking at. It wins over the project of a saved
+   * draft; when null, the draft's project or the last used project is chosen.
+   */
   projectId: string | null;
   defaultStatus?: TaskStatus;
 }
@@ -198,7 +204,19 @@ export function NewTaskDialog({
   useEffect(() => {
     if (!open) return;
     const restored = loadNewTaskDraft();
-    setDraft(restored ?? blankDraft(projectId, defaultStatus));
+    const initialProjectId =
+      projectId ?? restored?.projectId ?? loadLastTaskProjectId();
+    setDraft(
+      restored
+        ? {
+            ...restored,
+            projectId: initialProjectId,
+            labelIds:
+              initialProjectId === restored.projectId ? restored.labelIds : [],
+            status: defaultStatus ?? restored.status,
+          }
+        : blankDraft(initialProjectId, defaultStatus),
+    );
     setLabelQuery("");
     setPendingFiles([]);
     setCreatedTask(null);
@@ -263,7 +281,7 @@ export function NewTaskDialog({
 
   const discardDraft = () => {
     clearNewTaskDraft();
-    setDraft(blankDraft(projectId, defaultStatus));
+    setDraft(blankDraft(effectiveProjectId, defaultStatus));
     setPendingFiles([]);
     setError(null);
     titleRef.current?.focus();
@@ -351,6 +369,7 @@ export function NewTaskDialog({
         return;
       }
       clearNewTaskDraft();
+      storeLastTaskProjectId(effectiveProjectId);
       const staged = pendingFiles.filter((entry) => entry.status === "staged");
       const failed = await uploadStagedAttachments(staged, {
         taskId: result.task.id,

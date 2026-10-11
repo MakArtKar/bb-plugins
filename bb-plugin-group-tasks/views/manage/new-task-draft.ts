@@ -7,6 +7,7 @@ import {
 } from "../../shared/contract.js";
 
 export const NEW_TASK_DRAFT_STORAGE_KEY = "bb-tasks:new-task-draft";
+export const LAST_TASK_PROJECT_STORAGE_KEY = "bb-tasks:last-task-project";
 const NEW_TASK_DRAFT_VERSION = 1;
 
 export interface NewTaskDraft {
@@ -63,5 +64,19 @@ export function storeNewTaskDraft(draft: NewTaskDraft): void {
 export function clearNewTaskDraft(): void {
   try {
     window.localStorage.removeItem(NEW_TASK_DRAFT_STORAGE_KEY);
+  } catch {}
+}
+
+export function loadLastTaskProjectId(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_TASK_PROJECT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function storeLastTaskProjectId(projectId: string): void {
+  try {
+    window.localStorage.setItem(LAST_TASK_PROJECT_STORAGE_KEY, projectId);
   } catch {}
 }
