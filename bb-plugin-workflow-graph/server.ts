@@ -92,6 +92,12 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: threadIdSchema.nullable() }).strict(),
     output: z.object({ workflows: z.array(summarySchema), tasksAvailable: z.boolean() }),
   },
+  /** Workflows linked to a task, newest first. The Tasks plugin's task page
+   * calls this; it hides its Workflows section when the call fails. */
+  listForTask: {
+    input: z.object({ taskId: z.string().min(1) }).strict(),
+    output: z.object({ workflows: z.array(summarySchema) }),
+  },
   get: {
     input: workflowInput,
     output: z.object({ workflow: workflowSchema.nullable(), threads: z.array(threadInfoSchema), tasks: z.array(taskInfoSchema) }),
@@ -425,6 +431,13 @@ export default async function plugin(bb: BbPluginApi) {
       }
       return { workflows: await summarize(visible), tasksAvailable: tasksPluginId !== null };
     },
+    listForTask: async ({ taskId }) => {
+      const linked = [...store.values()]
+        .filter((workflow) => workflow.tasks.some((task) => task.id === taskId))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((workflow) => ({ workflow, via: [] }));
+      return { workflows: await summarize(linked) };
+    },
     get: async ({ workflowId }) => {
       const workflow = store.get(workflowId) ?? null;
       if (!workflow) return { workflow, threads: [], tasks: [] };
@@ -471,7 +484,7 @@ export default async function plugin(bb: BbPluginApi) {
     throw new WorkflowError(
       `this thread sees ${visible.length} workflows: ${visible.map((item) => `${item.workflow.id} "${item.workflow.title}"`).join(", ")}`,
       "ambiguous_workflow",
-      "Pass -w <id>.",
+      "Pass -w <id> after the command, e.g. `bb workflow-graph show -w <id>`.",
     );
   }
 
@@ -538,7 +551,7 @@ export default async function plugin(bb: BbPluginApi) {
       short: "w",
       placeholder: "wf-...",
       aliases: ["wf", "workflow-id"],
-      description: "Workflow id. Default: the only workflow this thread sees",
+      description: "Workflow id (short: -w <id>). Default: the only workflow this thread sees",
     },
     ...context,
   } as const;
@@ -601,7 +614,7 @@ export default async function plugin(bb: BbPluginApi) {
       name: "workflow-graph",
       summary: "Plan work as a graph of steps (a workflow) linked to threads and tasks, and track its progress",
       description:
-        "A workflow is a plan with its own id (wf-...). It links to any number of threads and tasks; every thread of a linked task sees it. Commands act on the only workflow the current thread sees, or on -w <id>.",
+        "A workflow is a plan with its own id (wf-...). It links to any number of threads and tasks; every thread of a linked task sees it. Commands act on the only workflow the current thread sees, or on the one you pass with --workflow <id> (short: -w <id>) after the command name, e.g. `bb workflow-graph show -w wf-k2p9qa`.",
       commands: {
         create: cliCommand({
           summary: "Create a workflow from a JSON plan, link it, and show it in the Workflow tab",

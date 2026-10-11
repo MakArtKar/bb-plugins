@@ -28,6 +28,7 @@ import {
   type TaskPropertyUpdate,
 } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
+import { WorkflowsSection } from "./workflows.js";
 import {
   OpenThreadProvider,
   TaskThreadPanel,
@@ -539,6 +540,8 @@ function TaskDetail({
               />
             </div>
           ) : null}
+
+          <WorkflowsSection taskId={task.id} />
 
           <div className="mt-1">
             <TaskActivity

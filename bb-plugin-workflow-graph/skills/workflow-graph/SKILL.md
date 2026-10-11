@@ -99,7 +99,8 @@ plan contains and which step you take first.
 | `delete --yes` | Delete the workflow. |
 
 Every command except `create` and `list` acts on the only workflow the
-thread sees, or on `-w <id>`. Add `--json` for machine-readable output.
+thread sees, or on `-w <id>` (long: `--workflow`). Put it after the command name
+(`show -w <id>`); before it the CLI rejects it. Add `--json` for machine-readable output.
 
 ## Errors
 
