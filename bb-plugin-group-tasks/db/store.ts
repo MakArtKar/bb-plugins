@@ -37,6 +37,7 @@ import type {
   TaskLabel,
   TaskThread,
   TaskThreadLiveStatus,
+  TaskThreadRole,
   UpdateAttachmentInput,
   UpdateCommentInput,
   UpdateFolderInput,
@@ -146,6 +147,7 @@ interface TaskThreadRow {
   preset_name: string;
   title: string;
   live_status: TaskThreadLiveStatus;
+  role: TaskThreadRole;
   attached_at: string;
   updated_at: string;
 }
@@ -418,6 +420,7 @@ function taskThreadFromRow(row: TaskThreadRow): TaskThread {
     presetName: row.preset_name,
     title: row.title,
     liveStatus: row.live_status,
+    role: row.role,
     attachedAt: row.attached_at,
     updatedAt: row.updated_at,
   };
@@ -1702,18 +1705,20 @@ export function createTasksStore(db: PluginDatabase) {
         string,
         string,
         TaskThreadLiveStatus,
+        TaskThreadRole,
         string,
         string,
       ]
     >(
       `
       INSERT INTO task_threads (
-        id, task_id, thread_id, preset_name, title, live_status, attached_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        id, task_id, thread_id, preset_name, title, live_status, role, attached_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (task_id, thread_id) DO UPDATE SET
         preset_name = excluded.preset_name,
         title = excluded.title,
         live_status = excluded.live_status,
+        role = CASE WHEN task_threads.role = 'core' THEN 'core' ELSE excluded.role END,
         updated_at = excluded.updated_at
     `,
     ).run(
@@ -1723,6 +1728,7 @@ export function createTasksStore(db: PluginDatabase) {
       requireNonEmpty(input.presetName, "Task thread presetName"),
       requireNonEmpty(input.title, "Task thread title"),
       input.liveStatus,
+      input.role ?? "worker",
       timestamp,
       timestamp,
     );
@@ -1745,6 +1751,20 @@ export function createTasksStore(db: PluginDatabase) {
       )
       .all(taskId)
       .map(taskThreadFromRow);
+  }
+
+  function getCoreTaskThread(taskId: string): TaskThread | undefined {
+    const row = db
+      .prepare<[string], TaskThreadRow>(
+        `
+        SELECT * FROM task_threads
+        WHERE task_id = ? AND role = 'core' AND live_status <> 'completed'
+        ORDER BY attached_at DESC, id DESC
+        LIMIT 1
+      `,
+      )
+      .get(taskId);
+    return row ? taskThreadFromRow(row) : undefined;
   }
 
   function updateTaskThreadStatus(
@@ -1944,6 +1964,7 @@ export function createTasksStore(db: PluginDatabase) {
     getTaskThreadByThreadId,
     listTaskThreadsByThreadId,
     listTaskThreads,
+    getCoreTaskThread,
     updateTaskThreadStatus,
     deleteTaskThread,
     createPreset,

@@ -31,6 +31,8 @@ export const TASK_THREAD_LIVE_STATUSES = [
   "failed",
 ] as const;
 
+export const TASK_THREAD_ROLES = ["worker", "core"] as const;
+
 export const PRESET_ENVIRONMENT_KINDS = [
   "project-default",
   "new-worktree",
@@ -209,6 +211,7 @@ const taskThreadSchema = z
     presetName: z.string(),
     title: z.string(),
     liveStatus: z.enum(TASK_THREAD_LIVE_STATUSES),
+    role: z.enum(TASK_THREAD_ROLES),
     attachedAt: z.string(),
     updatedAt: z.string(),
   })

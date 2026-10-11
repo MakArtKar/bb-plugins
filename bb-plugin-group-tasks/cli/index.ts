@@ -1588,9 +1588,10 @@ export function registerTasksCli(
                   "(none)",
                 )}`,
                 `Attached threads\n${table(
-                  ["THREAD", "STATUS", "PRESET", "TITLE"],
+                  ["THREAD", "ROLE", "STATUS", "PRESET", "TITLE"],
                   taskThreads.map((thread) => [
                     thread.threadId,
+                    thread.role,
                     thread.liveStatus,
                     thread.presetName,
                     thread.title,
@@ -2618,6 +2619,52 @@ export function registerTasksCli(
           },
         }),
 
+        core: cliCommand({
+          summary: "Start or show the core thread of a task",
+          suggestFor: ["orchestrate", "coordinator"],
+          positionals: [KEY_POSITIONAL],
+          options: {
+            preset: {
+              type: "string",
+              placeholder: "name-or-id",
+              description:
+                "Preset for a new core thread; defaults to the first preset by name. Ignored when the core thread exists",
+            },
+            json: JSON_OPTION,
+          },
+          run(input) {
+            return guard(async () => {
+              const task = await resolveTask(
+                domain,
+                input.positionals["key-or-id"],
+              );
+              const presets = await listPresets(domain);
+              const preset =
+                input.options.preset === undefined
+                  ? [...presets].sort((a, b) => a.name.localeCompare(b.name))[0]
+                  : resolvePreset(presets, input.options.preset);
+              if (!preset && !store.tasks.getCoreTaskThread(task.id)) {
+                throw new CliError(
+                  "no presets; create one with bb tasks preset create",
+                  { code: "preset_not_found" },
+                );
+              }
+              const result =
+                delegationRpcContract.startCoreThread.output.parse(
+                  await delegationHandlers(bb, store).startCoreThread(
+                    delegationRpcContract.startCoreThread.input.parse({
+                      taskId: task.id,
+                      presetId: preset?.id,
+                    }),
+                  ),
+                );
+              return input.options.json
+                ? JSON.stringify({ task, ...result })
+                : result.threadId;
+            });
+          },
+        }),
+
         attach: cliCommand({
           summary: "Attach an existing agent thread to a task",
           positionals: [KEY_POSITIONAL],
@@ -2716,9 +2763,10 @@ export function registerTasksCli(
               return input.options.json
                 ? JSON.stringify({ task, taskThreads: result.taskThreads })
                 : table(
-                    ["THREAD", "STATUS", "PRESET", "TITLE"],
+                    ["THREAD", "ROLE", "STATUS", "PRESET", "TITLE"],
                     result.taskThreads.map((thread) => [
                       thread.threadId,
+                      thread.role,
                       thread.liveStatus,
                       thread.presetName,
                       thread.title,

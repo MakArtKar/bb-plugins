@@ -140,6 +140,106 @@ function storeLastPresetId(presetId: string): void {
   } catch {}
 }
 
+function defaultPreset(
+  presets: readonly Preset[] | undefined,
+  lastPresetId: string | null,
+): Preset | undefined {
+  return (
+    presets?.find((preset) => preset.id === lastPresetId) ??
+    (presets
+      ? [...presets].sort((a, b) => a.name.localeCompare(b.name))[0]
+      : undefined)
+  );
+}
+
+export function findCoreThread(
+  threads: readonly TaskThread[],
+): TaskThread | undefined {
+  return threads.find(
+    (thread) => thread.role === "core" && thread.liveStatus !== "completed",
+  );
+}
+
+interface CoreThreadControlProps {
+  taskId: string;
+  threads: readonly TaskThread[];
+  presets: Preset[] | undefined;
+  onError: (message: string) => void;
+  className?: string;
+}
+
+// The core thread is hidden from the project sidebar, so this control is its
+// entry point: it opens the thread, or starts one with the dispatch preset.
+export function CoreThreadControl({
+  taskId,
+  threads,
+  presets,
+  onError,
+  className,
+}: CoreThreadControlProps) {
+  const rpc = useRpc<DelegationRpcContract>();
+  const navigate = useBbNavigate();
+  const [starting, setStarting] = useState(false);
+  const core = findCoreThread(threads);
+
+  if (core) {
+    const meta = THREAD_STATUS_META[core.liveStatus];
+    return (
+      <button
+        type="button"
+        title={core.title}
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 text-left text-sm",
+          className,
+        )}
+        onClick={() => navigate.toThread(core.threadId)}
+      >
+        <span
+          aria-hidden
+          className={cn("size-1.5 shrink-0 rounded-full", meta.dotClassName)}
+        />
+        <span className="min-w-0 flex-1 truncate">Core thread</span>
+        <span className={cn("shrink-0 text-xs", meta.textClassName)}>
+          {meta.label}
+        </span>
+        <Icon name="ArrowUpRight" className="size-3 shrink-0" />
+      </button>
+    );
+  }
+
+  const preset = defaultPreset(presets, loadLastPresetId());
+  const start = async () => {
+    if (!preset) return;
+    setStarting(true);
+    try {
+      const result = await rpc.call("startCoreThread", {
+        taskId,
+        presetId: preset.id,
+      });
+      navigate.toThread(result.threadId);
+    } catch (error) {
+      onError(errorMessage(error));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={starting || !preset}
+      className={cn("h-7 gap-1.5", className)}
+      onClick={() => void start()}
+    >
+      <Icon name="Bot" className="size-3.5 shrink-0" />
+      <span className="truncate">
+        {starting ? "Starting…" : "Start core thread"}
+      </span>
+    </Button>
+  );
+}
+
 interface DispatchControlProps {
   taskId: string;
   presets: Preset[] | undefined;
@@ -207,11 +307,7 @@ export function DispatchControl({
     );
   }
 
-  const current =
-    presets?.find((preset) => preset.id === lastPresetId) ??
-    (presets
-      ? [...presets].sort((a, b) => a.name.localeCompare(b.name))[0]
-      : undefined);
+  const current = defaultPreset(presets, lastPresetId);
 
   return (
     <>

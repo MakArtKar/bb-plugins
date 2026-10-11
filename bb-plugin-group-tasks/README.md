@@ -47,6 +47,24 @@ forms; the fork adds `bbproject://`, `bbsection://`, `bbfile://`, `bbdir://`,
   presets, or for the first available provider when there are no presets.
   Other plugins' items come from bb's `/api/v1/plugins/mentions/search`.
 
+## Core thread
+
+Each task can have one core thread. It owns the task record: it keeps the
+description current, writes the report, and dispatches and reviews worker
+threads.
+
+- Start it with **Start core thread** in the task's right rail, or with
+  `bb tasks core TASK-1 [--preset <name>]`. The button uses the last dispatch
+  preset. The CLI uses the first preset by name when `--preset` is omitted.
+  When the core thread exists, both open it or print its id.
+- The core thread is a normal bb thread in the default workspace of the
+  linked bb project, so it has the project files and skills. bb creates it
+  with `visibility: "hidden"`, so it is not in the project sidebar. The task
+  page is its entry point. Workers it dispatches are visible as usual.
+- `task_threads.role` is `core` or `worker` (schema migration 9). The
+  **Agent threads** list on the task page shows only workers.
+  `bb tasks threads` and `bb tasks show` print a ROLE column.
+
 ## How the filter works
 
 - `groups/server.ts` registers two RPC methods. `groupFilter` reads

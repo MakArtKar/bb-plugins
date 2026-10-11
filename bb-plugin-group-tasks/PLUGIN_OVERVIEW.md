@@ -7,6 +7,7 @@ Turn a plan into tracked tasks, hand each task to an agent, and see the worker's
 - Markdown comments with a **Notify last responding agent** switch. The comment goes to the worker thread and resumes it when idle.
 - A **Delegate** menu that starts a worker thread from a preset. A preset sets the provider, model, reasoning level, permission mode, and instructions.
 - Live thread cards on each task and a **Task** panel action inside a thread.
+- A **core thread** per task that keeps the description and report current and orchestrates the worker threads. It is hidden from the project sidebar and opens from the task page.
 
 ## How it works
 

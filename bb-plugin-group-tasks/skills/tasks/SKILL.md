@@ -97,6 +97,21 @@ For task dispatch and execution presets, read
    bb tasks detach ABC-12 --thread thr_dead_predecessor
    ```
 
+7. Each task can have one core thread. It owns the task record: the
+   description, the report, and the worker threads. It is a normal thread in
+   the linked bb project's default workspace, but it is hidden from the
+   project sidebar; the task page opens it. Start it, or print its id when it
+   exists:
+
+   ```sh
+   bb tasks core ABC-12 --preset "Opus high"
+   ```
+
+   If your seed prompt says you are the core thread, dispatch the
+   implementation to workers with `bb tasks dispatch`, follow them with
+   `bb tasks threads ABC-12`, and keep the description and status current.
+   `bb tasks threads` prints the role (`core` or `worker`) of each thread.
+
 ## Link tasks in responses
 
 When your answer refers the user to a task — including a task you just

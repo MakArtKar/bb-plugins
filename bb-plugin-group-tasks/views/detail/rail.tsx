@@ -23,7 +23,7 @@ import {
   PRIORITY_LABELS,
   STATUS_LABELS,
 } from "../list/lib.js";
-import { DispatchControl } from "./threads.js";
+import { CoreThreadControl, DispatchControl } from "./threads.js";
 import { DEFAULT_COLOR } from "../manage/shared.js";
 import { BbProjectLinkPicker } from "../manage/bb-project-link.js";
 import type { BbProjectOption } from "../../shared/contract.js";
@@ -566,6 +566,19 @@ export function PropertiesRail({
       />
 
       <div className="mb-1 mt-3 text-2xs font-semibold text-muted-foreground">
+        Core thread
+      </div>
+      <div className="py-0.5">
+        <CoreThreadControl
+          taskId={task.id}
+          threads={threads}
+          presets={presets}
+          onError={onError}
+          className="w-full"
+        />
+      </div>
+
+      <div className="mb-1 mt-3 text-2xs font-semibold text-muted-foreground">
         Dispatch target
       </div>
       {project !== undefined ? (
@@ -604,6 +617,7 @@ export function PropertiesRail({
                 className="size-1.5 shrink-0 animate-pulse rounded-full bg-success"
               />
               <span className="truncate">
+                {thread.role === "core" ? "Core · " : ""}
                 {thread.presetName}{" "}
                 {thread.liveStatus === "starting" ? "starting" : "working"}
               </span>
@@ -625,12 +639,13 @@ export function InlineProperties({
   project,
   projects,
   labels,
+  threads,
   presets,
   onUpdate,
   onMoveToProject,
   onError,
   className,
-}: Omit<TaskPropertiesProps, "threads"> & {
+}: TaskPropertiesProps & {
   presets: Preset[] | undefined;
   onError: (message: string) => void;
   className?: string;
@@ -674,11 +689,18 @@ export function InlineProperties({
           <Icon name="Plus" className="size-3" />
         </button>
       </LabelsMenu>
+      <CoreThreadControl
+        taskId={task.id}
+        threads={threads}
+        presets={presets}
+        onError={onError}
+        className="ml-auto max-w-56"
+      />
       <DispatchControl
         taskId={task.id}
         presets={presets}
         onError={onError}
-        className="ml-auto max-w-56"
+        className="max-w-56"
       />
     </div>
   );

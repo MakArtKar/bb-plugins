@@ -7,7 +7,9 @@ import type {
   Project,
   Task,
   TasksStore,
+  TaskThread,
   TaskThreadLiveStatus,
+  TaskThreadRole,
 } from "../db";
 import {
   publishCommentsChanged,
@@ -59,6 +61,7 @@ interface SeedPromptInput {
   recentComments: readonly Comment[];
   presetInstructions: string;
   extraInstructions?: string;
+  role?: TaskThreadRole;
 }
 
 function markdownSection(title: string, body: string): string {
@@ -95,6 +98,21 @@ function formatComments(comments: readonly Comment[]): string {
     .join("\n\n");
 }
 
+function workerContract(taskKey: string): string {
+  return `You are working on task ${taskKey}. Use the bb tasks CLI: comment substantive updates (bb tasks comment ${taskKey} --body ...), attach result artifacts, set status when done (bb tasks update ${taskKey} --status in_review) or explain blockage in a comment. Your thread is already attached to the task.`;
+}
+
+function coreContract(taskKey: string): string {
+  return [
+    `You are the core thread of task ${taskKey}. You own the task record, not one piece of the implementation:`,
+    `- Keep the task description clear and current: bb tasks update ${taskKey} --description-file <path>.`,
+    `- Orchestrate worker threads: dispatch with bb tasks dispatch ${taskKey} --preset <name> --instructions "...", follow them with bb tasks threads ${taskKey} and bb thread show/wait, and review what they deliver.`,
+    `- Write the report: comment progress and the final outcome (bb tasks comment ${taskKey} --body ...), attach artifacts, and set the status (bb tasks update ${taskKey} --status ...).`,
+    "This thread is hidden from the project sidebar and is opened from the task page. It is a normal thread: you have the project files, skills, and tools. You can also do small pieces of work yourself.",
+    "Start by reading the task. Reply with a short summary and a proposed plan. Do not dispatch workers or change the task until the user asks.",
+  ].join("\n");
+}
+
 export function buildSeedPrompt(input: SeedPromptInput): string {
   const sections = [
     `# ${input.task.key} · ${input.task.title}`,
@@ -109,10 +127,9 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     markdownSection("Sub-tasks", formatSubtasks(input.subtasks)),
     markdownSection("Attachments", formatAttachments(input.attachments)),
     markdownSection("Recent comments", formatComments(input.recentComments)),
-    markdownSection(
-      "Report-back contract",
-      `You are working on task ${input.task.key}. Use the bb tasks CLI: comment substantive updates (bb tasks comment ${input.task.key} --body ...), attach result artifacts, set status when done (bb tasks update ${input.task.key} --status in_review) or explain blockage in a comment. Your thread is already attached to the task.`,
-    ),
+    input.role === "core"
+      ? markdownSection("Core thread role", coreContract(input.task.key))
+      : markdownSection("Report-back contract", workerContract(input.task.key)),
   ];
 
   if (input.presetInstructions.trim()) {
@@ -135,6 +152,13 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
 function delegatedThreadTitle(task: Task): string {
   return truncateToWidth(
     `${task.key} · ${task.title}`,
+    MAX_DELEGATED_THREAD_TITLE_WIDTH,
+  );
+}
+
+function coreThreadTitle(task: Task): string {
+  return truncateToWidth(
+    `${task.key} · Core · ${task.title}`,
     MAX_DELEGATED_THREAD_TITLE_WIDTH,
   );
 }
@@ -296,6 +320,93 @@ function taskThreadLiveStatus(thread: SdkThread): TaskThreadLiveStatus {
   }
 }
 
+async function spawnTaskThread(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+  input: {
+    task: Task;
+    preset: Preset;
+    title: string;
+    role: TaskThreadRole;
+    extraInstructions?: string;
+  },
+): Promise<{ id: string }> {
+  const { task, preset } = input;
+  const project = requireProject(store.tasks, task.projectId);
+  const linkedBbProjectId = requireLinkedBbProject(project);
+  const comments = store.tasks.listComments(task.id);
+  const execution = presetExecutionSchema.parse({
+    providerId: preset.providerId,
+    model: preset.modelId,
+    reasoningLevel: preset.reasoningLevel,
+    serviceTier: preset.serviceTier,
+    permissionMode: preset.permissionMode,
+  });
+  const prompt = buildSeedPrompt({
+    task,
+    project,
+    subtasks: store.tasks.listSubtasks(task.id),
+    attachments: collectAttachments(store.tasks, task.id, comments),
+    recentComments: comments.slice(-5),
+    presetInstructions: preset.instructions,
+    extraInstructions: input.extraInstructions,
+    role: input.role,
+  });
+
+  // The core thread shares the project's default workspace and stays out of
+  // the project sidebar; the task page is its only entry point.
+  const environment: SpawnEnvironment =
+    input.role === "core"
+      ? { type: "project-default" }
+      : await presetSpawnEnvironment(bb, preset);
+  return withPluginMentionFallback(bb, (includePluginMentions) =>
+    bb.sdk.threads.spawn({
+      projectId: linkedBbProjectId,
+      environment,
+      providerId: execution.providerId,
+      model: execution.model,
+      reasoningLevel: execution.reasoningLevel,
+      ...(execution.serviceTier === null
+        ? {}
+        : { serviceTier: execution.serviceTier }),
+      permissionMode: execution.permissionMode,
+      title: input.title,
+      ...(input.role === "core" ? { visibility: "hidden" as const } : {}),
+      input: [
+        {
+          type: "text",
+          ...taskPromptText(bb, store.tasks, prompt, {
+            taskKey: task.key,
+            includePluginMentions,
+          }),
+        },
+      ],
+    }),
+  ).catch((error: unknown) => mapSpawnTargetError(error, preset));
+}
+
+async function refreshLiveStatus(
+  bb: BbPluginApi,
+  store: TasksApiStore,
+  taskThread: TaskThread,
+): Promise<void> {
+  try {
+    const currentThread = await bb.sdk.threads.get({
+      threadId: taskThread.threadId,
+    });
+    const currentLiveStatus = taskThreadLiveStatus(currentThread);
+    if (currentLiveStatus !== taskThread.liveStatus) {
+      store.tasks.updateTaskThreadStatus(taskThread.id, currentLiveStatus);
+    }
+  } catch (error) {
+    bb.log.warn(
+      `Could not read task thread ${taskThread.threadId} after attach: ${errorMessage(
+        error,
+      )}`,
+    );
+  }
+}
+
 export function handlers(
   bb: BbPluginApi,
   store: TasksApiStore,
@@ -303,53 +414,15 @@ export function handlers(
   return {
     async delegate(input) {
       const task = requireTask(store.tasks, input.taskId);
-      const project = requireProject(store.tasks, task.projectId);
-      const linkedBbProjectId = requireLinkedBbProject(project);
       const preset = requirePreset(store.tasks, input.presetId);
-      const comments = store.tasks.listComments(task.id);
-      const recentComments = comments.slice(-5);
       const title = delegatedThreadTitle(task);
-      const execution = presetExecutionSchema.parse({
-        providerId: preset.providerId,
-        model: preset.modelId,
-        reasoningLevel: preset.reasoningLevel,
-        serviceTier: preset.serviceTier,
-        permissionMode: preset.permissionMode,
-      });
-      const prompt = buildSeedPrompt({
+      const thread = await spawnTaskThread(bb, store, {
         task,
-        project,
-        subtasks: store.tasks.listSubtasks(task.id),
-        attachments: collectAttachments(store.tasks, task.id, comments),
-        recentComments,
-        presetInstructions: preset.instructions,
+        preset,
+        title,
+        role: "worker",
         extraInstructions: input.extraInstructions,
       });
-
-      const environment = await presetSpawnEnvironment(bb, preset);
-      const thread = await withPluginMentionFallback(bb, (includePluginMentions) =>
-        bb.sdk.threads.spawn({
-          projectId: linkedBbProjectId,
-          environment,
-          providerId: execution.providerId,
-          model: execution.model,
-          reasoningLevel: execution.reasoningLevel,
-          ...(execution.serviceTier === null
-            ? {}
-            : { serviceTier: execution.serviceTier }),
-          permissionMode: execution.permissionMode,
-          title,
-          input: [
-            {
-              type: "text",
-              ...taskPromptText(bb, store.tasks, prompt, {
-                taskKey: task.key,
-                includePluginMentions,
-              }),
-            },
-          ],
-        }),
-      ).catch((error: unknown) => mapSpawnTargetError(error, preset));
 
       const taskThread = store.transaction(() => {
         const attached = store.tasks.upsertTaskThread({
@@ -379,24 +452,55 @@ export function handlers(
         return attached;
       });
 
-      try {
-        const currentThread = await bb.sdk.threads.get({ threadId: thread.id });
-        const currentLiveStatus = taskThreadLiveStatus(currentThread);
-        if (currentLiveStatus !== taskThread.liveStatus) {
-          store.tasks.updateTaskThreadStatus(taskThread.id, currentLiveStatus);
-        }
-      } catch (error) {
-        bb.log.warn(
-          `Could not read delegated thread ${thread.id} after attach: ${errorMessage(
-            error,
-          )}`,
-        );
-      }
+      await refreshLiveStatus(bb, store, taskThread);
 
       publishThreadsChanged(bb, task.id);
       publishTasksChanged(bb, task.id, task.projectId);
       publishCommentsChanged(bb, task.id);
       return { threadId: thread.id };
+    },
+
+    async startCoreThread(input) {
+      const task = requireTask(store.tasks, input.taskId);
+      const existing = store.tasks.getCoreTaskThread(task.id);
+      if (existing) return { threadId: existing.threadId, created: false };
+      if (input.presetId === undefined) {
+        throw new Error(`${task.key} has no core thread; choose a preset`);
+      }
+
+      const preset = requirePreset(store.tasks, input.presetId);
+      const title = coreThreadTitle(task);
+      const thread = await spawnTaskThread(bb, store, {
+        task,
+        preset,
+        title,
+        role: "core",
+      });
+
+      const taskThread = store.transaction(() => {
+        const attached = store.tasks.upsertTaskThread({
+          taskId: task.id,
+          threadId: thread.id,
+          presetName: preset.name,
+          title,
+          liveStatus: "starting",
+          role: "core",
+        });
+        createSystemComment(store.tasks, {
+          taskId: task.id,
+          presetName: preset.name,
+          threadId: thread.id,
+          body: `Core thread started with ${preset.name}`,
+        });
+        return attached;
+      });
+
+      await refreshLiveStatus(bb, store, taskThread);
+
+      publishThreadsChanged(bb, task.id);
+      publishTasksChanged(bb, task.id, task.projectId);
+      publishCommentsChanged(bb, task.id);
+      return { threadId: thread.id, created: true };
     },
 
     async taskThreadsAttach(input) {

@@ -726,4 +726,131 @@ describe("delegation seed prompt", () => {
       "
     `);
   });
+
+  it("starts one hidden core thread per task and reuses it", async () => {
+    let spawned = 0;
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: {
+        threads: {
+          spawn: async () => ({ id: `thr_core${++spawned}` }),
+          get: async () =>
+            makeThreadResponse({ id: "thr_core1", status: "active" }),
+        },
+      },
+    });
+    const store = createStore(bb);
+    const project = store.tasks.createProject({
+      name: "Tasks plugin",
+      prefix: "TASK",
+      color: "blue",
+      linkedBbProjectId: "proj_bb",
+    });
+    const task = store.tasks.createTask({
+      projectId: project.id,
+      title: "Core thread",
+      status: "todo",
+    });
+    registerDelegation(bb, store);
+    const preset = createTestPreset(store, { environmentKind: "new-worktree" });
+
+    const first = await harness.callRpc("startCoreThread", {
+      taskId: task.id,
+      presetId: preset.id,
+    });
+    const second = await harness.callRpc("startCoreThread", {
+      taskId: task.id,
+    });
+
+    expect(first).toEqual({ threadId: "thr_core1", created: true });
+    expect(second).toEqual({ threadId: "thr_core1", created: false });
+    expect(harness.sdk.callsTo("threads.spawn")).toEqual([
+      [
+        expect.objectContaining({
+          projectId: "proj_bb",
+          environment: { type: "project-default" },
+          visibility: "hidden",
+          title: "TASK-1 · Core · Core thread",
+          input: [
+            expect.objectContaining({
+              text: expect.stringContaining("You are the core thread of task TASK-1"),
+            }),
+          ],
+        }),
+      ],
+    ]);
+    expect(store.tasks.listTaskThreads(task.id)).toEqual([
+      expect.objectContaining({
+        threadId: "thr_core1",
+        role: "core",
+        liveStatus: "working",
+      }),
+    ]);
+    expect(store.tasks.getTask(task.id)?.status).toBe("todo");
+
+    await harness.dispose();
+  });
+
+  it("keeps the core role when the core thread is re-attached", async () => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: {
+        threads: {
+          spawn: async () => ({ id: "thr_core" }),
+          get: async () =>
+            makeThreadResponse({ id: "thr_core", status: "idle" }),
+        },
+      },
+    });
+    const store = createStore(bb);
+    const project = store.tasks.createProject({
+      name: "Tasks plugin",
+      prefix: "TASK",
+      color: "blue",
+      linkedBbProjectId: "proj_bb",
+    });
+    const task = store.tasks.createTask({
+      projectId: project.id,
+      title: "Core thread",
+    });
+    registerDelegation(bb, store);
+    const preset = createTestPreset(store);
+
+    await harness.callRpc("startCoreThread", {
+      taskId: task.id,
+      presetId: preset.id,
+    });
+    await harness.callRpc("taskThreadsAttach", {
+      taskId: task.id,
+      threadId: "thr_core",
+    });
+
+    expect(store.tasks.getCoreTaskThread(task.id)).toEqual(
+      expect.objectContaining({ threadId: "thr_core", role: "core" }),
+    );
+
+    await harness.dispose();
+  });
+
+  it("asks for a preset when the task has no core thread", async () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "tasks" });
+    const store = createStore(bb);
+    const project = store.tasks.createProject({
+      name: "Tasks plugin",
+      prefix: "TASK",
+      color: "blue",
+      linkedBbProjectId: "proj_bb",
+    });
+    const task = store.tasks.createTask({
+      projectId: project.id,
+      title: "Core thread",
+    });
+    registerDelegation(bb, store);
+
+    await expect(
+      harness.callRpc("startCoreThread", { taskId: task.id }),
+    ).rejects.toThrow("has no core thread");
+
+    await harness.dispose();
+  });
 });

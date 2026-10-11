@@ -5,6 +5,7 @@ import type {
   PresetReasoningLevel,
   PresetServiceTier,
   TASK_THREAD_LIVE_STATUSES,
+  TASK_THREAD_ROLES,
   TaskPriority,
   TaskStatus,
 } from "../shared/contract.js";
@@ -14,6 +15,8 @@ export type { TaskPriority, TaskStatus };
 type CommentKind = "user" | "agent" | "system";
 
 export type TaskThreadLiveStatus = (typeof TASK_THREAD_LIVE_STATUSES)[number];
+
+export type TaskThreadRole = (typeof TASK_THREAD_ROLES)[number];
 
 export type PresetEnvironmentKind = (typeof PRESET_ENVIRONMENT_KINDS)[number];
 
@@ -94,6 +97,7 @@ export interface TaskThread {
   presetName: string;
   title: string;
   liveStatus: TaskThreadLiveStatus;
+  role: TaskThreadRole;
   attachedAt: string;
   updatedAt: string;
 }
@@ -238,6 +242,7 @@ export interface UpsertTaskThreadInput {
   presetName: string;
   title: string;
   liveStatus: TaskThreadLiveStatus;
+  role?: TaskThreadRole;
 }
 
 export interface CreatePresetInput {

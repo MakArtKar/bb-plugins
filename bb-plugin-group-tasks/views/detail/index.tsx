@@ -262,6 +262,9 @@ function TaskDetail({ task }: { task: Task }) {
     [task.id],
     { relevantTaskIds: [task.id] },
   );
+  const workerThreads = (threads.data ?? []).filter(
+    (thread) => thread.role !== "core",
+  );
   const presets = useTasksQuery(
     async (query) => (await query.call("listPresets")).presets,
     ["projects:changed"],
@@ -423,6 +426,7 @@ function TaskDetail({ task }: { task: Task }) {
             project={project}
             projects={projects.data}
             labels={labels.data}
+            threads={threads.data ?? []}
             presets={presets.data}
             onUpdate={(update) => void updateTask(update)}
             onMoveToProject={(projectId) => void moveToProject(projectId)}
@@ -493,10 +497,10 @@ function TaskDetail({ task }: { task: Task }) {
             onCreate={createSubtask}
           />
 
-          {(threads.data ?? []).length > 0 ? (
+          {workerThreads.length > 0 ? (
             <div className="mt-6">
               <ThreadsSection
-                threads={threads.data ?? []}
+                threads={workerThreads}
                 pullRequests={pullRequests.data?.pullRequests}
                 unavailableThreadIds={
                   pullRequests.data?.unavailableThreadIds ?? []
