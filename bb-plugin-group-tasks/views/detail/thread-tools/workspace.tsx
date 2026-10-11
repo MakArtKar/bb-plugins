@@ -60,10 +60,30 @@ interface KnownPanel {
 
 function knownPanels(ownPluginId: string): KnownPanel[] {
   return [
-    { pluginId: ownPluginId, actionId: "task", title: "Task", icon: "ListTodo" },
-    { pluginId: WORKFLOW_PLUGIN_ID, actionId: "workflow", title: "Workflow", icon: "Workflow" },
-    { pluginId: FILE_TREE_PLUGIN_ID, actionId: "files", title: "Files", icon: "Folder" },
-    { pluginId: FILE_TREE_PLUGIN_ID, actionId: "changes", title: "Changes", icon: "GitBranch" },
+    {
+      pluginId: ownPluginId,
+      actionId: "task",
+      title: "Task",
+      icon: "ListTodo",
+    },
+    {
+      pluginId: WORKFLOW_PLUGIN_ID,
+      actionId: "workflow",
+      title: "Workflow",
+      icon: "Workflow",
+    },
+    {
+      pluginId: FILE_TREE_PLUGIN_ID,
+      actionId: "files",
+      title: "Files",
+      icon: "Folder",
+    },
+    {
+      pluginId: FILE_TREE_PLUGIN_ID,
+      actionId: "changes",
+      title: "Changes",
+      icon: "GitBranch",
+    },
   ];
 }
 
@@ -78,7 +98,10 @@ interface TabLook {
   fixed: boolean;
 }
 
-function describe(tab: ThreadTab, panels: readonly KnownPanel[]): TabLook | null {
+function describe(
+  tab: ThreadTab,
+  panels: readonly KnownPanel[],
+): TabLook | null {
   switch (tab.kind) {
     case "thread-info":
       return { title: "Info", icon: "Info", fixed: true };
@@ -87,12 +110,21 @@ function describe(tab: ThreadTab, panels: readonly KnownPanel[]): TabLook | null
     case "terminal":
       return { title: "Terminal", icon: "Terminal", fixed: false };
     case "browser":
-      return { title: tab.title || tab.url || "Browser", icon: "Browser", fixed: false };
+      return {
+        title: tab.title || tab.url || "Browser",
+        icon: "Browser",
+        fixed: false,
+      };
     case "side-chat":
-      return { title: tab.title || "Side chat", icon: "MessageSquare", fixed: false };
+      return {
+        title: tab.title || "Side chat",
+        icon: "MessageSquare",
+        fixed: false,
+      };
     case "plugin-panel": {
       const known = panels.find(
-        (panel) => panel.pluginId === tab.pluginId && panel.actionId === tab.actionId,
+        (panel) =>
+          panel.pluginId === tab.pluginId && panel.actionId === tab.actionId,
       );
       return { title: tab.title, icon: known?.icon ?? "Puzzle", fixed: false };
     }
@@ -218,7 +250,10 @@ function OpenBesideCard({
 
 const changesOutput = z.custom<Changes | null>(() => true);
 
-function useFileTreeClient(): { client: FileTreeChangesClient; revision: number } {
+function useFileTreeClient(): {
+  client: FileTreeChangesClient;
+  revision: number;
+} {
   const sdk = useSdk();
   const tick = usePolled(async () => Date.now(), [], FILE_TREE_REFRESH_MS);
   const client = useMemo<FileTreeChangesClient>(
@@ -238,7 +273,9 @@ function useFileTreeClient(): { client: FileTreeChangesClient; revision: number 
 
 function FileTreeChanges({ threadId }: { threadId: string }) {
   const { client, revision } = useFileTreeClient();
-  return <ChangesView threadId={threadId} client={client} revision={revision} />;
+  return (
+    <ChangesView threadId={threadId} client={client} revision={revision} />
+  );
 }
 
 export function ThreadWorkspace({ threadId }: { threadId: string }) {
@@ -444,12 +481,17 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
               <TaskEmbedPanel
                 threadId={threadId}
-                params={tab.paramsJson ? (JSON.parse(tab.paramsJson) as never) : null}
+                params={
+                  tab.paramsJson ? (JSON.parse(tab.paramsJson) as never) : null
+                }
               />
             </div>
           );
         }
-        if (tab.pluginId === WORKFLOW_PLUGIN_ID && tab.actionId === "workflow") {
+        if (
+          tab.pluginId === WORKFLOW_PLUGIN_ID &&
+          tab.actionId === "workflow"
+        ) {
           return <ThreadWorkflowsTab threadId={threadId} />;
         }
         if (tab.pluginId === FILE_TREE_PLUGIN_ID && tab.actionId === "files") {
@@ -459,7 +501,10 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
             </div>
           );
         }
-        if (tab.pluginId === FILE_TREE_PLUGIN_ID && tab.actionId === "changes") {
+        if (
+          tab.pluginId === FILE_TREE_PLUGIN_ID &&
+          tab.actionId === "changes"
+        ) {
           return (
             <div className="min-h-0 flex-1">
               <FileTreeChanges threadId={threadId} />
@@ -478,9 +523,17 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
       case "thread-storage-file-preview": {
         const fileTarget =
           tab.kind === "workspace-file-preview" && tab.environmentId
-            ? { kind: "workspace" as const, environmentId: tab.environmentId, path: tab.path }
+            ? {
+                kind: "workspace" as const,
+                environmentId: tab.environmentId,
+                path: tab.path,
+              }
             : tab.kind === "thread-storage-file-preview"
-              ? { kind: "thread-storage" as const, threadId: tab.threadId ?? threadId, path: tab.path }
+              ? {
+                  kind: "thread-storage" as const,
+                  threadId: tab.threadId ?? threadId,
+                  path: tab.path,
+                }
               : tab.kind === "host-file-preview" && tab.hostId
                 ? { kind: "host" as const, hostId: tab.hostId, path: tab.path }
                 : null;
@@ -495,7 +548,10 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
                   type="button"
                   className="rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-state-hover"
                   onClick={() =>
-                    navigate.experimental_openFilePreview({ target: fileTarget, location: null })
+                    navigate.experimental_openFilePreview({
+                      target: fileTarget,
+                      location: null,
+                    })
                   }
                 >
                   Open preview
@@ -523,29 +579,32 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div
-        role="tablist"
-        aria-label="Thread tools"
-        className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border px-1.5"
-      >
-        <StripButton
-          title="Chat"
-          icon="MessageSquare"
-          iconOnly
-          selected={showChat}
-          onSelect={() => select(CHAT)}
-        />
-        {visible.map(({ tab, look }) => (
+      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-border px-1.5">
+        <div
+          role="tablist"
+          aria-label="Thread tools"
+          className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+        >
           <StripButton
-            key={tab.id}
-            title={look.title}
-            icon={look.icon}
-            iconOnly={look.fixed}
-            selected={!showChat && tab.id === activeTab?.id}
-            onSelect={() => select(tab.id)}
-            onClose={look.fixed ? undefined : () => void closeTab(tab.id)}
+            title="Chat"
+            icon="MessageSquare"
+            iconOnly
+            selected={showChat}
+            onSelect={() => select(CHAT)}
           />
-        ))}
+          {visible.map(({ tab, look }) => (
+            <StripButton
+              key={tab.id}
+              title={look.title}
+              icon={look.icon}
+              iconOnly={look.fixed}
+              selected={!showChat && tab.id === activeTab?.id}
+              onSelect={() => select(tab.id)}
+              onClose={look.fixed ? undefined : () => void closeTab(tab.id)}
+            />
+          ))}
+        </div>
+        {/* Outside the scrolling list, so it stays visible with many tabs. */}
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
             <button
@@ -568,7 +627,12 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
             </DropdownMenuItem>
             {!has("thread-info") ? (
               <DropdownMenuItem
-                onSelect={() => void addTab({ id: "thread-info:thread-info:none", kind: "thread-info" })}
+                onSelect={() =>
+                  void addTab({
+                    id: "thread-info:thread-info:none",
+                    kind: "thread-info",
+                  })
+                }
               >
                 <Icon name="Info" className="size-3.5" />
                 Info
@@ -576,7 +640,12 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
             ) : null}
             {!has("git-diff") ? (
               <DropdownMenuItem
-                onSelect={() => void addTab({ id: "git-diff:git-diff:none", kind: "git-diff" })}
+                onSelect={() =>
+                  void addTab({
+                    id: "git-diff:git-diff:none",
+                    kind: "git-diff",
+                  })
+                }
               >
                 <Icon name="FileDiff" className="size-3.5" />
                 Changes
