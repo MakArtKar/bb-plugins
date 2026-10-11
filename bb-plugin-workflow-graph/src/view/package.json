@@ -1,0 +1,11 @@
+{
+  "name": "workflow-graph-view",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The workflow graph view of bb-plugin-workflow-graph, for other plugins to bundle.",
+  "type": "module",
+  "exports": "./index.tsx",
+  "bb": {
+    "pluginTailwindContent": ["index.tsx"]
+  }
+}

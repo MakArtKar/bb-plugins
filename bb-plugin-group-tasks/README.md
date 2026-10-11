@@ -92,6 +92,11 @@ bb plugin build .
 bb plugin install ~/bb-plugins/bb-plugin-group-tasks --yes
 ```
 
+The build bundles the workflow graph view from the sibling
+`bb-plugin-workflow-graph/src/view` folder (a `file:` devDependency), so keep
+both plugin folders of this repo side by side. The workflow-graph plugin itself
+is optional at runtime: without it the task page hides its Workflows section.
+
 The fork has its own plugin id (`group-tasks`) and its own database. It does
 not see data from the built-in plugin.
 

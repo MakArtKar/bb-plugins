@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import { ThreadChat, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
@@ -45,20 +46,26 @@ function storeWidth(width: number): void {
   } catch {}
 }
 
-interface TaskThreadPanelProps {
-  threadId: string;
+interface TaskSidePanelProps {
   title: string;
-  onClose: () => void;
+  /** Names the panel in the resize and close labels, e.g. "thread". */
+  kind: string;
+  /** Buttons before Close, e.g. "Open as a page". */
+  actions?: ReactNode;
+  children: ReactNode;
   className?: string;
+  onClose: () => void;
 }
 
-export function TaskThreadPanel({
-  threadId,
+// The resizable panel beside the task; threads and workflows open in it.
+export function TaskSidePanel({
   title,
-  onClose,
+  kind,
+  actions,
+  children,
   className,
-}: TaskThreadPanelProps) {
-  const navigate = useBbNavigate();
+  onClose,
+}: TaskSidePanelProps) {
   const panelRef = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(loadWidth);
 
@@ -102,7 +109,7 @@ export function TaskThreadPanel({
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize thread panel"
+        aria-label={`Resize ${kind} panel`}
         className="absolute inset-y-0 -left-2 z-10 w-2 cursor-col-resize touch-none"
         onPointerDown={startResize}
       />
@@ -110,6 +117,43 @@ export function TaskThreadPanel({
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
           {title}
         </span>
+        {actions}
+        <button
+          type="button"
+          aria-label={`Close ${kind} panel`}
+          title="Close"
+          className="shrink-0 rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          onClick={onClose}
+        >
+          <Icon name="X" className="size-3.5" />
+        </button>
+      </div>
+      {children}
+    </aside>
+  );
+}
+
+interface TaskThreadPanelProps {
+  threadId: string;
+  title: string;
+  onClose: () => void;
+  className?: string;
+}
+
+export function TaskThreadPanel({
+  threadId,
+  title,
+  onClose,
+  className,
+}: TaskThreadPanelProps) {
+  const navigate = useBbNavigate();
+  return (
+    <TaskSidePanel
+      title={title}
+      kind="thread"
+      className={className}
+      onClose={onClose}
+      actions={
         <button
           type="button"
           aria-label="Open thread as a page"
@@ -119,22 +163,14 @@ export function TaskThreadPanel({
         >
           <Icon name="ArrowUpRight" className="size-3.5" />
         </button>
-        <button
-          type="button"
-          aria-label="Close thread panel"
-          title="Close"
-          className="shrink-0 rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
-          onClick={onClose}
-        >
-          <Icon name="X" className="size-3.5" />
-        </button>
-      </div>
+      }
+    >
       <ThreadChat
         key={threadId}
         threadId={threadId}
         variant="compact"
         className="min-h-0 flex-1"
       />
-    </aside>
+    </TaskSidePanel>
   );
 }
