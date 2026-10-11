@@ -10,6 +10,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-ml-watch](bb-plugin-ml-watch) | Dashboard and script-only health monitor for ML runs (wandb, Slurm, SSH hosts) with Telegram crash alerts. |
 | [bb-plugin-thread-groups](bb-plugin-thread-groups) | Fork of the sidebar thread list with group tiles (ML research, documents, daily, ...) that filter projects and threads. |
 | [bb-plugin-group-tasks](bb-plugin-group-tasks) | Fork of bb's Tasks tracker that shows only the tracker projects of the active thread group. |
+| [bb-plugin-workflow-graph](bb-plugin-workflow-graph) | Workflows: plans as graphs of steps with progress, linked to threads and tasks. A Workflow tab in each thread and a Workflows page with every plan. |
 
 ## Install
 
