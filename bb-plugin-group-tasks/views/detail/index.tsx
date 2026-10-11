@@ -4,7 +4,7 @@ import SmilePlusIcon from "@hugeicons/core-free-icons/SmilePlusIcon";
 import type { Task } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import type { DelegationRpcContract } from "../../delegate/contract.js";
-import { ThreadChat, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import {
   listAllTasks,
   useMentionItems,
@@ -42,9 +42,11 @@ import {
   useSidePanelTabs,
 } from "./thread-panel.js";
 import { DetailToasts, useDetailToasts } from "./toast.js";
+import { ThreadWorkspace } from "./thread-tools/workspace.js";
 import { DelayedLoading } from "@/components/ui/delayed-loading";
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 
 interface DetailViewProps {
   taskKey: string;
@@ -286,6 +288,7 @@ function TaskDetail({
   // The panel beside the task holds this task's threads and workflows as
   // tabs.
   const sidePanel = useSidePanelTabs(task.id);
+  const [panelExpanded, setPanelExpanded] = useState(false);
   const openSidePanel = sidePanel.open;
   const openInPanel = useCallback(
     (threadId: string) => openSidePanel({ kind: "thread", threadId }),
@@ -595,7 +598,14 @@ function TaskDetail({
   return (
     <OpenThreadProvider value={openInPanel}>
       <div className="flex h-full min-h-0 bg-surface-recessed-solid">
-        <div className="min-w-0 flex-1 overflow-y-auto">{page}</div>
+        <div
+          className={cn(
+            "min-w-0 flex-1 overflow-y-auto",
+            sidePanel.active && panelExpanded && "hidden",
+          )}
+        >
+          {page}
+        </div>
         {sidePanel.active ? (
           <TaskSidePanel
             tabs={sidePanel.tabs.map((tab) => ({
@@ -608,6 +618,8 @@ function TaskDetail({
             onSelect={sidePanel.select}
             onCloseTab={sidePanel.close}
             onClose={sidePanel.closeAll}
+            expanded={panelExpanded}
+            onToggleExpanded={() => setPanelExpanded((value) => !value)}
             actions={
               sidePanel.active.kind === "thread" ? (
                 <OpenThreadPageButton threadId={sidePanel.active.threadId} />
@@ -618,11 +630,9 @@ function TaskDetail({
             className="my-3 mr-3 h-auto"
           >
             {sidePanel.active.kind === "thread" ? (
-              <ThreadChat
+              <ThreadWorkspace
                 key={sidePanel.active.threadId}
                 threadId={sidePanel.active.threadId}
-                variant="compact"
-                className="min-h-0 flex-1"
               />
             ) : (
               <TaskWorkflowTab workflowId={sidePanel.active.workflowId} />

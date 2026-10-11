@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeTask, rpcInput } from "../../test-fixtures.js";
@@ -229,6 +229,11 @@ describe("task detail pull request pills", () => {
 describe("task side panel tabs", () => {
   afterEach(() => window.localStorage.clear());
 
+  const panelTabs = (slot: ReturnType<typeof renderSlot>) =>
+    within(slot.getByRole("tablist", { name: "Side panel tabs" })).getAllByRole(
+      "tab",
+    );
+
   function twoThreadRpc() {
     return detailRpc({
       listTaskThreads: () => ({
@@ -253,7 +258,7 @@ describe("task side panel tabs", () => {
     });
     fireEvent.click(first!);
     fireEvent.click(second!);
-    const tabs = slot.getAllByRole("tab");
+    const tabs = panelTabs(slot);
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       "Worker",
       "Second worker",
@@ -263,18 +268,18 @@ describe("task side panel tabs", () => {
 
     // Opening an open thread focuses its tab instead of adding one.
     fireEvent.click(first!);
-    expect(slot.getAllByRole("tab")).toHaveLength(2);
-    expect(slot.getAllByRole("tab")[0]!.getAttribute("aria-selected")).toBe(
+    expect(panelTabs(slot)).toHaveLength(2);
+    expect(panelTabs(slot)[0]!.getAttribute("aria-selected")).toBe(
       "true",
     );
 
     fireEvent.click(slot.getByRole("button", { name: "Close Worker" }));
-    expect(slot.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    expect(panelTabs(slot).map((tab) => tab.textContent)).toEqual([
       "Second worker",
     ]);
 
     fireEvent.click(slot.getByRole("button", { name: "Close side panel" }));
-    expect(slot.queryAllByRole("tab")).toHaveLength(0);
+    expect(slot.queryByRole("tablist", { name: "Side panel tabs" })).toBeNull();
   });
 
   it("restores a task's tabs when the task opens again", async () => {
@@ -285,7 +290,7 @@ describe("task side panel tabs", () => {
     );
     await first.findByText("Second worker");
     fireEvent.click(first.getAllByRole("button", { name: "Open thread" })[1]!);
-    await waitFor(() => expect(first.getAllByRole("tab")).toHaveLength(1));
+    await waitFor(() => expect(panelTabs(first)).toHaveLength(1));
     first.unmount();
 
     const again = renderSlot(
@@ -293,7 +298,11 @@ describe("task side panel tabs", () => {
       { subPath: "task/TSK-5" },
       { rpc: twoThreadRpc() },
     );
-    const tab = await again.findByRole("tab");
-    await waitFor(() => expect(tab.textContent).toBe("Second worker"));
+    await again.findByRole("tablist", { name: "Side panel tabs" });
+    await waitFor(() =>
+      expect(panelTabs(again).map((tab) => tab.textContent)).toEqual([
+        "Second worker",
+      ]),
+    );
   });
 });

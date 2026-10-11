@@ -68,6 +68,17 @@ threads.
   own tabs, stored in localStorage (`bb-tasks:side-panel:<taskId>`), so they
   come back when the task opens again. A button opens the active tab as a
   page. The **Task** panel inside a thread still navigates to the thread.
+- A thread tab follows the thread page. Its icon strip has **Chat**, **Info**
+  (parent, project, environment, directory, branch, merge base, git status),
+  and **Changes** (uncommitted or all changes against the merge base, with
+  diffs and Commit). **+** adds **Terminal** tabs (a new terminal, or one of
+  the thread's running terminals, drawn with xterm.js) and **Browser** tabs.
+  A plugin cannot embed a live browser tab, so a Browser tab shows a
+  screenshot of one of the thread's bb browser tabs that refreshes every
+  1.5 s, can open a URL in a new tab, and can show the tab in bb's browser.
+  Each thread keeps its tool tabs in localStorage
+  (`bb-tasks:thread-tools:<threadId>`). The expand button makes the panel
+  fill the page.
 - `task_threads.role` is `core` or `worker` (schema migration 9). The
   **Agent threads** list on the task page shows only workers.
   `bb tasks threads` and `bb tasks show` print a ROLE column.

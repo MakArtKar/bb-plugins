@@ -184,6 +184,9 @@ interface TaskSidePanelProps {
   children: ReactNode;
   className?: string;
   onClose: () => void;
+  /** Fills the page, hiding the task. */
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
 }
 
 // The resizable panel beside the task; threads and workflows open in it as
@@ -197,6 +200,8 @@ export function TaskSidePanel({
   children,
   className,
   onClose,
+  expanded = false,
+  onToggleExpanded,
 }: TaskSidePanelProps) {
   const panelRef = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(loadWidth);
@@ -232,13 +237,15 @@ export function TaskSidePanel({
   return (
     <aside
       ref={panelRef}
-      style={{ width }}
+      style={expanded ? undefined : { width }}
       className={cn(
-        "relative flex h-full min-h-0 max-w-[calc(100%-22.5rem)] shrink-0 flex-col rounded-lg border border-border bg-card shadow-2xs",
+        "relative flex h-full min-h-0 shrink-0 flex-col rounded-lg border border-border bg-card shadow-2xs",
+        expanded ? "ml-3 flex-1" : "max-w-[calc(100%-22.5rem)]",
         className,
       )}
     >
       <div
+        hidden={expanded}
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize side panel"
@@ -288,6 +295,21 @@ export function TaskSidePanel({
           })}
         </div>
         {actions}
+        {onToggleExpanded ? (
+          <button
+            type="button"
+            aria-label={expanded ? "Show the task" : "Expand side panel"}
+            aria-pressed={expanded}
+            title={expanded ? "Show the task" : "Expand"}
+            className="shrink-0 rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            onClick={onToggleExpanded}
+          >
+            <Icon
+              name={expanded ? "Minimize2" : "Maximize2"}
+              className="size-3.5"
+            />
+          </button>
+        ) : null}
         <button
           type="button"
           aria-label="Close side panel"
