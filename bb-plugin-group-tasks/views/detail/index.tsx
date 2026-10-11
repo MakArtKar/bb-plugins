@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import SmilePlusIcon from "@hugeicons/core-free-icons/SmilePlusIcon";
 import type { Task } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import type { DelegationRpcContract } from "../../delegate/contract.js";
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc } from "@get-bb/plugin-sdk/app";
 import {
   listAllTasks,
   useMentionItems,
@@ -28,6 +28,11 @@ import {
   type TaskPropertyUpdate,
 } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
+import {
+  OpenThreadProvider,
+  TaskThreadPanel,
+  useOpenThread,
+} from "./thread-panel.js";
 import { DetailToasts, useDetailToasts } from "./toast.js";
 import { DelayedLoading } from "@/components/ui/delayed-loading";
 import { Icon } from "@/components/ui/icon";
@@ -35,6 +40,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 interface DetailViewProps {
   taskKey: string;
+  /** Open threads in a panel beside the task instead of navigating away. */
+  threadPanel?: boolean;
   onCanonicalKey?: (taskKey: string) => void;
 }
 
@@ -194,7 +201,13 @@ function DetailSkeleton() {
   );
 }
 
-function TaskDetail({ task }: { task: Task }) {
+function TaskDetail({
+  task,
+  threadPanel,
+}: {
+  task: Task;
+  threadPanel: boolean;
+}) {
   const rpc = useTasksRpc();
   const delegationRpc = useRpc<DelegationRpcContract>();
   const navigation = useTasksNavigation();
@@ -261,6 +274,16 @@ function TaskDetail({ task }: { task: Task }) {
     ["threads:changed"],
     [task.id],
     { relevantTaskIds: [task.id] },
+  );
+  const [panelThreadId, setPanelThreadId] = useState<string | null>(null);
+  const openInPanel = useCallback(
+    (threadId: string) => setPanelThreadId(threadId),
+    [],
+  );
+  const navigateToThread = useOpenThread();
+  const openThread = threadPanel ? openInPanel : navigateToThread;
+  const panelThread = (threads.data ?? []).find(
+    (thread) => thread.threadId === panelThreadId,
   );
   const workerThreads = (threads.data ?? []).filter(
     (thread) => thread.role !== "core",
@@ -376,13 +399,12 @@ function TaskDetail({ task }: { task: Task }) {
     bbProjectId: project?.linkedBbProjectId,
   });
   const openMention = useOpenMention();
-  const navigate = useBbNavigate();
 
   const descriptionValue =
     draft && draft.taskId === task.id ? draft.markdown : task.description;
   const parentTask = parent.data ?? null;
 
-  return (
+  const page = (
     <div className="@container flex min-h-full flex-col bg-surface-recessed-solid p-3">
       <div className="flex flex-1 items-stretch rounded-lg border border-border bg-card shadow-2xs">
         <div className="mx-auto w-full min-w-0 max-w-[55rem] flex-1 px-7 pb-16 pt-8 @3xl:px-13 @3xl:pt-11">
@@ -442,7 +464,7 @@ function TaskDetail({ task }: { task: Task }) {
             placeholder="Add a description… rich text: headings, lists, code, checkboxes; @ mentions tasks, threads, files, projects; $ skills"
             onUploadImage={uploadForTask}
             mentionItems={mentionItems}
-            onOpenThread={(threadId) => navigate.toThread(threadId)}
+            onOpenThread={openThread}
             onOpenMention={openMention}
           />
 
@@ -542,9 +564,31 @@ function TaskDetail({ task }: { task: Task }) {
       <DetailToasts toasts={toasts} onDismiss={dismiss} />
     </div>
   );
+
+  if (!threadPanel) return page;
+  // Threads open beside the task so the task stays in view.
+  return (
+    <OpenThreadProvider value={openInPanel}>
+      <div className="flex h-full min-h-0 bg-surface-recessed-solid">
+        <div className="min-w-0 flex-1 overflow-y-auto">{page}</div>
+        {panelThreadId ? (
+          <TaskThreadPanel
+            threadId={panelThreadId}
+            title={panelThread?.title ?? "Thread"}
+            onClose={() => setPanelThreadId(null)}
+            className="my-3 mr-3 h-auto"
+          />
+        ) : null}
+      </div>
+    </OpenThreadProvider>
+  );
 }
 
-export function DetailView({ taskKey, onCanonicalKey }: DetailViewProps) {
+export function DetailView({
+  taskKey,
+  onCanonicalKey,
+  threadPanel = false,
+}: DetailViewProps) {
   const query = useTasksQuery(
     async (rpc) => (await rpc.call("getTaskByKey", { taskKey })).task,
     ["tasks:changed"],
@@ -572,5 +616,5 @@ export function DetailView({ taskKey, onCanonicalKey }: DetailViewProps) {
       </div>
     );
   }
-  return <TaskDetail task={query.data} />;
+  return <TaskDetail task={query.data} threadPanel={threadPanel} />;
 }

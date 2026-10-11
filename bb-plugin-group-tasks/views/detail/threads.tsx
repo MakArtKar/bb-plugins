@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
+import { useOpenThread } from "./thread-panel.js";
 import type { DelegationRpcContract } from "../../delegate/contract.js";
 import type {
   Preset,
@@ -76,7 +77,7 @@ function ThreadCard({
   busy: boolean;
   onDetach: () => void;
 }) {
-  const navigate = useBbNavigate();
+  const openThread = useOpenThread();
   const meta = THREAD_STATUS_META[thread.liveStatus];
   return (
     <div className="mb-2 flex items-center gap-3 rounded-md border border-border bg-card px-3 py-2 shadow-2xs">
@@ -105,7 +106,7 @@ function ThreadCard({
       <button
         type="button"
         className="flex shrink-0 items-center gap-1 text-xs font-medium underline decoration-input underline-offset-2 hover:decoration-current"
-        onClick={() => navigate.toThread(thread.threadId)}
+        onClick={() => openThread(thread.threadId)}
       >
         Open thread
         <Icon name="ArrowUpRight" className="size-3" />
@@ -178,7 +179,7 @@ export function CoreThreadControl({
   className,
 }: CoreThreadControlProps) {
   const rpc = useRpc<DelegationRpcContract>();
-  const navigate = useBbNavigate();
+  const openThread = useOpenThread();
   const [starting, setStarting] = useState(false);
   const core = findCoreThread(threads);
 
@@ -192,7 +193,7 @@ export function CoreThreadControl({
           "flex min-w-0 items-center gap-1.5 text-left text-sm",
           className,
         )}
-        onClick={() => navigate.toThread(core.threadId)}
+        onClick={() => openThread(core.threadId)}
       >
         <span
           aria-hidden
@@ -216,7 +217,7 @@ export function CoreThreadControl({
         taskId,
         presetId: preset.id,
       });
-      navigate.toThread(result.threadId);
+      openThread(result.threadId);
     } catch (error) {
       onError(errorMessage(error));
     } finally {

@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { TasksEditor } from "../../editor/tasks-editor.js";
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useOpenThread } from "../detail/thread-panel.js";
 import {
   useMentionItems,
   useTasksQuery,
@@ -242,7 +242,7 @@ function SystemEvent({ comment, nowMs }: { comment: Comment; nowMs: number }) {
 function CommentCard({ entry, nowMs }: { entry: FeedEntry; nowMs: number }) {
   const { comment, attachments } = entry;
   const agent = comment.kind === "agent";
-  const navigate = useBbNavigate();
+  const openThread = useOpenThread();
   const openMention = useOpenMention();
   const [lightbox, setLightbox] = useState<Attachment | null>(null);
   return (
@@ -254,7 +254,7 @@ function CommentCard({ entry, nowMs }: { entry: FeedEntry; nowMs: number }) {
       )}
       <div className="min-w-0 flex-1">
         <div className="mb-0.5 flex items-baseline gap-1.5 text-xs">
-          <CommentAuthor comment={comment} onOpenThread={navigate.toThread} />
+          <CommentAuthor comment={comment} onOpenThread={openThread} />
           {agent && comment.presetName ? (
             <span className="rounded-sm bg-secondary px-1 py-px text-2xs font-semibold text-muted-foreground">
               {comment.presetName}
@@ -269,7 +269,7 @@ function CommentCard({ entry, nowMs }: { entry: FeedEntry; nowMs: number }) {
           onChange={() => {}}
           readOnly
           variant="comment"
-          onOpenThread={(threadId) => navigate.toThread(threadId)}
+          onOpenThread={openThread}
           onOpenMention={openMention}
         />
         {attachments.length > 0 ? (
@@ -305,7 +305,7 @@ export function CommentComposer({
   bbProjectId = null,
 }: ComposerProps) {
   const rpc = useTasksRpc();
-  const navigate = useBbNavigate();
+  const openThread = useOpenThread();
   const openMention = useOpenMention();
   const mentionItems = useMentionItems({ bbProjectId });
   const [body, setBody] = useState("");
@@ -368,7 +368,7 @@ export function CommentComposer({
         placeholder="Leave a comment… @ mentions tasks, threads, files, projects; $ skills"
         className="min-h-11"
         mentionItems={mentionItems}
-        onOpenThread={(threadId) => navigate.toThread(threadId)}
+        onOpenThread={openThread}
         onOpenMention={openMention}
         onSubmit={() => void send()}
       />
