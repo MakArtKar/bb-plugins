@@ -34,3 +34,8 @@ bb plugin install ~/bb-plugins/bb-plugin-<name> --yes
 [get-bb/bb](https://github.com/get-bb/bb) when bb updates.
 `bb-plugin-group-tasks` replaces the built-in Tasks: run
 `bb plugin disable tasks` before you install it.
+
+## Development
+
+Changes are reviewed in the running bb before they go to `main`. See
+[.bb/AGENTS.md](.bb/AGENTS.md) for the workflow.
