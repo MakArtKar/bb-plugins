@@ -9,7 +9,6 @@ import {
   type WorkflowClient,
   type WorkflowDetailData,
 } from "workflow-graph-view";
-import { TaskSidePanel } from "./thread-panel.js";
 
 // Workflows (plans as graphs of steps) come from the optional workflow-graph
 // plugin. The section asks it for the task's workflows and hides itself when
@@ -22,7 +21,7 @@ const REFRESH_MS = 15_000;
 // How often the open workflow refetches, for the same reason.
 const PANEL_REFRESH_MS = 5_000;
 
-const workflowHref = (workflowId: string) =>
+export const workflowHref = (workflowId: string) =>
   `${WORKFLOWS_PAGE}/${encodeURIComponent(workflowId)}`;
 
 const workflowSummarySchema = z.object({
@@ -211,45 +210,31 @@ export function WorkflowsSection({
   );
 }
 
-/** One workflow beside the task, drawn by workflow-graph's view. */
-export function TaskWorkflowPanel({
-  workflowId,
-  title,
-  onClose,
-  className,
-}: {
-  workflowId: string;
-  title: string;
-  onClose: () => void;
-  className?: string;
-}) {
+export function OpenWorkflowPageLink({ workflowId }: { workflowId: string }) {
+  return (
+    <UrlLink
+      href={workflowHref(workflowId)}
+      aria-label="Open workflow as a page"
+      title="Open as a page"
+      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+    >
+      <Icon name="ArrowUpRight" className="size-3.5" />
+    </UrlLink>
+  );
+}
+
+/** One workflow in a side-panel tab, drawn by workflow-graph's view. */
+export function TaskWorkflowTab({ workflowId }: { workflowId: string }) {
   const { client, revision } = useWorkflowClient();
   return (
-    <TaskSidePanel
-      title={title}
-      kind="workflow"
-      className={className}
-      onClose={onClose}
-      actions={
-        <UrlLink
-          href={workflowHref(workflowId)}
-          aria-label="Open workflow as a page"
-          title="Open as a page"
-          className="shrink-0 rounded p-1 text-muted-foreground hover:bg-state-hover hover:text-foreground"
-        >
-          <Icon name="ArrowUpRight" className="size-3.5" />
-        </UrlLink>
-      }
-    >
-      <div className="min-h-0 flex-1">
-        <WorkflowView
-          key={workflowId}
-          client={client}
-          revision={revision}
-          workflowId={workflowId}
-          currentThreadId={null}
-        />
-      </div>
-    </TaskSidePanel>
+    <div className="min-h-0 flex-1">
+      <WorkflowView
+        key={workflowId}
+        client={client}
+        revision={revision}
+        workflowId={workflowId}
+        currentThreadId={null}
+      />
+    </div>
   );
 }

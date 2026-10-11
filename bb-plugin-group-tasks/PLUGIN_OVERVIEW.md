@@ -8,7 +8,7 @@ Turn a plan into tracked tasks, hand each task to an agent, and see the worker's
 - A **Delegate** menu that starts a worker thread from a preset. A preset sets the provider, model, reasoning level, permission mode, and instructions.
 - Live thread cards on each task and a **Task** panel action inside a thread.
 - A **core thread** per task that keeps the description and report current and orchestrates the worker threads. It is hidden from the project sidebar and opens from the task page.
-- A **Workflows** section on the task page when the workflow-graph plugin is installed: each workflow linked to the task with its progress. A workflow opens beside the task, like a thread, with its graph and step details.
+- A **Workflows** section on the task page when the workflow-graph plugin is installed: each workflow linked to the task with its progress. A workflow opens beside the task, like a thread, with its graph and step details. Threads and workflows open as tabs of the task's own side panel; several can be open at once.
 
 ## How it works
 

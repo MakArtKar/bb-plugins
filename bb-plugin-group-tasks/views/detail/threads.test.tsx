@@ -225,3 +225,75 @@ describe("task detail pull request pills", () => {
     });
   });
 });
+
+describe("task side panel tabs", () => {
+  afterEach(() => window.localStorage.clear());
+
+  function twoThreadRpc() {
+    return detailRpc({
+      listTaskThreads: () => ({
+        taskThreads: [
+          taskThreadRow(THREAD_ROW_ID, "thr_worker000", "Worker"),
+          taskThreadRow(OFFLINE_ROW_ID, "thr_second000", "Second worker"),
+        ],
+      }),
+    });
+  }
+
+  it("keeps several threads open as tabs beside the task", async () => {
+    const slot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-5" },
+      { rpc: twoThreadRpc() },
+    );
+
+    await slot.findByText("Second worker");
+    const [first, second] = slot.getAllByRole("button", {
+      name: "Open thread",
+    });
+    fireEvent.click(first!);
+    fireEvent.click(second!);
+    const tabs = slot.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Worker",
+      "Second worker",
+    ]);
+    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+    expect(slot.navigateCalls).toEqual([]);
+
+    // Opening an open thread focuses its tab instead of adding one.
+    fireEvent.click(first!);
+    expect(slot.getAllByRole("tab")).toHaveLength(2);
+    expect(slot.getAllByRole("tab")[0]!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    fireEvent.click(slot.getByRole("button", { name: "Close Worker" }));
+    expect(slot.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Second worker",
+    ]);
+
+    fireEvent.click(slot.getByRole("button", { name: "Close side panel" }));
+    expect(slot.queryAllByRole("tab")).toHaveLength(0);
+  });
+
+  it("restores a task's tabs when the task opens again", async () => {
+    const first = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-5" },
+      { rpc: twoThreadRpc() },
+    );
+    await first.findByText("Second worker");
+    fireEvent.click(first.getAllByRole("button", { name: "Open thread" })[1]!);
+    await waitFor(() => expect(first.getAllByRole("tab")).toHaveLength(1));
+    first.unmount();
+
+    const again = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "task/TSK-5" },
+      { rpc: twoThreadRpc() },
+    );
+    const tab = await again.findByRole("tab");
+    await waitFor(() => expect(tab.textContent).toBe("Second worker"));
+  });
+});

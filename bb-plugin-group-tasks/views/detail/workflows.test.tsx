@@ -139,7 +139,7 @@ describe("task detail workflows", () => {
     ).toBe("/plugins/workflow-graph/workflows/wf-k2p9qa");
     expect(slot.navigateCalls).toEqual([]);
 
-    fireEvent.click(slot.getByRole("button", { name: "Close workflow panel" }));
+    fireEvent.click(slot.getByRole("button", { name: "Close Release plan" }));
     await waitFor(() =>
       expect(slot.queryByRole("button", { name: /^Announce it/ })).toBeNull(),
     );

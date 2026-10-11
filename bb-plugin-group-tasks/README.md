@@ -61,10 +61,13 @@ threads.
   linked bb project, so it has the project files and skills. bb creates it
   with `visibility: "hidden"`, so it is not in the project sidebar. The task
   page is its entry point. Workers it dispatches are visible as usual.
-- On the task page, threads open in a resizable panel to the right of the
-  task: the core thread, agent thread cards, and thread links in the
-  description and comments. The panel has a button that opens the thread as
-  a page. The **Task** panel inside a thread still navigates to the thread.
+- On the task page, threads and workflows open as tabs in a resizable panel
+  to the right of the task: the core thread, agent thread cards, workflow
+  cards, and thread links in the description and comments. Several tabs can
+  be open at once; opening an open item selects its tab. Each task has its
+  own tabs, stored in localStorage (`bb-tasks:side-panel:<taskId>`), so they
+  come back when the task opens again. A button opens the active tab as a
+  page. The **Task** panel inside a thread still navigates to the thread.
 - `task_threads.role` is `core` or `worker` (schema migration 9). The
   **Agent threads** list on the task page shows only workers.
   `bb tasks threads` and `bb tasks show` print a ROLE column.

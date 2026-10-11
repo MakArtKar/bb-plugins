@@ -4,7 +4,7 @@ import SmilePlusIcon from "@hugeicons/core-free-icons/SmilePlusIcon";
 import type { Task } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import type { DelegationRpcContract } from "../../delegate/contract.js";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { ThreadChat, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   listAllTasks,
   useMentionItems,
@@ -28,11 +28,18 @@ import {
   type TaskPropertyUpdate,
 } from "./rail.js";
 import { ThreadsSection } from "./threads.js";
-import { TaskWorkflowPanel, WorkflowsSection } from "./workflows.js";
 import {
+  OpenWorkflowPageLink,
+  TaskWorkflowTab,
+  WorkflowsSection,
+} from "./workflows.js";
+import {
+  OpenThreadPageButton,
   OpenThreadProvider,
-  TaskThreadPanel,
+  sidePanelTabKey,
+  TaskSidePanel,
   useOpenThread,
+  useSidePanelTabs,
 } from "./thread-panel.js";
 import { DetailToasts, useDetailToasts } from "./toast.js";
 import { DelayedLoading } from "@/components/ui/delayed-loading";
@@ -276,22 +283,19 @@ function TaskDetail({
     [task.id],
     { relevantTaskIds: [task.id] },
   );
-  // The panel beside the task shows one thread or one workflow.
-  const [panel, setPanel] = useState<
-    | { kind: "thread"; threadId: string }
-    | { kind: "workflow"; workflowId: string; title: string }
-    | null
-  >(null);
-  const panelThreadId = panel?.kind === "thread" ? panel.threadId : null;
+  // The panel beside the task holds this task's threads and workflows as
+  // tabs.
+  const sidePanel = useSidePanelTabs(task.id);
+  const openSidePanel = sidePanel.open;
   const openInPanel = useCallback(
-    (threadId: string) => setPanel({ kind: "thread", threadId }),
-    [],
+    (threadId: string) => openSidePanel({ kind: "thread", threadId }),
+    [openSidePanel],
   );
   const navigateToThread = useOpenThread();
   const openThread = threadPanel ? openInPanel : navigateToThread;
-  const panelThread = (threads.data ?? []).find(
-    (thread) => thread.threadId === panelThreadId,
-  );
+  const threadTitle = (threadId: string) =>
+    (threads.data ?? []).find((thread) => thread.threadId === threadId)
+      ?.title ?? "Thread";
   const workerThreads = (threads.data ?? []).filter(
     (thread) => thread.role !== "core",
   );
@@ -552,7 +556,7 @@ function TaskDetail({
             onOpen={
               threadPanel
                 ? (workflow) =>
-                    setPanel({
+                    openSidePanel({
                       kind: "workflow",
                       workflowId: workflow.id,
                       title: workflow.title,
@@ -592,21 +596,38 @@ function TaskDetail({
     <OpenThreadProvider value={openInPanel}>
       <div className="flex h-full min-h-0 bg-surface-recessed-solid">
         <div className="min-w-0 flex-1 overflow-y-auto">{page}</div>
-        {panel?.kind === "workflow" ? (
-          <TaskWorkflowPanel
-            workflowId={panel.workflowId}
-            title={panel.title}
-            onClose={() => setPanel(null)}
+        {sidePanel.active ? (
+          <TaskSidePanel
+            tabs={sidePanel.tabs.map((tab) => ({
+              key: sidePanelTabKey(tab),
+              title:
+                tab.kind === "thread" ? threadTitle(tab.threadId) : tab.title,
+              icon: tab.kind === "thread" ? "MessageSquare" : "GitBranch",
+            }))}
+            activeKey={sidePanelTabKey(sidePanel.active)}
+            onSelect={sidePanel.select}
+            onCloseTab={sidePanel.close}
+            onClose={sidePanel.closeAll}
+            actions={
+              sidePanel.active.kind === "thread" ? (
+                <OpenThreadPageButton threadId={sidePanel.active.threadId} />
+              ) : (
+                <OpenWorkflowPageLink workflowId={sidePanel.active.workflowId} />
+              )
+            }
             className="my-3 mr-3 h-auto"
-          />
-        ) : null}
-        {panelThreadId ? (
-          <TaskThreadPanel
-            threadId={panelThreadId}
-            title={panelThread?.title ?? "Thread"}
-            onClose={() => setPanel(null)}
-            className="my-3 mr-3 h-auto"
-          />
+          >
+            {sidePanel.active.kind === "thread" ? (
+              <ThreadChat
+                key={sidePanel.active.threadId}
+                threadId={sidePanel.active.threadId}
+                variant="compact"
+                className="min-h-0 flex-1"
+              />
+            ) : (
+              <TaskWorkflowTab workflowId={sidePanel.active.workflowId} />
+            )}
+          </TaskSidePanel>
         ) : null}
       </div>
     </OpenThreadProvider>
