@@ -3,7 +3,6 @@ import {
   ALL_GROUPS_ID,
   activeGroupSchema,
   groupAssignmentsSchema,
-  navigationGroupsSchema,
   threadGroupsSchema,
 } from "./groups.js";
 
@@ -85,12 +84,6 @@ export const preferenceDefinitions = {
     groupAssignmentsSchema,
     {},
     "Group of each project (project:<id>) and of each thread outside a project (thread:<id>). Project threads follow their project; unassigned items show in every group.",
-    null,
-  ),
-  navigationGroups: definePreference(
-    navigationGroupsSchema,
-    {},
-    "Groups each sidebar navigation item shows in, by item id (<pluginId>/<panelId> or __bb__/<item>). Absent items show in every group; an empty list shows the item only under All.",
     null,
   ),
   activeGroup: definePreference(

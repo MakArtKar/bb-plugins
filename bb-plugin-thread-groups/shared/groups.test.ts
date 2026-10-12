@@ -5,11 +5,7 @@ import {
   filterByGroup,
   groupAssignmentsSchema,
   groupTileLabel,
-  isNavigationItemInGroup,
   newGroupId,
-  toggleNavigationItemAllGroups,
-  toggleNavigationItemGroup,
-  withoutNavigationGroup,
   threadGroupsSchema,
   withoutGroupAssignments,
   type GroupAssignments,
@@ -157,49 +153,5 @@ describe("group helpers", () => {
     expect(groupAssignmentsSchema.safeParse({ "proj_x": "ml" }).success).toBe(
       false,
     );
-  });
-});
-
-describe("navigation groups", () => {
-  const all = ["ml", "docs", "daily"];
-
-  it("shows unlisted items everywhere and listed ones only in their groups", () => {
-    const groups = { "gpu/gpus": ["ml"], "x/only-all": [] };
-    expect(isNavigationItemInGroup(groups, "plugins/any", "docs")).toBe(true);
-    expect(isNavigationItemInGroup(groups, "gpu/gpus", "ml")).toBe(true);
-    expect(isNavigationItemInGroup(groups, "gpu/gpus", "docs")).toBe(false);
-    expect(isNavigationItemInGroup(groups, "x/only-all", "ml")).toBe(false);
-    expect(isNavigationItemInGroup(groups, "x/only-all", ALL_GROUPS_ID)).toBe(true);
-  });
-
-  it("toggles from all groups and collapses a full list back to all", () => {
-    const withoutDocs = toggleNavigationItemGroup({}, "gpu/gpus", "docs", all);
-    expect(withoutDocs).toEqual({ "gpu/gpus": ["ml", "daily"] });
-    expect(toggleNavigationItemGroup(withoutDocs, "gpu/gpus", "docs", all)).toEqual({});
-    const onlyMl = toggleNavigationItemGroup(withoutDocs, "gpu/gpus", "daily", all);
-    expect(onlyMl).toEqual({ "gpu/gpus": ["ml"] });
-    expect(toggleNavigationItemGroup(onlyMl, "gpu/gpus", "ml", all)).toEqual({
-      "gpu/gpus": [],
-    });
-  });
-
-  it("toggles All groups between every group and only All", () => {
-    const onlyAll = toggleNavigationItemAllGroups({}, "gpu/gpus");
-    expect(onlyAll).toEqual({ "gpu/gpus": [] });
-    expect(isNavigationItemInGroup(onlyAll, "gpu/gpus", "ml")).toBe(false);
-    expect(isNavigationItemInGroup(onlyAll, "gpu/gpus", ALL_GROUPS_ID)).toBe(true);
-    expect(toggleNavigationItemAllGroups(onlyAll, "gpu/gpus")).toEqual({});
-    expect(
-      toggleNavigationItemAllGroups({ "gpu/gpus": ["ml"] }, "gpu/gpus"),
-    ).toEqual({});
-  });
-
-  it("forgets a deleted group and shows orphaned items everywhere", () => {
-    expect(
-      withoutNavigationGroup(
-        { a: ["ml"], b: ["ml", "docs"], c: ["daily"], d: [] },
-        "ml",
-      ),
-    ).toEqual({ b: ["docs"], c: ["daily"], d: [] });
   });
 });
