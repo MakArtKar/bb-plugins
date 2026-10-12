@@ -68,8 +68,12 @@ invisible composer action that receives the comments
 example, the Review tab of a task in the Tasks plugin), the comment waits in
 local storage and appears when the thread's message box opens.
 
-The Review diff has no syntax highlighting: BB's diff component has no line
-callbacks, so the plugin draws the diff itself.
+BB's diff component has no line callbacks, so the plugin draws the diff
+itself. Syntax highlighting uses Shiki with BB's current code theme
+(`src/view/highlight.ts`). The plugin bundle is one file, so it includes only
+common grammars: Python, TypeScript/TSX, JavaScript/JSX, JSON, Markdown, shell,
+YAML, TOML, CSS, HTML, Rust, Go, C, Java, and SQL. Other files and diffs with
+more than 5,000 lines show plain text.
 
 Limits: 300 files, 20,000 changed lines or 256 KiB per file patch, 4 MiB total.
 

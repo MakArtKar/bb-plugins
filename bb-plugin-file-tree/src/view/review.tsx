@@ -2,16 +2,18 @@
 // per-file approvals.
 //
 // BB's experimental_Diff has no line callbacks, so the Review panel renders
-// patches with this simpler diff: no syntax highlighting, but every line can
-// take a comment. A click on a line number starts a comment, Shift+click extends it
+// patches itself, highlighted with Shiki in BB's code theme (highlight.ts),
+// and every line can take a comment. A click on a line number starts a comment, Shift+click extends it
 // to a range. The comment goes to the thread's composer (see comments.ts) and
 // stays on the line as a note while the line keeps its number and text.
-import { Fragment, useCallback, useMemo, useState, type MouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { experimental_useCodeTheme as useCodeTheme } from "@get-bb/plugin-sdk/app";
 import { HugeiconsIcon } from "@hugeicons/react";
 import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { sendReviewComment } from "./comments";
+import { languageOf, tokenize, type ThemedToken } from "./highlight";
 import { memory, readStored, readStoredRecord, writeStored } from "./storage";
 
 interface CodeRow {
@@ -50,6 +52,59 @@ export function parsePatch(patch: string): Row[] {
     else rows.push({ kind: "context", text, oldNo: oldNo++, newNo: newNo++ });
   }
   return rows;
+}
+
+/** Larger diffs render as plain text: tokenizing them would stall the panel. */
+const HIGHLIGHT_MAX_ROWS = 5000;
+
+/**
+ * Highlighted tokens per row index. Each hunk is tokenized twice, as its old
+ * side (context and deleted lines) and its new side (context and added
+ * lines), so multi-line constructs inside a hunk keep their colors.
+ */
+function useRowTokens(rows: Row[], path: string): Map<number, ThemedToken[]> | null {
+  const { theme } = useCodeTheme();
+  const lang = languageOf(path);
+  const [tokens, setTokens] = useState<Map<number, ThemedToken[]> | null>(null);
+  useEffect(() => {
+    setTokens(null);
+    if (!theme || !lang || rows.length > HIGHLIGHT_MAX_ROWS) return;
+    let cancelled = false;
+    (async () => {
+      const result = new Map<number, ThemedToken[]>();
+      const hunks: number[][] = [];
+      rows.forEach((row, index) => {
+        if (row.kind === "hunk") hunks.push([]);
+        else if (row.kind !== "meta") hunks[hunks.length - 1]?.push(index);
+      });
+      for (const hunk of hunks) {
+        for (const side of ["old", "new"] as const) {
+          const indexes = hunk.filter((index) => rows[index]!.kind !== (side === "old" ? "add" : "del"));
+          const lines = await tokenize(indexes.map((index) => rows[index]!.text).join("\n"), lang, theme);
+          if (!lines) return;
+          indexes.forEach((index, line) => {
+            // Context lines take their new-side tokens.
+            if (side === "new" || rows[index]!.kind === "del") result.set(index, lines[line] ?? []);
+          });
+        }
+      }
+      if (!cancelled) setTokens(result);
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [rows, lang, theme]);
+  return tokens;
+}
+
+function tokenStyle(token: ThemedToken) {
+  const style = token.fontStyle ?? 0;
+  return {
+    color: token.color,
+    fontStyle: style & 1 ? "italic" : undefined,
+    fontWeight: style & 2 ? 600 : undefined,
+    textDecoration: style & 4 ? "underline" : undefined,
+  };
 }
 
 /** Short stable hash of a patch, so an approval resets when the file's diff changes. */
@@ -275,6 +330,7 @@ export function ReviewDiff({
   onSent: (where: "composer" | "queued") => void;
 }) {
   const rows = useMemo(() => parsePatch(patch), [patch]);
+  const tokens = useRowTokens(rows, path);
   const [selection, setSelection] = useState<Selection | null>(null);
 
   const notesByAnchor = useMemo(() => {
@@ -353,7 +409,14 @@ export function ReviewDiff({
               <span className={cn("w-4 shrink-0 select-none text-center", MARKER_CLASS[row.kind])}>
                 {row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}
               </span>
-              <span className="min-w-0 flex-1 whitespace-pre-wrap pr-2 [overflow-wrap:anywhere]">{row.text || " "}</span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap pr-2 [overflow-wrap:anywhere]">
+                {tokens?.get(index)?.map((token, part) => (
+                  <span key={part} style={tokenStyle(token)}>
+                    {token.content}
+                  </span>
+                )) ?? row.text}
+                {row.text ? "" : " "}
+              </span>
             </div>
             {rowNotes.map((note) => (
               <NoteCard key={note.id} note={note} onRemove={() => onNoteRemoved(note.id)} />
