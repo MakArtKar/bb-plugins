@@ -1,11 +1,12 @@
-import { LIST_HOVER_TRANSITION } from "@/components/ui/motion";
+import { LIST_HOVER_TRANSITION } from "./motion";
 import {
   COARSE_POINTER_ROW_HEIGHT_CLASS,
   COARSE_POINTER_ROW_ACTION_SIZE_CLASS,
-} from "@/components/ui/coarse-pointer-sizing";
-import { cn } from "@/lib/utils";
-import { CONTEXT_SELECTION_SURFACE_CLASS } from "../ui/context-selection.js";
-import { SIDEBAR_HOVER_ACTIONS_GAP_CLASS } from "../ui/sidebar-hover-actions.js";
+  COARSE_POINTER_CHILD_ICON_BUTTON_CLASS,
+} from "./coarse-pointer-sizing";
+import { cn } from "../../lib/utils";
+import { CONTEXT_SELECTION_SURFACE_CLASS } from "./context-selection";
+import { SIDEBAR_HOVER_ACTIONS_GAP_CLASS } from "./sidebar-hover-actions";
 
 export const SIDEBAR_ROW_BASE_CLASS =
   "flex w-full items-center gap-2 rounded-md pr-0 text-sm transition-colors";
@@ -66,6 +67,9 @@ export function getSidebarThreadGroupLineLeft(depth: number): number {
 
 export const SIDEBAR_ROW_INTERACTIVE_STATE_CLASS = `cursor-pointer ${SIDEBAR_ROW_TEXT_CLASS} hover:bg-sidebar-accent hover:text-sidebar-accent-foreground`;
 
+export const SIDEBAR_ROW_ACCENT_STATE_CLASS =
+  "bb-sidebar-accent-row has-[[data-state=open]]:bg-sidebar-accent has-[[data-sidebar-rename-anchor]:focus-visible]:bg-sidebar-accent";
+
 export const SIDEBAR_ROW_SELECTED_STATE_CLASS = `${CONTEXT_SELECTION_SURFACE_CLASS} bb-sidebar-selected-row ${SIDEBAR_ROW_TEXT_CLASS}`;
 
 export const SIDEBAR_ROW_OPEN_IN_SPLIT_STATE_CLASS =
@@ -85,4 +89,10 @@ export const PROJECT_LIST_ACTION_BUTTON_CLASS = cn(
   SIDEBAR_ROW_INTERACTIVE_STATE_CLASS,
   COARSE_POINTER_ROW_HEIGHT_CLASS,
   "min-w-0 cursor-pointer justify-start overflow-hidden font-normal ring-sidebar-ring focus-visible:ring-2 disabled:cursor-default disabled:opacity-70 max-md:pointer-coarse:[&_[data-icon-root]]:size-5",
+);
+
+export const SIDEBAR_FOOTER_ACTION_CLASS = cn(
+  COARSE_POINTER_ROW_HEIGHT_CLASS,
+  COARSE_POINTER_CHILD_ICON_BUTTON_CLASS,
+  "text-muted-foreground hover:text-sidebar-foreground [&>[data-icon-root]]:opacity-80",
 );

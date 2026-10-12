@@ -1,7 +1,5 @@
-import { useMemo } from "react";
 import { useAtomValue } from "jotai";
 import { Layers } from "lucide-react";
-import { experimental_useSidebarThreads } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import {
   ContextMenuItem,
@@ -19,21 +17,19 @@ import {
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
+import type { ActionMenuSurface } from "@/components/ui/action-menu-items";
 import {
   groupAssignmentsAtom,
   threadGroupsAtom,
 } from "../preferences/atoms.js";
-import { threadAssignmentKey } from "../../shared/groups.js";
-import type { SidebarThread } from "../model/sidebar-thread.js";
-import type { ActionMenuSurface } from "../ui/action-menu-items.js";
 import { ThreadGroupGlyph } from "./group-style.js";
 import { useThreadGroupActions } from "./useThreadGroups.js";
 
 const MENU_LABEL = "Move to group";
 
 /**
- * Submenu that files a project or a loose thread under a group. Renders
- * nothing until a group exists.
+ * Submenu that files a project under a group. Renders nothing until a group
+ * exists. Loose threads use `moveToGroupThreadAction`.
  */
 export function GroupMoveMenu({
   surface,
@@ -110,30 +106,5 @@ export function GroupMoveMenu({
         {items}
       </SubContent>
     </Sub>
-  );
-}
-
-/** Root threads outside any project carry their own group. */
-export function ThreadGroupMoveMenu({
-  surface,
-  thread,
-}: {
-  surface: ActionMenuSurface;
-  thread: SidebarThread;
-}) {
-  const { projects } = experimental_useSidebarThreads();
-  const isLoose = useMemo(
-    () =>
-      projects.some(
-        (project) => project.isPersonal && project.id === thread.projectId,
-      ),
-    [projects, thread.projectId],
-  );
-  if (!isLoose || thread.parentThreadId !== null) return null;
-  return (
-    <GroupMoveMenu
-      surface={surface}
-      assignmentKey={threadAssignmentKey(thread.id)}
-    />
   );
 }

@@ -4,15 +4,16 @@ bb's sidebar thread list with group tiles on top. Split projects and threads
 into groups (ML research, documents, daily tasks, ...) and switch between them
 with one click.
 
-- A row of tiles sits between the plugin navigation and the thread list and
-  stays visible while the list scrolls. Each tile shows an icon and a short
-  label; hover shows the full name, project and thread counts, and activity.
+- A row of tiles sits above the thread list and stays visible while the list
+  scrolls. Each tile shows an icon and a short label; hover shows the full
+  name, project and thread counts, and activity.
 - **All** shows everything. A group shows its projects with all their threads,
   its loose threads (threads outside a project), and anything not filed yet.
 - A dot on a tile marks activity in that group: amber waits for input, red is
   an unread error, pulsing blue is an agent working, gray is unread.
-- **Move to group** in a project's or loose thread's menu files it. Right-click
-  a tile to edit, reorder, or delete it; **+** creates a group.
+- **Move to group** in a project's menu or a loose thread's actions menu files
+  it. Right-click a tile to edit, reorder, or delete it; **+** creates a
+  group.
 - New projects and loose threads join the active group. Opening a thread from
   another group switches the tiles to that group.
 - After a change to the active group, the groups, or the assignments, the
@@ -24,21 +25,30 @@ with one click.
 ## Fork
 
 The list is a fork of bb's bundled `thread-list` plugin at tag
-`desktop-v0.45.0` (MIT, see `LICENSE`), made with the procedure in bb's
+`desktop-v0.46.0` (MIT, see `LICENSE`), made with the procedure in bb's
 `docs/forkable-plugins.md`. The group feature lives in `shared/groups.ts`,
 `server-groups.ts`, and `app/groups/`; the list itself changes only in
-`app/model/use-sidebar-data.ts` (the group filter), the project and thread
-menus, and `app.tsx`. To take a newer bb list, apply the upstream
-changes of `plugins/thread-list` between two bb releases, then update the tag
-above:
+`app/model/use-sidebar-data.ts` (the group filter), the project menu,
+`shared/preferences.ts` (`thread-groups/move` instead of `thread-list/move`),
+and `app.tsx`. Loose threads get **Move to group** from a thread action,
+`app/groups/moveToGroupThreadAction.tsx`. To take a newer bb list, apply the
+upstream changes of `plugins/thread-list` between two bb releases, then update
+the tag above:
 
 ```sh
-scripts/sync-upstream.sh desktop-v0.45.0 desktop-v<new> --dry-run
-scripts/sync-upstream.sh desktop-v0.45.0 desktop-v<new>
+scripts/sync-upstream.sh desktop-v0.46.0 desktop-v<new> --dry-run
+scripts/sync-upstream.sh desktop-v0.46.0 desktop-v<new>
 ```
 
 The script fetches only the two tags from GitHub. Hunks that do not apply are
-left as `*.rej` files.
+left as `*.rej` files. It does not update the vendored registry items: copy
+new or changed items from `packages/plugin-registry/r/*.json` at the new tag,
+and set `@get-bb/plugin-sdk` to the version in
+`packages/plugin-sdk/package.json` at that tag.
+
+Until bb 0.46 the plugin also replaced the sidebar navigation rows, with a
+**Show in groups** menu per row. bb 0.46 removed that plugin slot and draws
+the navigation as its own rail, so the feature is gone.
 
 With the plugin installed, bb's Automatic thread list setting picks it over the
 bundled list. To go back, disable this plugin or run

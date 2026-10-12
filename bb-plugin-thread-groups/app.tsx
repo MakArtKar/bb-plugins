@@ -5,6 +5,11 @@ import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
 import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
 import { ThreadGroupsLayout } from "./app/groups/GroupTiles.js";
+import {
+  moveToGroupIcon,
+  moveToGroupThreadAction,
+} from "./app/groups/moveToGroupThreadAction.js";
+import { moveThreadAction } from "./app/rows/moveThreadAction.js";
 
 function ThreadList({
   activeThreadId,
@@ -35,4 +40,7 @@ export default definePluginApp((app) => {
       "bb's thread list with group tiles on top: file projects and threads into groups and switch between them.",
     component: ThreadList,
   });
+  app.slots.experimental_threadAction(moveThreadAction);
+  app.experimental_icons.register(moveToGroupIcon);
+  app.slots.experimental_threadAction(moveToGroupThreadAction);
 });
