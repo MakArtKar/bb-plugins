@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   ThreadChat,
-  experimental_useSidebarThreadActions,
   experimental_usePluginId,
   useBbNavigate,
   useSdk,
@@ -132,6 +131,8 @@ function describe(
     case "host-file-preview":
     case "thread-storage-file-preview":
       return { title: baseName(tab.path), icon: "File", fixed: false };
+    case "attachment-file-preview":
+      return { title: tab.name, icon: "File", fixed: false };
     case "new-tab":
       return null;
   }
@@ -220,7 +221,6 @@ function OpenBesideCard({
   extra?: ReactNode;
 }) {
   const navigate = useBbNavigate();
-  const threadActions = experimental_useSidebarThreadActions();
   return (
     <div className="p-4">
       <div className="space-y-2 rounded-lg border border-border bg-card p-4">
@@ -231,7 +231,7 @@ function OpenBesideCard({
           <button
             type="button"
             className="rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-state-hover"
-            onClick={() => threadActions.open(threadId, { split: true })}
+            onClick={() => navigate.toThread(threadId, { split: true })}
           >
             Open beside
           </button>
@@ -281,7 +281,6 @@ function FileTreeChanges({ threadId }: { threadId: string }) {
 export function ThreadWorkspace({ threadId }: { threadId: string }) {
   const sdk = useSdk();
   const navigate = useBbNavigate();
-  const threadActions = experimental_useSidebarThreadActions();
   const ownPluginId = experimental_usePluginId();
   const panels = useMemo(() => knownPanels(ownPluginId), [ownPluginId]);
   const context = useThreadContext(threadId);
@@ -561,6 +560,14 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
           />
         );
       }
+      case "attachment-file-preview":
+        return (
+          <OpenBesideCard
+            threadId={threadId}
+            title={tab.name}
+            detail="This attachment preview is shown only on the thread page."
+          />
+        );
       case "new-tab":
         return null;
     }
@@ -683,7 +690,7 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
             ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onSelect={() => threadActions.open(threadId, { split: true })}
+              onSelect={() => navigate.toThread(threadId, { split: true })}
             >
               <Icon name="ArrowUpRight" className="size-3.5" />
               More on the thread page…
