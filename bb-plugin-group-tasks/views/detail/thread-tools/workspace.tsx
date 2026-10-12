@@ -8,7 +8,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import {
-  ChangesView,
+  ReviewView,
   FilesView,
   type Changes,
   type FileTreeChangesClient,
@@ -48,7 +48,7 @@ const CHAT = "chat";
 const ACTIVE_PREFIX = "bb-tasks:thread-tab:";
 const FILE_TREE_PLUGIN_ID = "file-tree";
 const WORKFLOW_PLUGIN_ID = "workflow-graph";
-// file-tree refreshes Changes on its own realtime signal; this plugin polls.
+// file-tree refreshes Review on its own realtime signal; this plugin polls.
 const FILE_TREE_REFRESH_MS = 10_000;
 
 interface KnownPanel {
@@ -81,7 +81,7 @@ function knownPanels(ownPluginId: string): KnownPanel[] {
     {
       pluginId: FILE_TREE_PLUGIN_ID,
       actionId: "changes",
-      title: "Changes",
+      title: "Review",
       icon: "GitBranch",
     },
   ];
@@ -274,7 +274,7 @@ function useFileTreeClient(): {
 function FileTreeChanges({ threadId }: { threadId: string }) {
   const { client, revision } = useFileTreeClient();
   return (
-    <ChangesView threadId={threadId} client={client} revision={revision} />
+    <ReviewView threadId={threadId} client={client} revision={revision} />
   );
 }
 

@@ -1,6 +1,6 @@
 // bb-plugin-file-tree — backend entry.
 //
-// Changes panel: git diffs of the workspace and its submodules, computed on
+// Review panel: git diffs of the workspace and its submodules, computed on
 // the workspace's host. Its "Last step" mode needs snapshots: before a thread
 // starts a turn, the message.dispatch hook snapshots the workspace on its
 // host; when the thread goes idle or the turn fails, a second snapshot closes

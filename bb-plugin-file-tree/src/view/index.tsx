@@ -1,22 +1,25 @@
-// The Files and Changes panels of bb-plugin-file-tree, shared with the Tasks
+// The Files and Review panels of bb-plugin-file-tree, shared with the Tasks
 // plugin, which shows them inside a thread tab of its task side panel.
-// Changes reads data through a FileTreeChangesClient, so each plugin uses its
+// Review reads data through a FileTreeChangesClient, so each plugin uses its
 // own RPC path. Runtime imports are React, the plugin SDK (the host provides
 // both), and the plugin's "@/" UI components; contract.ts is imported for
 // types only. package.json here names it file-tree-view and lists it in
 // bb.pluginTailwindContent, so a plugin that bundles it gets its classes.
 import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  experimental_Diff as Diff,
   useBbNavigate,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
 import type { ChangedFile, Changes, ChangesTarget } from "../../contract";
 
+import { patchHash, ReviewDiff, useApprovals, useReviewNotes, type ReviewNote } from "./review";
+import { memory, readStored, readStoredRecord, writeStored } from "./storage";
+
 export type { Changes, ChangesTarget } from "../../contract";
+export { appendToDraft, listenReviewComments } from "./comments";
 
 /**
- * How the Changes view reads file-tree's "changes" RPC: file-tree calls its
+ * How the Review view reads file-tree's "changes" RPC: file-tree calls its
  * own method, another plugin calls it through sdk.plugins.callRpc.
  */
 export interface FileTreeChangesClient {
@@ -71,34 +74,6 @@ function sortEntries(entries: Entry[]): Entry[] {
 function relativePath(root: string, absolute: string): string {
   const base = root.replace(/[\\/]+$/, "");
   return absolute.slice(base.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
-}
-
-// The host unmounts inactive panel tabs, so panel state lives outside the
-// components. Expanded folders, open diff files, and the Changes selection are
-// also written to localStorage (per thread) and survive reloads; scroll
-// offsets, workspaces, listings, and diffs are kept in memory for the session.
-const memory = new Map<string, unknown>();
-const STORAGE_PREFIX = "bb-file-tree:";
-
-function readStored<T>(key: string, fallback: T): T {
-  if (memory.has(key)) return memory.get(key) as T;
-  try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + key);
-    if (raw !== null) return JSON.parse(raw) as T;
-  } catch {
-    // Unavailable or corrupt storage: fall back to the default.
-  }
-  return fallback;
-}
-
-function writeStored(key: string, value: unknown, persist: boolean) {
-  memory.set(key, value);
-  if (!persist) return;
-  try {
-    localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
-  } catch {
-    // Quota or privacy mode: the in-memory copy still covers tab switches.
-  }
 }
 
 /** A persisted set of paths with a toggle, e.g. expanded folders. */
@@ -381,30 +356,76 @@ function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; onToggle: () => void }) {
+/** A file's approval: none, approved for its current diff, or approved before its diff changed. */
+type Approval = "none" | "approved" | "stale";
+
+interface ReviewContext {
+  threadId: string;
+  repo: string;
+  notes: ReviewNote[];
+  addNote: (note: ReviewNote) => void;
+  removeNote: (id: string) => void;
+  onSent: (where: "composer" | "queued") => void;
+}
+
+function FileRow({
+  file,
+  open,
+  onToggle,
+  approval,
+  onApprove,
+  review,
+}: {
+  file: ChangedFile;
+  open: boolean;
+  onToggle: () => void;
+  approval: Approval;
+  onApprove: (approved: boolean) => void;
+  review: ReviewContext;
+}) {
   const status = file.status[0] ?? "M";
+  const approved = approval === "approved";
   return (
     <li className="border-b last:border-b-0">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="sticky top-0 z-10 flex w-full items-center gap-1.5 bg-background px-2 py-1.5 text-left text-[13px] hover:bg-accent"
-        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-      >
-        <HugeiconsIcon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={14} className="shrink-0 text-muted-foreground" />
-        <span className={cn("w-3 shrink-0 font-mono text-xs font-semibold", STATUS_CLASS[status])} title={STATUS_LABEL[status] ?? file.status}>
-          {status}
-        </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">
-          {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-        </span>
-        {!file.binary && (
-          <span className="shrink-0 font-mono text-xs">
-            <span className="text-green-600 dark:text-green-400">+{file.additions}</span>{" "}
-            <span className="text-red-600 dark:text-red-400">−{file.deletions}</span>
+      <div className="sticky top-0 z-10 flex items-center bg-background hover:bg-accent">
+        <button
+          type="button"
+          onClick={onToggle}
+          className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-2 text-left text-[13px]"
+          title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+        >
+          <HugeiconsIcon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={14} className="shrink-0 text-muted-foreground" />
+          <span className={cn("w-3 shrink-0 font-mono text-xs font-semibold", STATUS_CLASS[status])} title={STATUS_LABEL[status] ?? file.status}>
+            {status}
           </span>
-        )}
-      </button>
+          <span className={cn("min-w-0 flex-1 truncate font-mono text-xs", approved && "text-muted-foreground")}>
+            {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+          </span>
+          {approval === "stale" && (
+            <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400" title="The diff changed after you approved this file">
+              changed
+            </span>
+          )}
+          {!file.binary && (
+            <span className="shrink-0 font-mono text-xs">
+              <span className="text-green-600 dark:text-green-400">+{file.additions}</span>{" "}
+              <span className="text-red-600 dark:text-red-400">−{file.deletions}</span>
+            </span>
+          )}
+        </button>
+        <label
+          className="flex shrink-0 cursor-pointer items-center py-1.5 pl-2 pr-2.5"
+          title={approved ? "Approved — click to undo" : "Approve this file"}
+        >
+          <input
+            type="checkbox"
+            aria-label={`Approve ${file.path}`}
+            checked={approved}
+            onChange={(event) => onApprove(event.target.checked)}
+            className="size-3.5 cursor-pointer accent-green-600"
+          />
+        </label>
+      </div>
       {open && (
         <div className="text-xs">
           {file.binary ? (
@@ -414,7 +435,17 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
           ) : file.patch === null ? (
             <div className="px-3 py-2 text-muted-foreground">Diff is too large to show.</div>
           ) : file.patch.includes("\n@@") ? (
-            <Diff patch={file.patch} path={file.path} />
+            <ReviewDiff
+              threadId={review.threadId}
+              repo={review.repo}
+              path={file.path}
+              location={review.repo ? `${review.repo}/${file.path}` : file.path}
+              patch={file.patch}
+              notes={review.notes}
+              onNoteAdded={review.addNote}
+              onNoteRemoved={review.removeNote}
+              onSent={review.onSent}
+            />
           ) : (
             <div className="px-3 py-2 text-muted-foreground">No content changes (mode or rename only).</div>
           )}
@@ -426,38 +457,68 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
 
 /** Persisted per-file open state; files without an entry use `defaultOpen`. */
 function useOpenFiles(key: string, defaultOpen: boolean) {
-  const [state, setState] = useState<Record<string, boolean>>(() => {
-    const stored = readStored<unknown>(key, {});
-    return stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as Record<string, boolean>) : {};
-  });
+  const [state, setState] = useState<Record<string, boolean>>(() => readStoredRecord<boolean>(key));
   const isOpen = useCallback((path: string) => state[path] ?? defaultOpen, [state, defaultOpen]);
-  const toggle = useCallback(
-    (path: string) => {
+  const setOpen = useCallback(
+    (path: string, open: boolean) => {
       setState((current) => {
-        const next = { ...current, [path]: !(current[path] ?? defaultOpen) };
+        const next = { ...current, [path]: open };
         writeStored(key, next, true);
         return next;
       });
     },
-    [key, defaultOpen],
+    [key],
   );
-  return { isOpen, toggle };
+  return { isOpen, setOpen };
 }
 
-function FileList({ files, openKey, scrollKey }: { files: ChangedFile[]; openKey: string; scrollKey: string }) {
-  const { isOpen, toggle } = useOpenFiles(openKey, files.length <= AUTO_COLLAPSE_FILE_THRESHOLD);
+/** Identifies a file's diff; binary and oversized files have no patch to hash. */
+function fileHash(file: ChangedFile): string {
+  return patchHash(file.patch ?? `${file.status}:${file.oldPath ?? ""}:${file.additions}:${file.deletions}`);
+}
+
+function approvalOf(file: ChangedFile, approved: Record<string, string>): Approval {
+  const stored = approved[file.path];
+  if (stored === undefined) return "none";
+  return stored === fileHash(file) ? "approved" : "stale";
+}
+
+function FileList({
+  files,
+  openKey,
+  scrollKey,
+  approvals,
+  review,
+}: {
+  files: ChangedFile[];
+  openKey: string;
+  scrollKey: string;
+  approvals: ReturnType<typeof useApprovals>;
+  review: ReviewContext;
+}) {
+  const { isOpen, setOpen } = useOpenFiles(openKey, files.length <= AUTO_COLLAPSE_FILE_THRESHOLD);
   const scroll = useScrollMemory(scrollKey, true);
   return (
     <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-auto">
       <ul>
-        {files.map((file) => (
-          <FileRow
-            key={`${file.oldPath ?? ""}:${file.path}`}
-            file={file}
-            open={isOpen(file.path)}
-            onToggle={() => toggle(file.path)}
-          />
-        ))}
+        {files.map((file) => {
+          const approval = approvalOf(file, approvals.approved);
+          return (
+            <FileRow
+              key={`${file.oldPath ?? ""}:${file.path}`}
+              file={file}
+              open={isOpen(file.path)}
+              onToggle={() => setOpen(file.path, !isOpen(file.path))}
+              approval={approval}
+              onApprove={(approved) => {
+                approvals.set(file.path, approved ? fileHash(file) : null);
+                // Approving collapses the file; it stays one click away.
+                if (approved) setOpen(file.path, false);
+              }}
+              review={review}
+            />
+          );
+        })}
       </ul>
     </div>
   );
@@ -579,7 +640,7 @@ interface Loaded {
   changes: Changes | null;
 }
 
-function ChangesSummary({ changes, target }: { changes: Changes; target: ChangesTarget }) {
+function ChangesSummary({ changes, target, approved }: { changes: Changes; target: ChangesTarget; approved: number }) {
   const { diff, repo } = changes;
   if (diff.state !== "ready") return null;
   const additions = diff.files.reduce((sum, file) => sum + file.additions, 0);
@@ -607,15 +668,24 @@ function ChangesSummary({ changes, target }: { changes: Changes; target: Changes
         </>
       )}
       {detail && ` · ${detail}`}
+      {count > 0 && (
+        <>
+          {" · "}
+          <span className={cn(approved === count && "text-green-600 dark:text-green-400")}>
+            {approved}/{count} approved
+          </span>
+        </>
+      )}
     </span>
   );
 }
 
 /**
+ * The Review panel: diffs with per-file approval and line comments.
  * `revision` changes when the last step's snapshots change; file-tree bumps
  * it on its "last-step-changed" signal, other plugins poll.
  */
-export function ChangesView({
+export function ReviewView({
   threadId,
   client,
   revision = 0,
@@ -645,6 +715,21 @@ export function ChangesView({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const requestId = useRef(0);
+  const approvals = useApprovals(`approved:${threadId}:${selection.repo}:${value}`);
+  const { notes, add: addNote, remove: removeNote } = useReviewNotes(threadId);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const onSent = useCallback((where: "composer" | "queued") => {
+    setNotice(
+      where === "composer"
+        ? "Comment added to the thread's message box."
+        : "Comment saved. It appears in the message box when you open the thread.",
+    );
+  }, []);
 
   const refetch = useCallback(() => {
     const id = ++requestId.current;
@@ -743,6 +828,8 @@ export function ChangesView({
         files={diff.files}
         openKey={`open:${threadId}:${selection.repo}:${value}`}
         scrollKey={`changes-scroll:${dataKey}`}
+        approvals={approvals}
+        review={{ threadId, repo: selection.repo, notes, addNote, removeNote, onSent }}
       />
     );
   }
@@ -784,9 +871,16 @@ export function ChangesView({
         </div>
         {changes?.diff.state === "ready" && (
           <div className="flex min-w-0 items-center px-0.5">
-            <ChangesSummary changes={changes} target={selection.target} />
+            <ChangesSummary
+              changes={changes}
+              target={selection.target}
+              approved={
+                changes.diff.files.filter((file) => approvalOf(file, approvals.approved) === "approved").length
+              }
+            />
           </div>
         )}
+        {notice && <div className="px-0.5 text-xs text-blue-600 dark:text-blue-400">{notice}</div>}
       </div>
       {diff?.state === "ready" && diff.files.length > 0 && !error ? (
         body

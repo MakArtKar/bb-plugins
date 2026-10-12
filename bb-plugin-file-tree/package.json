@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "File Tree",
-    "description": "Adds Files (workspace file tree) and Changes (git diffs of the workspace and its submodules, including the latest agent turn) tabs to the right panel.",
+    "description": "Adds Files (workspace file tree) and Review (git diffs of the workspace and its submodules, including the latest agent turn, with per-file approval and line comments) tabs to the right panel.",
     "branding": {
       "icon": "./assets/icon.svg"
     },

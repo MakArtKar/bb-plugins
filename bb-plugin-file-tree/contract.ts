@@ -10,7 +10,7 @@ const workspaceInput = {
 };
 
 /**
- * What the Changes panel compares. "all" and "committed" start at the merge
+ * What the Review panel compares. "all" and "committed" start at the merge
  * base with the base branch; "uncommitted" starts at HEAD; "last-step" uses
  * the snapshots taken around the latest agent turn.
  */

@@ -4,9 +4,11 @@ Adds two entries to the thread right panel's **New tab → Actions** list:
 
 - **Files** — file tree of the thread's environment. Directories load on
   expand; a click on a file opens it in BB's preview.
-- **Changes** — git diffs of the workspace and its submodules.
+- **Review** — git diffs of the workspace and its submodules, with per-file
+  approval and line comments that go to the thread. (Before it was named
+  **Changes**; the action id is still `changes`, so open tabs keep working.)
 
-## Changes
+## Review
 
 The tab has two selectors:
 
@@ -38,6 +40,37 @@ Git diffs are read-only. Untracked files enter the diff through a temporary
 copy of the index, and git writes its scratch objects to a temporary
 directory, not to the repository.
 
+### Approve files
+
+Each file header has a checkbox. Check it when you have reviewed the file:
+the file collapses and the summary line counts it (`3/7 approved`).
+
+- An approval belongs to the file's diff in the selected repository and mode.
+- When the diff of an approved file changes, the checkbox clears and the file
+  shows **changed**. Review it again and check it again.
+- Approvals are kept per thread in the browser's local storage.
+
+### Comment on lines
+
+1. Click a line number to select the line. Shift+click another line to select
+   a range.
+2. Type the comment and click **Add to thread** (or press ⌘↵ / Ctrl+↵).
+3. The comment goes to the thread's message box, together with the file path,
+   the line numbers, and the selected lines as a `diff` block. Edit the
+   message if necessary, add more comments, and send it.
+
+The comment stays on its line as a note while the line keeps its number and
+text. Removing a note does not change the thread.
+
+A thread panel cannot write to the message box, so the plugin mounts an
+invisible composer action that receives the comments
+(`src/view/comments.ts`). When the thread's message box is not open (for
+example, the Review tab of a task in the Tasks plugin), the comment waits in
+local storage and appears when the thread's message box opens.
+
+The Review diff has no syntax highlighting: BB's diff component has no line
+callbacks, so the plugin draws the diff itself.
+
 Limits: 300 files, 20,000 changed lines or 256 KiB per file patch, 4 MiB total.
 
 ## How "Last step" works
@@ -58,9 +91,9 @@ rules apply, plus default excludes such as `node_modules/`, `.venv/`, and
 
     bb plugin build && bb plugin reload file-tree
 
-The Files and Changes panels live in `src/view` (package `file-tree-view`),
+The Files and Review panels live in `src/view` (package `file-tree-view`),
 so other plugins can bundle them: the Tasks plugin shows them in a thread tab
-of its task side panel. `ChangesView` reads data through a
+of its task side panel. `ReviewView` reads data through a
 `FileTreeChangesClient`; this plugin passes its own RPC, another plugin calls
 `changes` through `sdk.plugins.callRpc`. Keep the view free of runtime
 imports other than React, the plugin SDK, and the `@/` UI components.

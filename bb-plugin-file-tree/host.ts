@@ -1,4 +1,4 @@
-// Host entry: computes the Changes panel's diffs on the machine that owns the
+// Host entry: computes the Review panel's diffs on the machine that owns the
 // workspace.
 //
 // Git modes (all, committed, uncommitted, one commit) run read-only git
