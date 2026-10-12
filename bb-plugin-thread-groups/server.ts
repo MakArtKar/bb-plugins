@@ -21,6 +21,7 @@ import {
   type PreferenceValues,
 } from "./shared/preferences.js";
 import { groupCliCommands } from "./server-groups.js";
+import { createNavRailSync, NAV_RAIL_PREFERENCE_KEYS } from "./server-nav-rail.js";
 
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
@@ -83,7 +84,10 @@ function kvKey(key: PreferenceKey): string {
   return `${PREFERENCE_KV_PREFIX}${key}`;
 }
 
-export function createPreferenceStore(bb: BbPluginApi) {
+export function createPreferenceStore(
+  bb: BbPluginApi,
+  onChange: (key: PreferenceKey) => void = () => {},
+) {
   async function read<Key extends PreferenceKey>(
     key: Key,
   ): Promise<PreferenceValue<Key>> {
@@ -121,6 +125,7 @@ export function createPreferenceStore(bb: BbPluginApi) {
       value: parsed.value,
     });
     notifyGroupListeners(bb, key);
+    onChange(key);
     return parsed.value;
   }
 
@@ -131,6 +136,7 @@ export function createPreferenceStore(bb: BbPluginApi) {
     const value = getPreferenceDefault(key);
     bb.realtime.publish(PREFERENCES_CHANGED_CHANNEL, { key, value });
     notifyGroupListeners(bb, key);
+    onChange(key);
     return value;
   }
 
@@ -209,7 +215,12 @@ const JSON_OPTION = {
 } as const;
 
 export default async function threadListPlugin(bb: BbPluginApi) {
-  const store = createPreferenceStore(bb);
+  let syncNavRail = () => {};
+  const store = createPreferenceStore(bb, (key) => {
+    if (NAV_RAIL_PREFERENCE_KEYS.has(key)) syncNavRail();
+  });
+  const navRail = createNavRailSync(bb, store);
+  syncNavRail = () => void navRail.sync();
 
   bb.rpc.register(threadListRpcContract, {
     async listPreferences() {
@@ -328,4 +339,5 @@ export default async function threadListPlugin(bb: BbPluginApi) {
       `migrated sidebar preferences from bb settings: ${migrated.join(", ")}`,
     );
   }
+  syncNavRail();
 }

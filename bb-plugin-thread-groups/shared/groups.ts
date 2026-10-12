@@ -223,3 +223,114 @@ export function filterByGroup<
     ),
   };
 }
+
+/**
+ * Sidebar navigation item id (`<pluginId>/<panelId>` or `__bb__/<item>`) →
+ * the groups it shows in. An absent item shows in every group; an empty list
+ * shows it only under All.
+ */
+export const navigationGroupsSchema = z
+  .record(
+    z.string().min(1).max(1_024),
+    z
+      .array(groupIdSchema)
+      .max(GROUP_LIMIT)
+      .transform((ids) => [...new Set(ids)]),
+  )
+  .refine(
+    (value) => Object.keys(value).length <= ASSIGNMENT_LIMIT,
+    `At most ${ASSIGNMENT_LIMIT} navigation items`,
+  );
+export type NavigationGroups = z.infer<typeof navigationGroupsSchema>;
+
+/** Longest caption under a navigation rail icon. */
+export const NAVIGATION_LABEL_MAX_LENGTH = 12;
+
+/**
+ * Navigation rail item id → the short caption shown under its icon. Items
+ * without one show their own title.
+ */
+export const navigationLabelsSchema = z
+  .record(
+    z.string().min(1).max(1_024),
+    z.string().trim().min(1).max(NAVIGATION_LABEL_MAX_LENGTH),
+  )
+  .refine(
+    (value) => Object.keys(value).length <= ASSIGNMENT_LIMIT,
+    `At most ${ASSIGNMENT_LIMIT} navigation items`,
+  );
+export type NavigationLabels = z.infer<typeof navigationLabelsSchema>;
+
+export function isNavigationItemInGroup(
+  navigationGroups: NavigationGroups,
+  itemId: string,
+  activeGroupId: string,
+): boolean {
+  if (activeGroupId === ALL_GROUPS_ID) return true;
+  const groupIds = navigationGroups[itemId];
+  return groupIds === undefined || groupIds.includes(activeGroupId);
+}
+
+export function showNavigationItemInAllGroups(
+  navigationGroups: NavigationGroups,
+  itemId: string,
+): NavigationGroups {
+  if (navigationGroups[itemId] === undefined) return navigationGroups;
+  const next = { ...navigationGroups };
+  delete next[itemId];
+  return next;
+}
+
+/**
+ * The "All groups" checkbox: from every group it clears them all, so the item
+ * shows only under All; from any other selection it selects every group.
+ */
+export function toggleNavigationItemAllGroups(
+  navigationGroups: NavigationGroups,
+  itemId: string,
+): NavigationGroups {
+  if (navigationGroups[itemId] !== undefined) {
+    return showNavigationItemInAllGroups(navigationGroups, itemId);
+  }
+  return { ...navigationGroups, [itemId]: [] };
+}
+
+/**
+ * Adds or removes one group. A list that covers every group collapses back to
+ * "all groups", so groups created later include the item too.
+ */
+export function toggleNavigationItemGroup(
+  navigationGroups: NavigationGroups,
+  itemId: string,
+  groupId: string,
+  allGroupIds: readonly string[],
+): NavigationGroups {
+  const current = navigationGroups[itemId] ?? allGroupIds;
+  const selected = new Set(current.filter((id) => allGroupIds.includes(id)));
+  if (selected.has(groupId)) selected.delete(groupId);
+  else selected.add(groupId);
+  if (allGroupIds.every((id) => selected.has(id))) {
+    return showNavigationItemInAllGroups(navigationGroups, itemId);
+  }
+  return {
+    ...navigationGroups,
+    [itemId]: allGroupIds.filter((id) => selected.has(id)),
+  };
+}
+
+/** Drops a deleted group; an item left without groups shows everywhere again. */
+export function withoutNavigationGroup(
+  navigationGroups: NavigationGroups,
+  groupId: string,
+): NavigationGroups {
+  const next: NavigationGroups = {};
+  for (const [itemId, groupIds] of Object.entries(navigationGroups)) {
+    if (!groupIds.includes(groupId)) {
+      next[itemId] = groupIds;
+      continue;
+    }
+    const remaining = groupIds.filter((id) => id !== groupId);
+    if (remaining.length > 0) next[itemId] = remaining;
+  }
+  return next;
+}

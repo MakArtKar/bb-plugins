@@ -74,6 +74,31 @@ describe("bb thread-groups groups", () => {
   });
 });
 
+describe("bb thread-groups nav", () => {
+  it("limits items to groups, clears them, and forgets deleted groups", async () => {
+    const { run } = await setup();
+    await run("groups", "add", "ML", "--id", "ml", "--icon", "flask");
+    await run("groups", "add", "Daily", "--id", "daily", "--icon", "sun");
+    expect((await run("nav", "list")).stdout).toContain("every group");
+
+    expect((await run("nav", "set", "gpu-monitor/gpus", "ml,daily")).exitCode).toBe(0);
+    expect((await run("nav", "set", "ml-watch/runs", "ml")).exitCode).toBe(0);
+    expect((await run("nav", "set", "linear/board", "none")).exitCode).toBe(0);
+    expect((await run("nav", "set", "x/y", "nope")).exitCode).not.toBe(0);
+    const listed = async () =>
+      JSON.parse((await run("nav", "list", "--json")).stdout) as Record<string, string[]>;
+    expect(await listed()).toEqual({
+      "gpu-monitor/gpus": ["ml", "daily"],
+      "ml-watch/runs": ["ml"],
+      "linear/board": [],
+    });
+
+    await run("nav", "set", "linear/board", "all");
+    await run("groups", "remove", "ml");
+    expect(await listed()).toEqual({ "gpu-monitor/gpus": ["daily"] });
+  });
+});
+
 describe("assignmentKeyFor", () => {
   it("maps ids to assignment keys", () => {
     expect(assignmentKeyFor("proj_1")).toBe("project:proj_1");

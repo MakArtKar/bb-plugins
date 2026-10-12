@@ -5,6 +5,7 @@ import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
 import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
 import { ThreadGroupsLayout } from "./app/groups/GroupTiles.js";
+import { NavRailLabels } from "./app/groups/NavRailLabels.js";
 import {
   moveToGroupIcon,
   moveToGroupThreadAction,
@@ -21,6 +22,7 @@ function ThreadList({
     <CompactViewportOverrideProvider isCompactViewport={isCompactViewport}>
       <TooltipProvider>
         <PreferencesSync />
+        <NavRailLabels />
         <ThreadGroupsLayout activeThreadId={activeThreadId}>
           <ProjectList
             activeThreadId={activeThreadId}

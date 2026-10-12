@@ -52,6 +52,10 @@ export const sidebarShowProviderIconsAtom =
 export const threadGroupsAtom = createSyncedPreferenceAtom("groups");
 export const groupAssignmentsAtom =
   createSyncedPreferenceAtom("groupAssignments");
+export const navigationGroupsAtom =
+  createSyncedPreferenceAtom("navigationGroups");
+export const navigationLabelsAtom =
+  createSyncedPreferenceAtom("navigationLabels");
 export const storedActiveGroupIdAtom =
   createSyncedPreferenceAtom("activeGroup");
 /** The stored active group, or "all" once that group is deleted. */

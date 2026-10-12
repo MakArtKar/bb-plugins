@@ -1,6 +1,6 @@
 ---
 name: thread-groups
-description: "Manage sidebar thread groups (the tiles above the thread list: ML research, documents, daily, ...): list, add, edit, remove, assign projects or loose threads, and switch the active group. Also the thread list's layout preferences: organization mode, sort, section order, hidden and collapsed groups, row actions."
+description: "Manage sidebar thread groups (the tiles above the thread list: ML research, documents, daily, ...): list, add, edit, remove, assign projects or loose threads, and switch the active group; limit navigation rail items to groups and give rail icons short captions. Also the thread list's layout preferences: organization mode, sort, section order, hidden and collapsed groups, row actions."
 ---
 
 # Thread groups
@@ -42,13 +42,34 @@ camera, palette, gamepad, leaf, coffee, folder, layers. Colors: gray, blue,
 sky, teal, green, lime, amber, orange, red, pink, violet, indigo. The tile
 label holds at most 12 characters and defaults to the name's first word.
 
-The groups are the `groups`, `groupAssignments`, and `activeGroup`
-preferences below; the active group is shared by every window.
+bb's navigation rail (Plugins, Skills, Automations, plugin panels such as
+GPUs or Tasks) follows the active group too. An item limited to some groups
+moves into the rail's **More** menu in every other group; items without a
+limit show in every group. Each rail icon has a caption: the item's title, or
+a short label of at most 12 characters.
+
+```sh
+bb thread-groups nav list [--json]
+bb thread-groups nav set <item> <all|none|group,group,...>
+bb thread-groups nav label <item> <label|default>
+```
+
+Item ids are `<pluginId>/<panelId>` for plugin panels (`gpu-monitor/gpus`,
+`ml-watch/runs`, `group-tasks/tasks`, `workflow-graph/workflows`) and
+`__bb__/<item>` for bb's items (`__bb__/extensions` is Plugins,
+`__bb__/skills`, `__bb__/automations`); `bb settings ui get
+sidebar.pluginPanelOrder` lists them all. `none` keeps an item only under All.
+`nav label` also takes `__bb__/home`, `__bb__/more`, and `__bb__/settings`.
+Deleting a group returns items limited to just that group to every group.
+
+The groups are the `groups`, `groupAssignments`, `navigationGroups`,
+`navigationLabels`, and `activeGroup` preferences below; the active group is
+shared by every window.
 
 # Layout preferences
 
 The Thread groups plugin owns the sidebar's layout state. Read it with
-`bb thread-groups prefs list --json`; keys are `groups`, `groupAssignments`, `activeGroup`, `showProviderIcons`, `threadLifecycles`, `organizationMode`,
+`bb thread-groups prefs list --json`; keys are `groups`, `groupAssignments`, `navigationGroups`, `navigationLabels`, `activeGroup`, `showProviderIcons`, `threadLifecycles`, `organizationMode`,
 `environmentGrouping`, `groupByReadStatus`, `chronologicalSort`, `sortDirection`, `sectionOrder`,
 `manualSectionOrder`, `machineSectionOrder`, `hiddenGroups` (including the
 built-in `threads` group), `rowActions`,

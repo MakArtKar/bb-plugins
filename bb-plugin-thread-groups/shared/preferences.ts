@@ -3,6 +3,8 @@ import {
   ALL_GROUPS_ID,
   activeGroupSchema,
   groupAssignmentsSchema,
+  navigationGroupsSchema,
+  navigationLabelsSchema,
   threadGroupsSchema,
 } from "./groups.js";
 
@@ -106,6 +108,18 @@ export const preferenceDefinitions = {
     groupAssignmentsSchema,
     {},
     "Group of each project (project:<id>) and of each thread outside a project (thread:<id>). Project threads follow their project; unassigned items show in every group.",
+    null,
+  ),
+  navigationGroups: definePreference(
+    navigationGroupsSchema,
+    {},
+    "Groups each navigation rail item shows in, by item id (<pluginId>/<panelId> or __bb__/<item>). Absent items show in every group; an empty list shows the item only under All. Items outside the active group move into the rail's More menu.",
+    null,
+  ),
+  navigationLabels: definePreference(
+    navigationLabelsSchema,
+    {},
+    "Short caption under a navigation rail icon, by item id (<pluginId>/<panelId>, __bb__/<item>, or __bb__/home, __bb__/more, __bb__/settings). Items without one show their own title.",
     null,
   ),
   activeGroup: definePreference(

@@ -9,12 +9,14 @@ import {
   createGroupResolver,
   newGroupId,
   withoutGroupAssignments,
+  withoutNavigationGroup,
   type GroupResolver,
   type ThreadGroup,
 } from "../../shared/groups.js";
 import {
   activeGroupIdAtom,
   groupAssignmentsAtom,
+  navigationGroupsAtom,
   threadGroupsAtom,
 } from "../preferences/atoms.js";
 import {
@@ -36,6 +38,7 @@ export function useThreadGroupActions(): ThreadGroupActions {
   const groups = useAtomValue(threadGroupsAtom);
   const setGroups = useSetAtom(threadGroupsAtom);
   const setAssignments = useSetAtom(groupAssignmentsAtom);
+  const setNavigationGroups = useSetAtom(navigationGroupsAtom);
   const activeGroupId = useAtomValue(activeGroupIdAtom);
   const setActiveGroupId = useSetAtom(activeGroupIdAtom);
   return useMemo<ThreadGroupActions>(
@@ -56,6 +59,7 @@ export function useThreadGroupActions(): ThreadGroupActions {
       remove(id) {
         setGroups((current) => current.filter((group) => group.id !== id));
         setAssignments((current) => withoutGroupAssignments(current, id));
+        setNavigationGroups((current) => withoutNavigationGroup(current, id));
         if (activeGroupId === id) setActiveGroupId(ALL_GROUPS_ID);
       },
       move(id, delta) {
@@ -79,7 +83,14 @@ export function useThreadGroupActions(): ThreadGroupActions {
         });
       },
     }),
-    [activeGroupId, groups, setActiveGroupId, setAssignments, setGroups],
+    [
+      activeGroupId,
+      groups,
+      setActiveGroupId,
+      setAssignments,
+      setGroups,
+      setNavigationGroups,
+    ],
   );
 }
 

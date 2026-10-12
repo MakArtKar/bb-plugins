@@ -4,11 +4,13 @@ import {
   GROUP_COLOR_IDS,
   GROUP_ICON_IDS,
   groupTileLabel,
+  NAVIGATION_LABEL_MAX_LENGTH,
   newGroupId,
   projectAssignmentKey,
   threadAssignmentKey,
   threadGroupSchema,
   withoutGroupAssignments,
+  withoutNavigationGroup,
   type ThreadGroup,
 } from "./shared/groups.js";
 import type { createPreferenceStore } from "./server.js";
@@ -182,6 +184,10 @@ export function groupCliCommands(store: PreferenceStore) {
           "groupAssignments",
           withoutGroupAssignments(await store.read("groupAssignments"), group.id),
         );
+        await store.write(
+          "navigationGroups",
+          withoutNavigationGroup(await store.read("navigationGroups"), group.id),
+        );
         if ((await store.read("activeGroup")) === group.id) {
           await store.write("activeGroup", ALL_GROUPS_ID);
         }
@@ -222,6 +228,91 @@ export function groupCliCommands(store: PreferenceStore) {
           stdout: input.options.json
             ? JSON.stringify({ group: groupId, keys })
             : `${keys.join(", ")} → ${groupId}`,
+        };
+      },
+    }),
+    "nav list": cliCommand({
+      summary:
+        "List sidebar navigation items limited to some groups; unlisted items show in every group",
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const navigationGroups = await store.read("navigationGroups");
+        const entries = Object.entries(navigationGroups);
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify(navigationGroups)
+            : entries.length === 0
+              ? "Every navigation item shows in every group."
+              : entries
+                  .map(([itemId, groupIds]) => `${itemId}\t${groupIds.join(",") || "(only All)"}`)
+                  .join("\n"),
+        };
+      },
+    }),
+    "nav set": cliCommand({
+      summary: "Choose the groups a sidebar navigation item shows in",
+      positionals: [
+        {
+          name: "item",
+          description: "Item id: <pluginId>/<panelId> (e.g. gpu-monitor/gpus) or __bb__/<item>",
+          required: true,
+        },
+        {
+          name: "groups",
+          description: "all, none (only under All), or comma-separated group ids",
+          required: true,
+        },
+      ],
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const { item, groups: raw } = input.positionals;
+        const next = { ...(await store.read("navigationGroups")) };
+        if (raw === "all") {
+          delete next[item];
+        } else {
+          const ids =
+            raw === "none" ? [] : raw.split(",").map((id) => id.trim()).filter(Boolean);
+          const known = await store.read("groups");
+          for (const id of ids) requireGroup(known, id);
+          next[item] = ids;
+        }
+        await store.write("navigationGroups", next);
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify({ item, groups: next[item] ?? "all" })
+            : `${item} → ${next[item]?.join(",") || (next[item] ? "only All" : "all groups")}`,
+        };
+      },
+    }),
+    "nav label": cliCommand({
+      summary: "Set the short caption under a navigation rail icon",
+      positionals: [
+        {
+          name: "item",
+          description:
+            "Item id: <pluginId>/<panelId>, __bb__/<item>, or __bb__/home, __bb__/more, __bb__/settings",
+          required: true,
+        },
+        {
+          name: "label",
+          description: `Caption of at most ${NAVIGATION_LABEL_MAX_LENGTH} characters, or default for the item's own title`,
+          required: true,
+        },
+      ],
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const { item, label } = input.positionals;
+        const next = { ...(await store.read("navigationLabels")) };
+        if (label === "default") delete next[item];
+        else next[item] = label;
+        const saved = await store.write("navigationLabels", next);
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify({ item, label: saved[item] ?? null })
+            : `${item} → ${saved[item] ?? "its own title"}`,
         };
       },
     }),
