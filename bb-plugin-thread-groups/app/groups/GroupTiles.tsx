@@ -38,6 +38,7 @@ import {
 } from "../preferences/atoms.js";
 import { usePreferencesReady } from "../preferences/PreferencesSync.js";
 import { GroupDialog, type GroupDraft } from "./GroupDialog.js";
+import { RailItemsMenu } from "./RailItemsMenu.js";
 import { ThreadGroupGlyph } from "./group-style.js";
 import {
   useFollowActiveThread,
@@ -373,6 +374,7 @@ function GroupTileMenu({
         <ActionMenuItem surface="context" icon="Edit" onSelect={onEdit}>
           Edit group…
         </ActionMenuItem>
+        <RailItemsMenu group={group} />
         {canMoveLeft ? (
           <ActionMenuItem
             surface="context"

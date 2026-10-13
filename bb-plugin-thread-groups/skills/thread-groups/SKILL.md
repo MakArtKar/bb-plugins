@@ -45,8 +45,9 @@ label holds at most 12 characters and defaults to the name's first word.
 bb's navigation rail (Plugins, Skills, Automations, plugin panels such as
 GPUs or Tasks) follows the active group too. An item limited to some groups
 moves into the rail's **More** menu in every other group; items without a
-limit show in every group. Each rail icon has a caption: the item's title, or
-a short label of at most 12 characters.
+limit show in every group. In the app, right-click a group tile and open
+**Navigation rail**: checked items show in that group. Each rail icon has a
+caption: the item's title, or a short label of at most 12 characters.
 
 ```sh
 bb thread-groups nav list [--json]

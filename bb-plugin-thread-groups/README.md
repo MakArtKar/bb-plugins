@@ -19,8 +19,8 @@ with one click.
 - After a change to the active group, the groups, or the assignments, the
   plugin tells [bb-plugin-group-tasks](../bb-plugin-group-tasks) to refresh
   its project filter. Nothing happens when that plugin is not installed.
-- Navigation rail items can be limited to some groups; the rest move into the
-  rail's **More** menu. Each rail icon has a caption, and long titles can get
+- Navigation rail items can be limited to some groups (right-click a tile →
+  **Navigation rail**); the rest move into the rail's **More** menu. Each rail icon has a caption, and long titles can get
   a short label.
 - `bb thread-groups groups ...` and `bb thread-groups nav ...` manage groups
   and rail items from the CLI; see `skills/thread-groups/SKILL.md`.
