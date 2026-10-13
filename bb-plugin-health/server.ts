@@ -31,6 +31,7 @@ import {
   idSchema,
   KINDS,
   localDate,
+  makeEntry,
   metricSchema,
   OPS,
   parseClock,
@@ -401,7 +402,7 @@ export default async function plugin(bb: BbPluginApi) {
                   const value = parseValue(m, raw);
                   const clock = m.kind === "time" ? parseClock(raw) : null;
                   added.push(
-                    entrySchema.parse({
+                    makeEntry({
                       id: freshEntryId(added),
                       metric: m.id,
                       date: date ?? (clock !== null ? dateForClock(clock, now) : localDate(now)),
@@ -461,7 +462,7 @@ export default async function plugin(bb: BbPluginApi) {
               serialized(async () => {
                 const { key, index, entry } = findEntry(positionals.entry);
                 const m = findMetric(config, entry.metric);
-                const next = entrySchema.parse({
+                const next = makeEntry({
                   ...entry,
                   value: options.value !== undefined ? parseValue(m, options.value) : entry.value,
                   date: options.date !== undefined ? resolveDate(options.date, new Date()) : entry.date,

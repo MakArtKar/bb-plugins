@@ -94,6 +94,16 @@ export const entrySchema = z.object({
 });
 export type Entry = z.infer<typeof entrySchema>;
 
+/**
+ * Parse an entry and drop keys left undefined, such as `threadId` when a
+ * script logs outside a thread. RPC results must be plain JSON values.
+ */
+export function makeEntry(input: unknown): Entry {
+  const entry = entrySchema.parse(input);
+  for (const key of Object.keys(entry) as (keyof Entry)[]) if (entry[key] === undefined) delete entry[key];
+  return entry;
+}
+
 export const configSchema = z.object({
   version: z.literal(1),
   metrics: z.array(metricSchema),

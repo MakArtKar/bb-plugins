@@ -10,6 +10,7 @@ import {
   findMetric,
   formatClock,
   formatValue,
+  makeEntry,
   parseGoalTarget,
   parseValue,
   resolveDate,
@@ -91,6 +92,14 @@ describe("values", () => {
     expect(parseGoalTarget(m("sleep"), ">=7.5")).toEqual({ op: "gte", target: 7.5 });
     expect(parseGoalTarget(m("bedtime"), "<= 23:30")).toEqual({ op: "lte", target: clockToValue(23 * 60 + 30) });
     expect(parseGoalTarget(m("weight"), "76")).toEqual({ op: undefined, target: 76 });
+  });
+});
+
+describe("entries", () => {
+  it("drop undefined optional keys", () => {
+    const made = makeEntry({ id: "e-abc123", metric: "steps", date: "2026-10-11", value: 8532, note: undefined, at: "2026-10-11T10:00:00.000Z", threadId: undefined });
+    expect(Object.keys(made).sort()).toEqual(["at", "date", "id", "metric", "value"]);
+    expect(makeEntry({ ...made, threadId: "thr_x" }).threadId).toBe("thr_x");
   });
 });
 
