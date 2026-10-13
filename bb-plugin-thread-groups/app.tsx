@@ -6,6 +6,7 @@ import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
 import { ThreadGroupsLayout } from "./app/groups/GroupTiles.js";
 import { NavRailLabels } from "./app/groups/NavRailLabels.js";
+import { RailItemGroupsMenu } from "./app/groups/RailItemGroupsMenu.js";
 import {
   moveToGroupIcon,
   moveToGroupThreadAction,
@@ -23,6 +24,7 @@ function ThreadList({
       <TooltipProvider>
         <PreferencesSync />
         <NavRailLabels />
+        <RailItemGroupsMenu />
         <ThreadGroupsLayout activeThreadId={activeThreadId}>
           <ProjectList
             activeThreadId={activeThreadId}

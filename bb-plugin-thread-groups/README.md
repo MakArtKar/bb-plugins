@@ -19,8 +19,9 @@ with one click.
 - After a change to the active group, the groups, or the assignments, the
   plugin tells [bb-plugin-group-tasks](../bb-plugin-group-tasks) to refresh
   its project filter. Nothing happens when that plugin is not installed.
-- Navigation rail items can be limited to some groups (right-click a tile →
-  **Navigation rail**); the rest move into the rail's **More** menu. Each rail icon has a caption, and long titles can get
+- Navigation rail items can be limited to some groups: right-click a rail item
+  → **Show in groups**, or right-click a tile → **Navigation rail**. Items
+  outside the active group move into the rail's **More** menu. Each rail icon has a caption, and long titles can get
   a short label.
 - `bb thread-groups groups ...` and `bb thread-groups nav ...` manage groups
   and rail items from the CLI; see `skills/thread-groups/SKILL.md`.
@@ -50,7 +51,7 @@ and set `@get-bb/plugin-sdk` to the version in
 `packages/plugin-sdk/package.json` at that tag.
 
 bb 0.46 draws the navigation as its own icon rail and no longer lets a plugin
-replace it. The plugin keeps two things for it:
+replace it. The plugin keeps three things for it:
 
 - `server-nav-rail.ts` limits rail items to thread groups (the
   `navigationGroups` preference). When the active group changes, it moves the
@@ -62,6 +63,10 @@ replace it. The plugin keeps two things for it:
   has no API for this, so it is CSS on the rail's markup (`data-testid`,
   `data-nav-rail-item`, `aria-label`). If bb changes that markup, the rail
   shows bare icons again.
+- `app/groups/RailItemGroupsMenu.tsx` adds **Show in groups** to bb's
+  right-click menu of a rail item, the same way: it notes which
+  `data-nav-rail-item` was right-clicked and appends a section to bb's menu
+  labelled `<title> panel options` or `<title> options`.
 
 With the plugin installed, bb's Automatic thread list setting picks it over the
 bundled list. To go back, disable this plugin or run
