@@ -33,6 +33,8 @@ import Folder01Icon from "@hugeicons/core-free-icons/Folder01Icon";
 import FolderOpenIcon from "@hugeicons/core-free-icons/FolderOpenIcon";
 import RefreshIcon from "@hugeicons/core-free-icons/RefreshIcon";
 import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
+import UnfoldLessIcon from "@hugeicons/core-free-icons/UnfoldLessIcon";
+import UnfoldMoreIcon from "@hugeicons/core-free-icons/UnfoldMoreIcon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -458,18 +460,28 @@ function FileRow({
 /** Persisted per-file open state; files without an entry use `defaultOpen`. */
 function useOpenFiles(key: string, defaultOpen: boolean) {
   const [state, setState] = useState<Record<string, boolean>>(() => readStoredRecord<boolean>(key));
+  const [loadedKey, setLoadedKey] = useState(key);
+  if (loadedKey !== key) {
+    setLoadedKey(key);
+    setState(readStoredRecord<boolean>(key));
+  }
   const isOpen = useCallback((path: string) => state[path] ?? defaultOpen, [state, defaultOpen]);
-  const setOpen = useCallback(
-    (path: string, open: boolean) => {
+  const update = useCallback(
+    (change: Record<string, boolean>) => {
       setState((current) => {
-        const next = { ...current, [path]: open };
+        const next = { ...current, ...change };
         writeStored(key, next, true);
         return next;
       });
     },
     [key],
   );
-  return { isOpen, setOpen };
+  const setOpen = useCallback((path: string, open: boolean) => update({ [path]: open }), [update]);
+  const setAllOpen = useCallback(
+    (paths: string[], open: boolean) => update(Object.fromEntries(paths.map((path) => [path, open]))),
+    [update],
+  );
+  return { isOpen, setOpen, setAllOpen };
 }
 
 /** Identifies a file's diff; binary and oversized files have no patch to hash. */
@@ -485,18 +497,19 @@ function approvalOf(file: ChangedFile, approved: Record<string, string>): Approv
 
 function FileList({
   files,
-  openKey,
+  isOpen,
+  setOpen,
   scrollKey,
   approvals,
   review,
 }: {
   files: ChangedFile[];
-  openKey: string;
+  isOpen: (path: string) => boolean;
+  setOpen: (path: string, open: boolean) => void;
   scrollKey: string;
   approvals: ReturnType<typeof useApprovals>;
   review: ReviewContext;
 }) {
-  const { isOpen, setOpen } = useOpenFiles(openKey, files.length <= AUTO_COLLAPSE_FILE_THRESHOLD);
   const scroll = useScrollMemory(scrollKey, true);
   return (
     <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-auto">
@@ -806,6 +819,11 @@ export function ReviewView({
       : { label: MODE_LABEL[selection.target.type] };
 
   const diff = changes?.diff;
+  const files = diff?.state === "ready" ? diff.files : [];
+  const openFiles = useOpenFiles(`open:${threadId}:${selection.repo}:${value}`, files.length <= AUTO_COLLAPSE_FILE_THRESHOLD);
+  // One button: collapse all while any file is open, else expand all.
+  const anyOpen = files.some((file) => openFiles.isOpen(file.path));
+  const foldLabel = anyOpen ? "Collapse all files" : "Expand all files";
   let body: ReactNode;
   if (error) {
     body = <div className="p-3 text-sm text-destructive">{error}</div>;
@@ -826,7 +844,8 @@ export function ReviewView({
       <FileList
         key={dataKey}
         files={diff.files}
-        openKey={`open:${threadId}:${selection.repo}:${value}`}
+        isOpen={openFiles.isOpen}
+        setOpen={openFiles.setOpen}
         scrollKey={`changes-scroll:${dataKey}`}
         approvals={approvals}
         review={{ threadId, repo: selection.repo, notes, addNote, removeNote, onSent }}
@@ -858,6 +877,18 @@ export function ReviewView({
             onChange={(next) => setSelection({ repo: selection.repo, target: targetFromValue(next) })}
             className="min-w-0 flex-[2] basis-40"
           />
+          <span className="shrink-0" title={files.length > 0 ? foldLabel : undefined}>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              aria-label={foldLabel}
+              disabled={files.length === 0}
+              onClick={() => openFiles.setAllOpen(files.map((file) => file.path), !anyOpen)}
+            >
+              <HugeiconsIcon icon={anyOpen ? UnfoldLessIcon : UnfoldMoreIcon} size={15} />
+            </Button>
+          </span>
           <Button
             variant="ghost"
             size="icon"

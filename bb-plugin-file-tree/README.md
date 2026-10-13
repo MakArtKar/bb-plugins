@@ -32,7 +32,8 @@ change. If the parent's base does not have the submodule, the submodule's
 default branch (`origin/HEAD`, `main`, `master`) is the base.
 
 The selection and the open or closed state of each file are kept per thread.
-Diffs with more than 10 files start collapsed.
+Diffs with more than 10 files start collapsed. The button next to **Refresh**
+collapses all files; when all files are collapsed, it expands them all.
 
 BB's built-in **Diff** tab is not changed: plugins cannot extend or hide it.
 
