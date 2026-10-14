@@ -30,6 +30,7 @@ import { ThreadInfo } from "./info.js";
 import { ThreadChanges } from "./changes.js";
 import { ThreadTerminal } from "./terminal.js";
 import { ThreadBrowser, findBrowserTarget } from "./browser.js";
+import { interceptFileLinks } from "./file-links.js";
 import {
   newTabId,
   pluginPanelTabId,
@@ -413,15 +414,27 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
   };
 
   const environment = context.data?.environment ?? null;
+  const onChatClick = interceptFileLinks(
+    environment
+      ? {
+          environmentId: environment.id,
+          hostId: environment.hostId,
+          root: environment.path,
+        }
+      : null,
+    navigate.experimental_openFilePreview,
+  );
   let body: ReactNode;
   if (showChat) {
     body = (
-      <ThreadChat
-        key={threadId}
-        threadId={threadId}
-        variant="compact"
-        className="min-h-0 flex-1"
-      />
+      <div className="flex min-h-0 flex-1 flex-col" onClickCapture={onChatClick}>
+        <ThreadChat
+          key={threadId}
+          threadId={threadId}
+          variant="compact"
+          className="min-h-0 flex-1"
+        />
+      </div>
     );
   } else if (!activeTab) {
     body = null;
@@ -461,12 +474,17 @@ export function ThreadWorkspace({ threadId }: { threadId: string }) {
         );
       case "side-chat":
         return tab.threadId ? (
-          <ThreadChat
-            key={tab.threadId}
-            threadId={tab.threadId}
-            variant="compact"
-            className="min-h-0 flex-1"
-          />
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            onClickCapture={onChatClick}
+          >
+            <ThreadChat
+              key={tab.threadId}
+              threadId={tab.threadId}
+              variant="compact"
+              className="min-h-0 flex-1"
+            />
+          </div>
         ) : (
           <OpenBesideCard
             threadId={threadId}
