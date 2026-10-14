@@ -62,9 +62,13 @@ export function splitLocation(value: string): { path: string; lines: LineRange }
   return { path: value, lines: null };
 }
 
+// A file name with an extension, or a folder written with a trailing slash.
+// Other bare paths may be app routes, so they count only inside the
+// workspace (see fileLinkTarget).
 function looksLikeFile(path: string): boolean {
+  if (path.endsWith("/")) return true;
   const name = path.split("/").pop() ?? "";
-  return name.includes(".") && !path.endsWith("/");
+  return name.includes(".");
 }
 
 function normalize(path: string): string | null {
@@ -81,9 +85,12 @@ function normalize(path: string): string | null {
 
 // The absolute or root-relative path a link points at, or null when the
 // href is not a local file (a URL, an app route, an anchor).
-function linkPath(
-  href: string,
-): { path: string; absolute: boolean; lines: LineRange } | null {
+function linkPath(href: string): {
+  path: string;
+  absolute: boolean;
+  lines: LineRange;
+  workspaceOnly: boolean;
+} | null {
   const trimmed = href.trim();
   if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("?")) {
     return null;
@@ -98,18 +105,22 @@ function linkPath(
     const scheme = url.protocol.slice(0, -1);
     if (scheme === "file" && !url.host) {
       const { path, lines } = splitLocation(decode(url.pathname) + url.hash);
-      return { path, absolute: true, lines };
+      return { path, absolute: true, lines, workspaceOnly: false };
     }
     if (EDITOR_SCHEMES.has(scheme) && url.host === "file") {
       const { path, lines } = splitLocation(decode(url.pathname));
-      return { path, absolute: true, lines };
+      return { path, absolute: true, lines, workspaceOnly: false };
     }
     return null;
   }
   if (trimmed.startsWith("//")) return null;
   const { path, lines } = splitLocation(decode(trimmed));
-  if (!looksLikeFile(path)) return null;
-  return { path, absolute: path.startsWith("/"), lines };
+  return {
+    path,
+    absolute: path.startsWith("/"),
+    lines,
+    workspaceOnly: !looksLikeFile(path),
+  };
 }
 
 export function fileLinkTarget(
@@ -145,6 +156,7 @@ export function fileLinkTarget(
       location,
     };
   }
+  if (link.workspaceOnly) return null;
   return {
     target: { kind: "host", hostId: workspace.hostId, path: absolute },
     location,

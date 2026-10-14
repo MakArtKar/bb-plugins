@@ -46,6 +46,23 @@ describe("fileLinkTarget", () => {
     });
   });
 
+  it("opens folders like files", () => {
+    for (const href of ["/repo/src", "/repo/src/", "src", "./src/", "file:///repo/src"]) {
+      expect(fileLinkTarget(href, workspace)?.target).toEqual({
+        kind: "workspace",
+        environmentId: "env_1",
+        path: "src",
+      });
+    }
+    expect(fileLinkTarget("/tmp/logs/", workspace)?.target).toEqual({
+      kind: "host",
+      hostId: "host_1",
+      path: "/tmp/logs",
+    });
+    // A bare folder outside the workspace may be an app route.
+    expect(fileLinkTarget("/tmp/logs", workspace)).toBeNull();
+  });
+
   it("ignores URLs, app routes, and anchors", () => {
     for (const href of [
       "https://example.com/a.ts",

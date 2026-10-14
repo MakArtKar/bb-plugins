@@ -90,7 +90,10 @@ threads.
   - The expand button makes the side panel fill the page.
   - File links in the chat (`/abs/path`, `file://`, `vscode://file/`,
     paths relative to the workspace, with `:12` or `#L3-L9`) open bb's file
-    preview in the right panel of the Tasks page (cmd+J). bb gives an
+    preview in the right panel of the Tasks page (cmd+J). Folder links open
+    there too, as on the thread page; a bare path without an extension or a
+    trailing `/` counts only inside the workspace, since it can be an app
+    route. bb gives an
     embedded `ThreadChat` no file-link handler, so without this it opened
     them in the browser (`views/detail/thread-tools/file-links.ts`).
 - `task_threads.role` is `core` or `worker` (schema migration 9). The
