@@ -4,6 +4,7 @@ import {
   GROUP_COLOR_IDS,
   GROUP_ICON_IDS,
   groupTileLabel,
+  NAVIGATION_LABEL_MAX_LENGTH,
   newGroupId,
   projectAssignmentKey,
   threadAssignmentKey,
@@ -282,6 +283,36 @@ export function groupCliCommands(store: PreferenceStore) {
           stdout: input.options.json
             ? JSON.stringify({ item, groups: next[item] ?? "all" })
             : `${item} → ${next[item]?.join(",") || (next[item] ? "only All" : "all groups")}`,
+        };
+      },
+    }),
+    "nav label": cliCommand({
+      summary: "Set the short caption under a navigation rail icon",
+      positionals: [
+        {
+          name: "item",
+          description:
+            "Item id: <pluginId>/<panelId>, __bb__/<item>, or __bb__/home, __bb__/more, __bb__/settings",
+          required: true,
+        },
+        {
+          name: "label",
+          description: `Caption of at most ${NAVIGATION_LABEL_MAX_LENGTH} characters, or default for the item's own title`,
+          required: true,
+        },
+      ],
+      options: { json: JSON_OPTION },
+      async run(input) {
+        const { item, label } = input.positionals;
+        const next = { ...(await store.read("navigationLabels")) };
+        if (label === "default") delete next[item];
+        else next[item] = label;
+        const saved = await store.write("navigationLabels", next);
+        return {
+          exitCode: 0,
+          stdout: input.options.json
+            ? JSON.stringify({ item, label: saved[item] ?? null })
+            : `${item} → ${saved[item] ?? "its own title"}`,
         };
       },
     }),

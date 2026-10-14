@@ -7,6 +7,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RenameDialog, useNameValidation } from "@/components/ui/rename-dialog";
 import { cn } from "@/lib/utils";
 import {
   GROUP_COLOR_IDS,
@@ -18,7 +19,6 @@ import {
   type GroupIconId,
   type ThreadGroup,
 } from "../../shared/groups.js";
-import { RenameDialog, useNameValidation } from "../ui/RenameDialog.js";
 import { GROUP_SWATCH_COLORS, GroupGlyph } from "./group-style.js";
 
 export type GroupDraft = Omit<ThreadGroup, "id">;

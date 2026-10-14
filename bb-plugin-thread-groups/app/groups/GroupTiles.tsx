@@ -19,6 +19,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ActionMenuItem, ActionMenuSeparator } from "@/components/ui/action-menu-items";
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogContent,
+} from "@/components/ui/confirm-delete-dialog";
 import { cn } from "@/lib/utils";
 import {
   ALL_GROUPS_ID,
@@ -32,12 +37,8 @@ import {
   threadGroupsAtom,
 } from "../preferences/atoms.js";
 import { usePreferencesReady } from "../preferences/PreferencesSync.js";
-import { ActionMenuItem, ActionMenuSeparator } from "../ui/action-menu-items.js";
-import {
-  ConfirmDeleteDialog,
-  ConfirmDeleteDialogContent,
-} from "../ui/ConfirmDeleteDialog.js";
 import { GroupDialog, type GroupDraft } from "./GroupDialog.js";
+import { RailItemsMenu } from "./RailItemsMenu.js";
 import { ThreadGroupGlyph } from "./group-style.js";
 import {
   useFollowActiveThread,
@@ -373,6 +374,7 @@ function GroupTileMenu({
         <ActionMenuItem surface="context" icon="Edit" onSelect={onEdit}>
           Edit group…
         </ActionMenuItem>
+        <RailItemsMenu group={group} />
         {canMoveLeft ? (
           <ActionMenuItem
             surface="context"

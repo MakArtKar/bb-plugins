@@ -222,8 +222,8 @@ describe("thread workspace", () => {
     fireEvent.click(await strip(slot).findByRole("tab", { name: "Other panel" }));
     expect(await slot.findByText(/shown only on the thread page/)).toBeTruthy();
     fireEvent.click(slot.getByRole("button", { name: "Open beside" }));
-    expect(slot.inspection.sidebarActionCalls).toContainEqual(
-      expect.objectContaining({ method: "open", threadId: THREAD_ID, options: { split: true } }),
+    expect(slot.inspection.navigateCalls).toContainEqual(
+      expect.objectContaining({ method: "toThread", threadId: THREAD_ID, options: { split: true } }),
     );
   });
 });

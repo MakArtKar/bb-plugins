@@ -243,6 +243,24 @@ export const navigationGroupsSchema = z
   );
 export type NavigationGroups = z.infer<typeof navigationGroupsSchema>;
 
+/** Longest caption under a navigation rail icon. */
+export const NAVIGATION_LABEL_MAX_LENGTH = 12;
+
+/**
+ * Navigation rail item id → the short caption shown under its icon. Items
+ * without one show their own title.
+ */
+export const navigationLabelsSchema = z
+  .record(
+    z.string().min(1).max(1_024),
+    z.string().trim().min(1).max(NAVIGATION_LABEL_MAX_LENGTH),
+  )
+  .refine(
+    (value) => Object.keys(value).length <= ASSIGNMENT_LIMIT,
+    `At most ${ASSIGNMENT_LIMIT} navigation items`,
+  );
+export type NavigationLabels = z.infer<typeof navigationLabelsSchema>;
+
 export function isNavigationItemInGroup(
   navigationGroups: NavigationGroups,
   itemId: string,

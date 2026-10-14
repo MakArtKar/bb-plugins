@@ -26,7 +26,10 @@ export const sidebarOrganizationModeAtom =
 export const sidebarEnvironmentGroupingAtom = createSyncedPreferenceAtom(
   "environmentGrouping",
 );
+export const sidebarGroupByReadStatusAtom =
+  createSyncedPreferenceAtom("groupByReadStatus");
 export const sidebarGroupThreadsByEnvironmentAtom = atom((get) => {
+  if (get(sidebarGroupByReadStatusAtom)) return false;
   const grouping = get(sidebarEnvironmentGroupingAtom);
   if (grouping !== "auto") return grouping;
   return get(sidebarOrganizationModeAtom) !== "chronological";
@@ -51,6 +54,8 @@ export const groupAssignmentsAtom =
   createSyncedPreferenceAtom("groupAssignments");
 export const navigationGroupsAtom =
   createSyncedPreferenceAtom("navigationGroups");
+export const navigationLabelsAtom =
+  createSyncedPreferenceAtom("navigationLabels");
 export const storedActiveGroupIdAtom =
   createSyncedPreferenceAtom("activeGroup");
 /** The stored active group, or "all" once that group is deleted. */

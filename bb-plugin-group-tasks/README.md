@@ -126,7 +126,7 @@ not see data from the built-in plugin.
 
 ## Fork
 
-This is a copy of bb's bundled `tasks` plugin at tag `desktop-v0.45.0` (MIT,
+This is a copy of bb's bundled `tasks` plugin at tag `desktop-v0.46.0` (MIT,
 see `LICENSE`), made with the procedure in bb's `docs/forkable-plugins.md`:
 the component registry items under `components/ui/`, `components/ui/hooks/`,
 `hooks/`, and `lib/` are vendored, and `@/*` maps to `./*`.
@@ -155,13 +155,16 @@ To take a newer bb release, apply the upstream changes of `plugins/tasks`
 between two tags, then update the tag above:
 
 ```sh
-scripts/sync-upstream.sh desktop-v0.45.0 desktop-v<new> --dry-run
-scripts/sync-upstream.sh desktop-v0.45.0 desktop-v<new>
+scripts/sync-upstream.sh desktop-v0.46.0 desktop-v<new> --dry-run
+scripts/sync-upstream.sh desktop-v0.46.0 desktop-v<new>
 ```
 
 Hunks that do not apply stay as `*.rej` files. The hunks for `README.md`,
 `package.json`, and `tsconfig.json` are expected to fail. The script does not
-update the vendored registry items.
+update the vendored registry items: copy new or changed items from
+`packages/plugin-registry/r/*.json` at the new tag, and set
+`@get-bb/plugin-sdk` to the version in `packages/plugin-sdk/package.json` at
+that tag.
 
 Development: `npm install --legacy-peer-deps`, `npx tsc --noEmit`,
 `npx vitest run`, `bb plugin build .`, `bb plugin reload group-tasks`.
