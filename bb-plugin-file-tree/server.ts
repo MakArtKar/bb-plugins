@@ -1,5 +1,8 @@
 // bb-plugin-file-tree — backend entry.
 //
+// Files panel: directory listings of the workspace, dotfiles included (the
+// SDK's host listing hides them), read on the workspace's host.
+//
 // Review panel: git diffs of the workspace and its submodules, computed on
 // the workspace's host. Its "Last step" mode needs snapshots: before a thread
 // starts a turn, the message.dispatch hook snapshots the workspace on its
@@ -86,6 +89,11 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.rpc.register(rpcContract, {
+    directory: async ({ threadId, path }) => {
+      const workspace = await workspaceOf(threadId);
+      if (!workspace) throw new Error("This thread has no workspace.");
+      return host.call("directory", { root: workspace.path, path }, { hostId: workspace.hostId });
+    },
     changes: async ({ threadId, repo, target }): Promise<Changes | null> => {
       const workspace = await workspaceOf(threadId);
       if (!workspace) return null;

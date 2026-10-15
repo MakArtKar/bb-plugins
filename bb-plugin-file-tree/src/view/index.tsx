@@ -1,16 +1,17 @@
 // The Files and Review panels of bb-plugin-file-tree, shared with the Tasks
 // plugin, which shows them inside a thread tab of its task side panel.
 // Review reads data through a FileTreeChangesClient, so each plugin uses its
-// own RPC path. Runtime imports are React, the plugin SDK (the host provides
-// both), and the plugin's "@/" UI components; contract.ts is imported for
-// types only. package.json here names it file-tree-view and lists it in
+// own RPC path; Files always calls file-tree's "directory" RPC. Runtime
+// imports are React, the plugin SDK (the host provides both), zod, and the
+// plugin's "@/" UI components; contract.ts is imported for types only. package.json here names it file-tree-view and lists it in
 // bb.pluginTailwindContent, so a plugin that bundles it gets its classes.
 import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   useBbNavigate,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import type { ChangedFile, Changes, ChangesTarget } from "../../contract";
+import { z } from "zod";
+import type { ChangedFile, Changes, ChangesTarget, Entry } from "../../contract";
 
 import { patchHash, ReviewDiff, useApprovals, useReviewNotes, type ReviewNote } from "./review";
 import { memory, readStored, readStoredRecord, writeStored } from "./storage";
@@ -31,6 +32,8 @@ import ArrowRight01Icon from "@hugeicons/core-free-icons/ArrowRight01Icon";
 import File01Icon from "@hugeicons/core-free-icons/File01Icon";
 import Folder01Icon from "@hugeicons/core-free-icons/Folder01Icon";
 import FolderOpenIcon from "@hugeicons/core-free-icons/FolderOpenIcon";
+import ViewIcon from "@hugeicons/core-free-icons/ViewIcon";
+import ViewOffSlashIcon from "@hugeicons/core-free-icons/ViewOffSlashIcon";
 import RefreshIcon from "@hugeicons/core-free-icons/RefreshIcon";
 import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
 import UnfoldLessIcon from "@hugeicons/core-free-icons/UnfoldLessIcon";
@@ -46,9 +49,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
+// Never shown, even with dotfiles on.
 const HIDDEN_NAMES = new Set([".git", ".DS_Store"]);
-
-type Entry = { kind: "directory" | "file"; name: string; path: string };
+const FILE_TREE_PLUGIN_ID = "file-tree";
+const SHOW_DOTFILES_KEY = "show-dotfiles";
+const listingOutput = z.custom<{ entries: Entry[] }>(() => true);
 
 interface Workspace {
   environmentId: string;
@@ -113,9 +118,10 @@ function useScrollMemory(key: string, ready: boolean) {
   return { ref, onScroll };
 }
 
-const TreeState = createContext<{ expanded: ReadonlySet<string>; toggle: (path: string) => void }>({
+const TreeState = createContext<{ expanded: ReadonlySet<string>; toggle: (path: string) => void; showDotfiles: boolean }>({
   expanded: new Set(),
   toggle: () => undefined,
+  showDotfiles: false,
 });
 
 function useWorkspace(threadId: string) {
@@ -152,35 +158,49 @@ function useWorkspace(threadId: string) {
 }
 
 function Directory({
+  threadId,
   workspace,
   path,
   depth,
   refreshKey,
 }: {
+  threadId: string;
   workspace: Workspace;
   path: string;
   depth: number;
   refreshKey: number;
 }) {
   const sdk = useSdk();
+  const { showDotfiles } = useContext(TreeState);
+  // The listing includes dotfiles; the toggle only filters what is drawn.
   const cacheKey = `listing:${workspace.hostId}:${path}`;
-  const [entries, setEntries] = useState<Entry[] | null>(() => (memory.get(cacheKey) as Entry[] | undefined) ?? null);
+  const [listing, setListing] = useState<Entry[] | null>(() => (memory.get(cacheKey) as Entry[] | undefined) ?? null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    sdk.hosts
-      .directory({ hostId: workspace.hostId, path, signal: controller.signal })
+    // file-tree's own RPC, also when the Tasks plugin draws this view: the
+    // SDK's host listing hides dotfiles.
+    sdk.plugins
+      .callRpc({
+        pluginId: FILE_TREE_PLUGIN_ID,
+        method: "directory",
+        input: { threadId, path },
+        outputSchema: listingOutput,
+        signal: controller.signal,
+      })
       .then(
-        (listing) => {
-          const sorted = sortEntries(listing.entries);
+        (result) => {
+          if (controller.signal.aborted) return;
+          const sorted = sortEntries(result.entries);
           memory.set(cacheKey, sorted);
-          setEntries(sorted);
+          setListing(sorted);
           setError(null);
         },
         (cause) => !controller.signal.aborted && setError(errorText(cause)),
       );
     return () => controller.abort();
-  }, [sdk, workspace.hostId, path, refreshKey, cacheKey]);
+  }, [sdk, threadId, path, refreshKey, cacheKey]);
+  const entries = listing && (showDotfiles ? listing : listing.filter((entry) => !entry.name.startsWith(".")));
 
   const indent = { paddingLeft: `${depth * 12 + 6}px` };
   if (error) {
@@ -209,6 +229,7 @@ function Directory({
       {entries.map((entry) => (
         <TreeRow
           key={entry.path}
+          threadId={threadId}
           entry={entry}
           workspace={workspace}
           depth={depth}
@@ -220,11 +241,13 @@ function Directory({
 }
 
 function TreeRow({
+  threadId,
   entry,
   workspace,
   depth,
   refreshKey,
 }: {
+  threadId: string;
   entry: Entry;
   workspace: Workspace;
   depth: number;
@@ -281,6 +304,7 @@ function TreeRow({
       </button>
       {isDirectory && open && (
         <Directory
+          threadId={threadId}
           workspace={workspace}
           path={entry.path}
           depth={depth + 1}
@@ -296,6 +320,7 @@ export function FilesView({ threadId }: { threadId: string }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const { paths: expanded, toggle } = usePathSet(`expanded:${threadId}`);
   const scroll = useScrollMemory(`files-scroll:${threadId}`, workspace !== null);
+  const [showDotfiles, setShowDotfiles] = useState(() => readStored<boolean>(SHOW_DOTFILES_KEY, false) === true);
   if (error) {
     return <div className="p-3 text-sm text-destructive">{error}</div>;
   }
@@ -315,6 +340,21 @@ export function FilesView({ threadId }: { threadId: string }) {
         <Button
           variant="ghost"
           size="icon"
+          className={cn("size-7 hover:text-foreground", showDotfiles ? "text-foreground" : "text-muted-foreground")}
+          aria-label={showDotfiles ? "Hide dotfiles" : "Show dotfiles"}
+          aria-pressed={showDotfiles}
+          onClick={() =>
+            setShowDotfiles((value) => {
+              writeStored(SHOW_DOTFILES_KEY, !value, true);
+              return !value;
+            })
+          }
+        >
+          <HugeiconsIcon icon={showDotfiles ? ViewIcon : ViewOffSlashIcon} size={15} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
           className="size-7 text-muted-foreground hover:text-foreground"
           aria-label="Refresh"
           onClick={() => setRefreshKey((value) => value + 1)}
@@ -323,8 +363,9 @@ export function FilesView({ threadId }: { threadId: string }) {
         </Button>
       </div>
       <div ref={scroll.ref} onScroll={scroll.onScroll} role="tree" className="min-h-0 flex-1 overflow-auto py-1">
-        <TreeState.Provider value={{ expanded, toggle }}>
+        <TreeState.Provider value={{ expanded, toggle, showDotfiles }}>
           <Directory
+            threadId={threadId}
             workspace={workspace}
             path={workspace.root}
             depth={0}

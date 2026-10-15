@@ -3,7 +3,9 @@
 Adds two entries to the thread right panel's **New tab → Actions** list:
 
 - **Files** — file tree of the thread's environment. Directories load on
-  expand; a click on a file opens it in BB's preview.
+  expand; a click on a file opens it in BB's preview. The eye button next to
+  **Refresh** shows or hides dotfiles (hidden by default; `.git` and
+  `.DS_Store` stay hidden).
 - **Review** — git diffs of the workspace and its submodules, with per-file
   approval and line comments that go to the thread. (Before it was named
   **Changes**; the action id is still `changes`, so open tabs keep working.)

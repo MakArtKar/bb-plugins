@@ -1,5 +1,5 @@
-// Host entry: computes the Review panel's diffs on the machine that owns the
-// workspace.
+// Host entry: lists the Files panel's directories and computes the Review
+// panel's diffs on the machine that owns the workspace.
 //
 // Git modes (all, committed, uncommitted, one commit) run read-only git
 // commands in the workspace or one of its submodules. Untracked files enter
@@ -15,10 +15,10 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { copyFile, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { hostContract, type ChangedFile, type Changes, type ChangesTarget, type Commit, type Diff, type Repo } from "./contract";
+import { hostContract, type ChangedFile, type Entry, type Changes, type ChangesTarget, type Commit, type Diff, type Repo } from "./contract";
 
 const MAX_FILES = 300;
 const MAX_FILE_PATCH_BYTES = 256 * 1024;
@@ -562,9 +562,29 @@ async function gitDiff(
   }
 }
 
+/** Entries of `dir`, dotfiles included; a symlink takes the kind of its target. */
+async function listDirectory(dir: string): Promise<Entry[]> {
+  const dirents = await readdir(dir, { withFileTypes: true });
+  return Promise.all(
+    dirents.map(async (dirent): Promise<Entry> => {
+      const path = join(dir, dirent.name);
+      const isDirectory = dirent.isSymbolicLink()
+        ? await stat(path).then((target) => target.isDirectory(), () => false)
+        : dirent.isDirectory();
+      return { kind: isDirectory ? "directory" : "file", name: dirent.name, path };
+    }),
+  );
+}
+
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
+    directory: async ({ root, path }) => {
+      const inside = relative(resolve(root), resolve(path));
+      if (inside.split(sep)[0] === ".." || isAbsolute(inside)) throw new Error("The path is outside the workspace.");
+      return { entries: await listDirectory(resolve(path)) };
+    },
+
     snapshot: async ({ environmentId, threadId, path, kind }, context) => {
       const signal = context.signal;
       if (!existsSync(path)) return { taken: false };

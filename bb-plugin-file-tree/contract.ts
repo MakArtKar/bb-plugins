@@ -80,7 +80,20 @@ export const changesSchema = z.object({
 });
 export type Changes = z.infer<typeof changesSchema>;
 
+export const entrySchema = z.object({
+  kind: z.enum(["directory", "file"]),
+  name: z.string(),
+  /** Absolute path on the workspace's host. */
+  path: z.string(),
+});
+export type Entry = z.infer<typeof entrySchema>;
+
 export const hostContract = defineRpcContract({
+  directory: {
+    /** Lists `path`, dotfiles included; `path` must be `root` or inside it. */
+    input: z.object({ root: z.string().min(1), path: z.string().min(1) }),
+    output: z.object({ entries: z.array(entrySchema) }),
+  },
   snapshot: {
     input: z.object({ ...workspaceInput, kind: z.enum(["before", "after"]) }),
     output: z.object({ taken: z.boolean() }),
@@ -102,6 +115,10 @@ export const hostContract = defineRpcContract({
 });
 
 export const rpcContract = defineRpcContract({
+  directory: {
+    input: z.object({ threadId: z.string().min(1), path: z.string().min(1) }),
+    output: z.object({ entries: z.array(entrySchema) }),
+  },
   changes: {
     input: z.object({ threadId: z.string().min(1), repo: z.string(), target: changesTargetSchema }),
     output: changesSchema.nullable(),
