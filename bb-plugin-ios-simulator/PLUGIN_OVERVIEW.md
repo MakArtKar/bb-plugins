@@ -12,10 +12,12 @@ See and use an iOS Simulator device without leaving bb.
 
 The plugin lists devices with `xcrun simctl` and boots them headless, so no
 Simulator.app window is necessary. The screen and the input go through
-[AXe](https://github.com/cameroncooke/AXe). Everything runs on the machine of
-the bb server.
+[AXe](https://github.com/cameroncooke/AXe). These commands run on a bb machine
+with Xcode, so the bb server itself can run on another computer (for example
+a Linux server). When more than one Mac is connected, the tab shows a machine
+picker.
 
 ## Requirements
 
-- macOS with Xcode and an iOS simulator runtime.
+- A bb machine with macOS, Xcode, and an iOS simulator runtime.
 - AXe: `brew install cameroncooke/axe/axe`.

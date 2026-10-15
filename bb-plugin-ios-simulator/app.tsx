@@ -4,6 +4,9 @@
 // the screen of one simulator device (an MJPEG stream in an <img>, see
 // server.ts) and sends taps, swipes, hardware buttons, and typed keys back.
 //
+// Machine choice: simctl and axe run on a bb machine with Xcode (see
+// server.ts). When more than one machine has Xcode, the tab shows a picker.
+//
 // Device choice: the device picked in the tab. When another device boots
 // while the picked one is not running, the tab switches to it, so it follows
 // a device that an agent boots. With no pick, the first booted device.
@@ -16,7 +19,7 @@ import {
   type PluginRpcClient,
   type PluginThreadPanelProps,
 } from "@get-bb/plugin-sdk/app";
-import type { Device, KeyName, rpcContract } from "./server";
+import type { Device, KeyName, Machine, rpcContract } from "./server";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -24,6 +27,7 @@ import { cn } from "@/lib/utils";
 const STREAM_URL = "/api/v1/plugins/ios-simulator/http/stream";
 const POLL_MS = 5_000;
 const SELECTED_KEY = "bb-plugin-ios-simulator:selected";
+const MACHINE_KEY = "bb-plugin-ios-simulator:machine";
 /** A pointer that moves less than this (share of the screen) is a tap. */
 const TAP_SLOP = 0.015;
 const TYPE_FLUSH_MS = 120;
@@ -59,27 +63,31 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function useDevices(rpc: Rpc) {
+function useDevices(rpc: Rpc, threadId: string, preferredHost: string | null) {
   const [devices, setDevices] = useState<Device[] | null>(null);
+  const [machines, setMachines] = useState<Machine[]>([]);
+  const [hostId, setHostId] = useState<string | null>(null);
   const [axe, setAxe] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const refresh = useCallback(async () => {
     try {
-      const status = await rpc.call("status", null);
+      const status = await rpc.call("status", { threadId, hostId: preferredHost });
       setDevices(status.devices);
+      setMachines(status.machines);
+      setHostId(status.hostId);
       setAxe(status.axe);
       setError(null);
     } catch (cause) {
       setError(message(cause));
     }
-  }, [rpc]);
+  }, [rpc, threadId, preferredHost]);
   useEffect(() => {
     void refresh();
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
   }, [refresh]);
   useRealtime("devices-changed", () => void refresh());
-  return { devices, axe, error, refresh };
+  return { devices, machines, hostId, axe, error, refresh };
 }
 
 function pickDevice(devices: Device[], selected: string | null): Device | null {
@@ -114,7 +122,17 @@ interface Ripple {
   y: number;
 }
 
-function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (error: string | null) => void }) {
+function Screen({
+  rpc,
+  hostId,
+  device,
+  onError,
+}: {
+  rpc: Rpc;
+  hostId: string;
+  device: Device;
+  onError: (error: string | null) => void;
+}) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [ripples, setRipples] = useState<Ripple[]>([]);
@@ -136,7 +154,7 @@ function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (
     // Chromium keeps a multipart stream open after its <img> leaves the DOM;
     // clearing src closes the connection, and the server stops `axe`.
     return () => element?.removeAttribute("src");
-  }, [udid, attempt]);
+  }, [hostId, udid, attempt]);
 
   const send = useCallback(
     (work: Promise<unknown>) => {
@@ -152,8 +170,8 @@ function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (
     const mode = pendingMode.current;
     pending.current = "";
     pendingMode.current = "keys";
-    if (text) send(rpc.call("type", { udid, text, mode }));
-  }, [rpc, send, udid]);
+    if (text) send(rpc.call("type", { hostId, udid, text, mode }));
+  }, [rpc, send, hostId, udid]);
 
   useEffect(() => flushText, [flushText]);
 
@@ -194,10 +212,10 @@ function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (
       const id = Date.now();
       setRipples((list) => [...list, { id, x: start.left, y: start.top }]);
       setTimeout(() => setRipples((list) => list.filter((ripple) => ripple.id !== id)), 500);
-      send(rpc.call("tap", { udid, x: start.x, y: start.y }));
+      send(rpc.call("tap", { hostId, udid, x: start.x, y: start.y }));
     } else {
       const duration = Math.min(2, Math.max(0.1, (performance.now() - start.time) / 1000));
-      send(rpc.call("swipe", { udid, fromX: start.x, fromY: start.y, toX: end.x, toY: end.y, duration }));
+      send(rpc.call("swipe", { hostId, udid, fromX: start.x, fromY: start.y, toX: end.x, toY: end.y, duration }));
     }
   }
 
@@ -207,7 +225,7 @@ function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (
     if (special) {
       event.preventDefault();
       flushText();
-      send(rpc.call("key", { udid, key: special }));
+      send(rpc.call("key", { hostId, udid, key: special }));
     } else if (event.key.length === 1) {
       event.preventDefault();
       pending.current += event.key;
@@ -250,8 +268,8 @@ function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (
       />
       <img
         ref={image}
-        key={`${udid}:${attempt}`}
-        src={`${STREAM_URL}?udid=${encodeURIComponent(udid)}&fps=15`}
+        key={`${hostId}:${udid}:${attempt}`}
+        src={`${STREAM_URL}?host=${encodeURIComponent(hostId)}&udid=${encodeURIComponent(udid)}&fps=15`}
         alt={`${device.name} screen`}
         draggable={false}
         onLoad={() => setLoaded(true)}
@@ -279,9 +297,11 @@ function Screen({ rpc, device, onError }: { rpc: Rpc; device: Device; onError: (
   );
 }
 
-function SimulatorPanel(_props: PluginThreadPanelProps) {
+function SimulatorPanel({ threadId }: PluginThreadPanelProps) {
   const rpc = useRpc<typeof rpcContract>();
-  const { devices, axe, error, refresh } = useDevices(rpc);
+  const [preferredHost, setPreferredHost] = useState<string | null>(() => localStorage.getItem(MACHINE_KEY));
+  const { devices, machines, hostId, axe, error, refresh } = useDevices(rpc, threadId, preferredHost);
+  const available = machines.filter((machine) => machine.available);
   const [selected, setSelected] = useState<string | null>(() => localStorage.getItem(SELECTED_KEY));
   const [busy, setBusy] = useState<"boot" | "shutdown" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -301,13 +321,18 @@ function SimulatorPanel(_props: PluginThreadPanelProps) {
     if (follow) choose(follow.udid);
   }, [devices]);
 
+  function chooseMachine(id: string) {
+    setPreferredHost(id);
+    localStorage.setItem(MACHINE_KEY, id);
+  }
+
   async function power(kind: "boot" | "shutdown") {
-    if (!device) return;
+    if (!device || !hostId) return;
     choose(device.udid);
     setBusy(kind);
     setActionError(null);
     try {
-      await rpc.call(kind, { udid: device.udid });
+      await rpc.call(kind, { hostId, udid: device.udid });
     } catch (cause) {
       setActionError(message(cause));
     } finally {
@@ -317,13 +342,13 @@ function SimulatorPanel(_props: PluginThreadPanelProps) {
   }
 
   function switchLanguage() {
-    if (!device) return;
-    rpc.call("switchLanguage", { udid: device.udid }).catch((cause) => setActionError(message(cause)));
+    if (!device || !hostId) return;
+    rpc.call("switchLanguage", { hostId, udid: device.udid }).catch((cause) => setActionError(message(cause)));
   }
 
   function press(button: "home" | "lock") {
-    if (!device) return;
-    rpc.call("button", { udid: device.udid, button }).catch((cause) => setActionError(message(cause)));
+    if (!device || !hostId) return;
+    rpc.call("button", { hostId, udid: device.udid, button }).catch((cause) => setActionError(message(cause)));
   }
 
   const shownError = actionError ?? error;
@@ -331,6 +356,20 @@ function SimulatorPanel(_props: PluginThreadPanelProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
+        {available.length > 1 && (
+          <select
+            aria-label="Machine"
+            className="h-8 min-w-0 max-w-40 rounded-md border border-input bg-transparent px-2 text-sm"
+            value={hostId ?? ""}
+            onChange={(event) => chooseMachine(event.target.value)}
+          >
+            {available.map((machine) => (
+              <option key={machine.hostId} value={machine.hostId}>
+                {machine.name}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           aria-label="Simulator device"
           className="h-8 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 text-sm"
@@ -389,12 +428,21 @@ function SimulatorPanel(_props: PluginThreadPanelProps) {
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
         {devices === null ? (
           <p className="text-sm text-muted-foreground">Loading simulators…</p>
+        ) : !hostId ? (
+          <div className="max-w-xs text-center text-sm text-muted-foreground">
+            <p>No connected bb machine has Xcode. Connect a Mac with Xcode in Settings → Machines.</p>
+            {machines.map((machine) => (
+              <p key={machine.hostId} className="mt-2 text-xs">
+                {machine.name}: {machine.reason ?? "unavailable"}
+              </p>
+            ))}
+          </div>
         ) : !device ? (
           <p className="max-w-xs text-center text-sm text-muted-foreground">
             No iOS simulators found. Install an iOS runtime in Xcode → Settings → Components.
           </p>
         ) : booted && axe ? (
-          <Screen rpc={rpc} device={device} onError={setActionError} />
+          <Screen rpc={rpc} hostId={hostId} device={device} onError={setActionError} />
         ) : (
           <p className="max-w-xs text-center text-sm text-muted-foreground">
             {booted ? `${device.name} is running.` : busy === "boot" ? `Booting ${device.name}…` : `${device.name} is shut down.`}
