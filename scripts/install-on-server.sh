@@ -9,7 +9,8 @@
 # working tree). Any other branch gets a detached worktree in
 # ~/bb-plugins-review/<ref>, so a change can be reviewed without touching main.
 # <plugin> is the directory suffix: file-tree for bb-plugin-file-tree.
-# --remove <ref> deletes the review worktree of <ref> after a merge or reject.
+# --remove <ref> deletes the review worktree and the pushed branch <ref> after a
+# merge or reject.
 set -euo pipefail
 
 REPO="$HOME/bb-plugins"
@@ -23,7 +24,8 @@ if [ "${1:-}" = "--remove" ]; then
   dir="$REVIEW/${ref//\//_}"
   [ -d "$dir" ] && git -C "$REPO" worktree remove --force "$dir"
   git -C "$REPO" worktree prune
-  echo "removed $dir"
+  git -C "$REPO" branch -q -D "$ref" 2>/dev/null || true
+  echo "removed $dir and branch $ref"
   exit 0
 fi
 
