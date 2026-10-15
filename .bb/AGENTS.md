@@ -19,7 +19,7 @@ For each change to a plugin, use this workflow:
      git push -f hetzner HEAD:<branch>
      ssh hetzner-bb 'bash -s' < scripts/install-on-server.sh <branch> <name>
      ```
-     The plugin is installed from `/home/bb/bb-plugins-review/<branch>` on the server.
+     The plugin is installed from `/home/bb/bb-plugins-review/<branch>` on the server (`/` in the branch name becomes `_`).
    - Confirm that the script prints `resolved: path:/home/bb/bb-plugins-review/<branch>/...`.
    - Open the changed UI in the bb browser panel (see the `bb-browser` skill), take a screenshot, and ask the user to review it. Tell them what to look at.
    - Do not merge before the user approves. For more changes, commit, push, and run the script again.
