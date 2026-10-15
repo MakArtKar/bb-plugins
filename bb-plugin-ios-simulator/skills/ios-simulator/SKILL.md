@@ -32,5 +32,10 @@ panel automatically.
 
 ## Requirements
 
+- Run `xcrun` and `axe` on the Mac machine that has the simulators. The bb
+  server can be on another computer; the panel finds the Mac by itself. If
+  your thread runs on a machine without `xcrun` (for example Linux), tell the
+  user. Do not try to install Xcode there.
+
 - Xcode with an iOS simulator runtime.
 - AXe for the screen and input: `brew install cameroncooke/axe/axe`.
