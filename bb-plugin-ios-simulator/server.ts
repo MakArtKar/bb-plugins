@@ -10,6 +10,8 @@
 //   (https://github.com/cameroncooke/AXe). The panel sends coordinates
 //   normalized to 0..1; the server scales them to screen points. Pasted and
 //   non-ASCII text goes through the device pasteboard and a Command-V paste.
+// - Every bb agent thread gets a rule to use this panel instead of the
+//   external Simulator.app (AGENT_INSTRUCTIONS).
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -23,6 +25,12 @@ const BOOT_TIMEOUT_MS = 180_000;
 const COMMAND_TIMEOUT_MS = 30_000;
 const MAX_STREAM_BUFFER = 16 * 1024 * 1024;
 const BOUNDARY = "bbframe";
+
+// Added to the instructions of every bb agent thread.
+const AGENT_INSTRUCTIONS = `iOS Simulator rule: show iOS simulators in the bb iOS Simulator panel, not in the external Simulator.app.
+- Boot a device headless: \`xcrun simctl boot <udid>\`, then \`xcrun simctl bootstatus <udid>\`. Do not run \`open -a Simulator\` and do not open Simulator.app in another way, unless the user asks for the external window.
+- The panel shows the booted device: right panel → new tab → Actions → "iOS Simulator". After you start an app, tell the user to open this panel.
+- Drive the UI with \`axe\` (tap, swipe, type, describe-ui, screenshot) and \`xcrun simctl\` (install, launch, io screenshot). Read the ios-simulator skill for details.`;
 
 const udidSchema = z.string().regex(/^[0-9A-Fa-f-]{36}$/);
 const unit = z.number().min(0).max(1);
@@ -352,6 +360,8 @@ export default async function plugin(bb: BbPluginApi) {
       },
     });
   });
+
+  bb.agents.configure(() => ({ tools: [], skills: ["ios-simulator"], instructions: AGENT_INSTRUCTIONS }));
 
   bb.onDispose(() => {
     for (const child of streams) child.kill("SIGTERM");
