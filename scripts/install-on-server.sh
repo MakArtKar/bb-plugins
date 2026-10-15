@@ -2,8 +2,8 @@
 # Builds and installs one plugin on the bb server (Hetzner, user bb).
 #
 # Run it from the Mac after `git push hetzner <ref>`:
-#   ssh hetzner-bb 'bash -s' < scripts/install-on-server.sh <ref> <plugin>
-#   ssh hetzner-bb 'bash -s' < scripts/install-on-server.sh --remove <ref>
+#   ssh hetzner-bb 'bash -s --' < scripts/install-on-server.sh <ref> <plugin>
+#   ssh hetzner-bb 'bash -s --' < scripts/install-on-server.sh --remove <ref>
 #
 # <ref> "main" uses the server checkout ~/bb-plugins (the push updates its
 # working tree). Any other branch gets a detached worktree in

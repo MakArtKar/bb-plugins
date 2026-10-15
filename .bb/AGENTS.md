@@ -17,7 +17,7 @@ For each change to a plugin, use this workflow:
    - Push the branch to the server, then build and install the plugin from it:
      ```sh
      git push -f hetzner HEAD:<branch>
-     ssh hetzner-bb 'bash -s' < scripts/install-on-server.sh <branch> <name>
+     ssh hetzner-bb 'bash -s --' < scripts/install-on-server.sh <branch> <name>
      ```
      The plugin is installed from `/home/bb/bb-plugins-review/<branch>` on the server (`/` in the branch name becomes `_`).
    - Confirm that the script prints `resolved: path:/home/bb/bb-plugins-review/<branch>/...`.
@@ -29,8 +29,8 @@ For each change to a plugin, use this workflow:
      ```sh
      cd ~/bb-plugins
      git push hetzner main
-     ssh hetzner-bb 'bash -s' < scripts/install-on-server.sh main <name>
-     ssh hetzner-bb 'bash -s' < scripts/install-on-server.sh --remove <branch>
+     ssh hetzner-bb 'bash -s --' < scripts/install-on-server.sh main <name>
+     ssh hetzner-bb 'bash -s --' < scripts/install-on-server.sh --remove <branch>
      ```
    - Confirm that the script prints `resolved: path:/home/bb/bb-plugins/bb-plugin-<name>`.
 
