@@ -19,6 +19,7 @@ describe("splitMath", () => {
     expect(splitMath("from $ 5 to $ 10")).toBeNull();
     expect(splitMath("just $")).toBeNull();
     expect(splitMath("no dollars")).toBeNull();
+    expect(splitMath("raw $...$ text")).toBeNull();
   });
 
   it("requires no space inside the delimiters", () => {

@@ -5,7 +5,8 @@
 // pandoc's tex_math_dollars so prices and shell variables stay text:
 // - the opening `$` is not followed by whitespace,
 // - the closing `$` is not preceded by whitespace and not followed by a digit,
-// - neither delimiter is part of `$$`, and a `$` after a backslash is literal.
+// - neither delimiter is part of `$$`, and a `$` after a backslash is literal,
+// - the TeX has a letter, digit or backslash, so `$...$` itself stays text.
 
 export type TextPart =
   | { kind: "text"; value: string }
@@ -69,10 +70,15 @@ export function splitMath(text: string): TextPart[] | null {
       i++;
       continue;
     }
+    const tex = text.slice(i + 1, close);
+    if (!/[\p{L}\p{N}\\]/u.test(tex)) {
+      i = close;
+      continue;
+    }
     if (i > last) parts.push({ kind: "text", value: text.slice(last, i) });
     parts.push({
       kind: "math",
-      tex: text.slice(i + 1, close),
+      tex,
       source: text.slice(i, close + 1),
     });
     last = close + 1;
