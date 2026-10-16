@@ -170,7 +170,7 @@ interface PresetMenuItemsProps {
   presets: readonly Preset[] | undefined;
   current: Preset | undefined;
   onPick: (preset: Preset) => void;
-  onEdit: (preset: Preset) => void;
+  onEdit: () => void;
 }
 
 function PresetMenuItems({
@@ -197,11 +197,9 @@ function PresetMenuItems({
       {current ? (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => onEdit(current)}>
+          <DropdownMenuItem onSelect={onEdit}>
             <Icon name="Edit" className="size-3.5" />
-            <span className="min-w-0 flex-1 truncate">
-              Edit {current.name}…
-            </span>
+            <span className="min-w-0 flex-1 truncate">Edit presets…</span>
           </DropdownMenuItem>
         </>
       ) : null}
@@ -209,11 +207,15 @@ function PresetMenuItems({
   );
 }
 
-function EditPresetDialog({
+// One editor for every preset: it opens on the given preset and its picker
+// switches to any other.
+function EditPresetsDialog({
   editing,
+  presets,
   onClose,
 }: {
   editing: { key: number; preset: Preset } | null;
+  presets: readonly Preset[] | undefined;
   onClose: () => void;
 }) {
   const tasksRpc = useTasksRpc();
@@ -226,7 +228,8 @@ function EditPresetDialog({
         if (!open) onClose();
       }}
       editing={editing.preset}
-      onSave={(draft) => savePresetDraft(tasksRpc, editing.preset, draft)}
+      choices={presets ?? [editing.preset]}
+      onSave={(draft, preset) => savePresetDraft(tasksRpc, preset, draft)}
     />
   );
 }
@@ -336,12 +339,18 @@ export function CoreThreadControl({
               presets={presets}
               current={current}
               onPick={(preset) => void start(preset)}
-              onEdit={(preset) => setEditing({ key: Date.now(), preset })}
+              onEdit={() => {
+                if (current) setEditing({ key: Date.now(), preset: current });
+              }}
             />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <EditPresetDialog editing={editing} onClose={() => setEditing(null)} />
+      <EditPresetsDialog
+        editing={editing}
+        presets={presets}
+        onClose={() => setEditing(null)}
+      />
     </>
   );
 }
@@ -456,12 +465,18 @@ export function DispatchControl({
               presets={presets}
               current={current}
               onPick={pickPreset}
-              onEdit={(preset) => setEditing({ key: Date.now(), preset })}
+              onEdit={() => {
+                if (current) setEditing({ key: Date.now(), preset: current });
+              }}
             />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <EditPresetDialog editing={editing} onClose={() => setEditing(null)} />
+      <EditPresetsDialog
+        editing={editing}
+        presets={presets}
+        onClose={() => setEditing(null)}
+      />
     </>
   );
 }

@@ -1184,6 +1184,40 @@ describe("PresetDialog environment section", () => {
       serviceTier: "fast",
     });
   });
+
+  it("edits any preset from the shared Edit presets dialog", async () => {
+    const second = presetRow({
+      id: "01HZZZZZZZZZZZZZZZZZZZZZE2",
+      name: "Second preset",
+    });
+    const updates: Array<Record<string, unknown>> = [];
+    const slot = renderManagePresets([presetRow(), second], {
+      updatePreset: (raw: unknown) => {
+        const input = rpcInput(raw);
+        updates.push(input);
+        return { preset: { ...second, ...input } };
+      },
+    });
+    fireEvent.mouseDown(await slot.findByRole("tab", { name: "Presets" }));
+    fireEvent.click(
+      await slot.findByRole("button", { name: "Edit presets" }),
+    );
+    const picker = await slot.findByLabelText("Preset to edit");
+    fireEvent.keyDown(picker, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("option", { name: "Second preset" }));
+    await waitFor(() =>
+      expect(
+        (slot.getByDisplayValue("Second preset") as HTMLInputElement).value,
+      ).toBe("Second preset"),
+    );
+    fireEvent.click(slot.getByRole("button", { name: "Save preset" }));
+
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({
+      presetId: second.id,
+      name: "Second preset",
+    });
+  });
 });
 
 describe("Manage folders", () => {

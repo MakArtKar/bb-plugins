@@ -137,16 +137,20 @@ export async function savePresetDraft(
 export function PresetDialog({
   open,
   onOpenChange,
-  editing,
+  editing: initialEditing,
+  choices,
   onSave,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editing: Preset | null;
-  onSave: (draft: PresetDraft) => Promise<void>;
+  // When set, the dialog shows a picker to switch the preset being edited.
+  choices?: readonly Preset[];
+  onSave: (draft: PresetDraft, editing: Preset | null) => Promise<void>;
 }) {
+  const [editing, setEditing] = useState<Preset | null>(initialEditing);
   const [draft, setDraft] = useState<PresetDraft>(
-    editing ? presetDraft(editing) : EMPTY_PRESET_DRAFT,
+    initialEditing ? presetDraft(initialEditing) : EMPTY_PRESET_DRAFT,
   );
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -188,6 +192,31 @@ export function PresetDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
+          {choices !== undefined && editing ? (
+            <Field label="Preset">
+              <Select
+                value={editing.id}
+                onValueChange={(presetId) => {
+                  const next = choices.find((entry) => entry.id === presetId);
+                  if (!next) return;
+                  setEditing(next);
+                  setDraft(presetDraft(next));
+                  setError(null);
+                }}
+              >
+                <SelectTrigger aria-label="Preset to edit" className="h-8">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {choices.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
           <Field label="Name">
             <Input
               autoFocus
@@ -331,7 +360,7 @@ export function PresetDialog({
             onClick={() => {
               setSubmitting(true);
               setError(null);
-              onSave(draft)
+              onSave(draft, editing)
                 .then(() => onOpenChange(false))
                 .catch((saveError: unknown) =>
                   setError(errorMessage(saveError)),
