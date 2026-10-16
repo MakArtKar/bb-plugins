@@ -397,17 +397,6 @@ const updatePresetInputSchema = z
         message: "requires environmentKind new-worktree",
       });
     }
-    if (
-      input.environmentKind === "project-default" &&
-      input.machineId !== undefined &&
-      input.machineId !== null
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["machineId"],
-        message: "requires environmentKind new-worktree",
-      });
-    }
   });
 
 export const tasksRpcContract = defineRpcContract({
@@ -656,16 +645,6 @@ export const tasksRpcContract = defineRpcContract({
           ctx.addIssue({
             code: "custom",
             path: ["baseBranch"],
-            message: "requires environmentKind new-worktree",
-          });
-        }
-        if (
-          input.environmentKind === "project-default" &&
-          input.machineId !== null
-        ) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["machineId"],
             message: "requires environmentKind new-worktree",
           });
         }

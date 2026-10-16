@@ -223,20 +223,35 @@ type SpawnEnvironment = Parameters<
   BbPluginApi["sdk"]["threads"]["spawn"]
 >[0]["environment"];
 
+// A preset without a machine runs on the machine that holds the project's
+// default checkout.
+async function projectMachineId(
+  bb: BbPluginApi,
+  bbProjectId: string,
+): Promise<string | null> {
+  const project = await bb.sdk.projects.get({ projectId: bbProjectId });
+  const source =
+    project.sources.find((entry) => entry.isDefault) ?? project.sources[0];
+  return source?.hostId ?? null;
+}
+
 async function presetSpawnEnvironment(
   bb: BbPluginApi,
   preset: Preset,
+  bbProjectId: string,
 ): Promise<SpawnEnvironment> {
-  if (preset.environmentKind === "project-default") {
+  const machineId =
+    preset.machineId ?? (await projectMachineId(bb, bbProjectId));
+  const { primaryHostId } = await bb.sdk.system.config();
+  const hostId = machineId ?? primaryHostId;
+  // bb resolves its project default on the primary machine only.
+  if (preset.environmentKind === "project-default" && hostId === primaryHostId) {
     return { type: "project-default" };
   }
-
-  const hostId =
-    preset.machineId ?? (await bb.sdk.system.config()).primaryHostId;
   if (hostId === null) {
     throw new DelegationError(
       "spawn_target_invalid",
-      "Could not create a worktree because BB has no default machine",
+      "Could not start the thread because BB has no default machine",
     );
   }
   return {
@@ -275,17 +290,16 @@ const SPAWN_TARGET_ERROR_CODES = new Set([
 
 function mapSpawnTargetError(error: unknown, preset: Preset): never {
   if (
-    preset.environmentKind === "new-worktree" &&
     isBbHttpError(error) &&
     error.code !== null &&
     SPAWN_TARGET_ERROR_CODES.has(error.code)
   ) {
-    const machine = preset.machineId ?? "the default machine";
+    const machine = preset.machineId ?? "the project machine";
     const branch = preset.baseBranch ?? "the default branch";
     const detail = error.message.replace(/^HTTP \d+:\s*/u, "");
     throw new DelegationError(
       "spawn_target_invalid",
-      `Could not create a worktree on ${machine} from ${branch}: ${detail}`,
+      `Could not start the thread on ${machine} from ${branch}: ${detail}`,
     );
   }
   throw error;
@@ -367,12 +381,13 @@ async function spawnTaskThread(
     role: input.role,
   });
 
-  // The core thread shares the project's default workspace and stays out of
-  // the project sidebar; the task page is its only entry point.
-  const environment: SpawnEnvironment =
-    input.role === "core"
-      ? { type: "project-default" }
-      : await presetSpawnEnvironment(bb, preset);
+  // The core thread stays out of the project sidebar; the task page is its
+  // only entry point.
+  const environment = await presetSpawnEnvironment(
+    bb,
+    preset,
+    linkedBbProjectId,
+  );
   return withPluginMentionFallback(bb, (includePluginMentions) =>
     bb.sdk.threads.spawn({
       projectId: linkedBbProjectId,

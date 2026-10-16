@@ -989,7 +989,7 @@ describe("describePresetEnvironment", () => {
         presetRow({ baseBranch: null, machineId: null }) as never,
         MACHINES,
       ),
-    ).toBe("Worktree · default · default");
+    ).toBe("Worktree · default · project machine");
     expect(
       describePresetEnvironment(
         presetRow({ machineId: "mach_gone" }) as never,
@@ -1001,7 +1001,7 @@ describe("describePresetEnvironment", () => {
         presetRow({ environmentKind: "project-default" }) as never,
         MACHINES,
       ),
-    ).toBe("Project default");
+    ).toBe("Project default · Sawyer Air");
   });
 });
 
@@ -1042,7 +1042,7 @@ describe("savePresetDraft", () => {
     });
   });
 
-  it("nulls stale targets when the kind is project-default", async () => {
+  it("keeps the machine and nulls the base branch for project-default", async () => {
     const { calls, rpc } = captureRpc();
     await savePresetDraft(rpc, presetRow() as never, {
       ...draft,
@@ -1053,7 +1053,7 @@ describe("savePresetDraft", () => {
       presetId: presetRow().id,
       environmentKind: "project-default",
       baseBranch: null,
-      machineId: null,
+      machineId: "mach_1",
     });
   });
 
@@ -1124,7 +1124,7 @@ describe("PresetDialog environment section", () => {
     );
   });
 
-  it("hides worktree fields for project-default presets", async () => {
+  it("hides the base branch but keeps the machine for project-default presets", async () => {
     const slot = renderManagePresets([
       presetRow({
         name: "Default env",
@@ -1134,13 +1134,13 @@ describe("PresetDialog environment section", () => {
       }),
     ]);
     fireEvent.mouseDown(await slot.findByRole("tab", { name: "Presets" }));
-    await slot.findByText("Project default");
+    await slot.findByText("Project default · project machine");
     fireEvent.click(
       slot.getByRole("button", { name: "Edit preset Default env" }),
     );
     await slot.findByLabelText("Execution environment");
     expect(slot.queryByLabelText("Base branch")).toBeNull();
-    expect(slot.queryByLabelText("Machine")).toBeNull();
+    expect(slot.getByLabelText("Machine")).toBeTruthy();
   });
 
   it("saves the host picker's provider, model, reasoning, and tier together", async () => {
@@ -1182,6 +1182,40 @@ describe("PresetDialog environment section", () => {
       modelId: "gpt-5.6-sol",
       reasoningLevel: "high",
       serviceTier: "fast",
+    });
+  });
+
+  it("edits any preset from the shared Edit presets dialog", async () => {
+    const second = presetRow({
+      id: "01HZZZZZZZZZZZZZZZZZZZZZE2",
+      name: "Second preset",
+    });
+    const updates: Array<Record<string, unknown>> = [];
+    const slot = renderManagePresets([presetRow(), second], {
+      updatePreset: (raw: unknown) => {
+        const input = rpcInput(raw);
+        updates.push(input);
+        return { preset: { ...second, ...input } };
+      },
+    });
+    fireEvent.mouseDown(await slot.findByRole("tab", { name: "Presets" }));
+    fireEvent.click(
+      await slot.findByRole("button", { name: "Edit presets" }),
+    );
+    const picker = await slot.findByLabelText("Preset to edit");
+    fireEvent.keyDown(picker, { key: "Enter" });
+    fireEvent.click(await slot.findByRole("option", { name: "Second preset" }));
+    await waitFor(() =>
+      expect(
+        (slot.getByDisplayValue("Second preset") as HTMLInputElement).value,
+      ).toBe("Second preset"),
+    );
+    fireEvent.click(slot.getByRole("button", { name: "Save preset" }));
+
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({
+      presetId: second.id,
+      name: "Second preset",
     });
   });
 });

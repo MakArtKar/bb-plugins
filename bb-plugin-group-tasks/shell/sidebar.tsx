@@ -378,7 +378,8 @@ export function TasksSidebar({
             if (!open) setPresetDialog(null);
           }}
           editing={presetDialog.editing}
-          onSave={(draft) => savePresetDraft(rpc, presetDialog.editing, draft)}
+          {...(presetDialog.editing ? { choices: presets } : {})}
+          onSave={(draft, editing) => savePresetDraft(rpc, editing, draft)}
         />
       ) : null}
     </div>

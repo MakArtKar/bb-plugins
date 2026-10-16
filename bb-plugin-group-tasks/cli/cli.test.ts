@@ -1116,8 +1116,20 @@ describe("bb tasks CLI", () => {
       serviceTier: null,
       environmentKind: "project-default",
       baseBranch: null,
-      machineId: null,
+      machineId: "host_air",
     });
+    const cleared = JSON.parse(
+      stdout(
+        await harness.runCli([
+          "preset",
+          "update",
+          "CLI reviewer",
+          "--clear-machine",
+          "--json",
+        ]),
+      ),
+    ).preset;
+    expect(cleared).toMatchObject({ machineId: null });
 
     const listTable = stdout(await harness.runCli(["preset", "list"]));
     expect(listTable).toContain("ENVIRONMENT");
@@ -1175,12 +1187,6 @@ describe("bb tasks CLI", () => {
     ).resolves.toMatchObject({
       exitCode: 1,
       stderr: "--base-branch requires --environment worktree\n",
-    });
-    await expect(
-      harness.runCli([...required, "--machine", "missing"]),
-    ).resolves.toMatchObject({
-      exitCode: 1,
-      stderr: "--machine requires --environment worktree\n",
     });
 
     await harness.dispose();

@@ -302,14 +302,29 @@ function PresetsSection() {
         <p className="text-sm text-muted-foreground">
           Presets available when dispatching a task to an agent.
         </p>
-        <Button
-          size="sm"
-          className="h-7"
-          onClick={() => setDialog({ key: Date.now(), editing: null })}
-        >
-          <Icon name="Plus" className="size-3.5" />
-          New preset
-        </Button>
+        <span className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7"
+            disabled={(presets.data ?? []).length === 0}
+            onClick={() => {
+              const first = presets.data?.[0];
+              if (first) setDialog({ key: Date.now(), editing: first });
+            }}
+          >
+            <Icon name="Edit" className="size-3.5" />
+            Edit presets
+          </Button>
+          <Button
+            size="sm"
+            className="h-7"
+            onClick={() => setDialog({ key: Date.now(), editing: null })}
+          >
+            <Icon name="Plus" className="size-3.5" />
+            New preset
+          </Button>
+        </span>
       </div>
       <div className="overflow-x-auto rounded-md border border-border">
         <table className="w-full text-left text-sm">
@@ -363,12 +378,7 @@ function PresetsSection() {
                   {preset.instructions === "" ? "—" : preset.instructions}
                 </td>
                 <td className="px-3 py-2">
-                  <span
-                    className={cn(
-                      "flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100",
-                      HOVER_REVEAL_NO_HOVER_VISIBLE_CLASS,
-                    )}
-                  >
+                  <span className="flex items-center justify-end gap-1">
                     <Button
                       size="icon"
                       variant="ghost"
@@ -427,7 +437,8 @@ function PresetsSection() {
             if (!open) setDialog(null);
           }}
           editing={dialog.editing}
-          onSave={(draft) => save(dialog.editing, draft)}
+          {...(dialog.editing ? { choices: presets.data ?? [] } : {})}
+          onSave={(draft, editing) => save(editing, draft)}
         />
       ) : null}
     </div>

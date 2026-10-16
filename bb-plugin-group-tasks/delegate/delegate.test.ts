@@ -8,6 +8,17 @@ import type { Comment, Project, Task } from "../db";
 import { delegationRpcContract } from "./contract";
 import { buildSeedPrompt, registerDelegation } from ".";
 
+// The project's default checkout lives on the primary machine unless a test
+// overrides it.
+const PROJECT_MACHINE_SDK = {
+  system: { config: async () => ({ primaryHostId: "host_primary" }) },
+  projects: {
+    get: async () => ({
+      sources: [{ hostId: "host_primary", isDefault: true }],
+    }),
+  },
+};
+
 function createTestPreset(
   store: ReturnType<typeof createStore>,
   overrides: Partial<{
@@ -36,6 +47,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: "thr_delegated" }),
           get: async () =>
@@ -137,6 +149,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: "thr_fast" }),
           get: async () =>
@@ -180,6 +193,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: "thr_wide_title" }),
           get: async () =>
@@ -218,6 +232,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: "thr_worktree" }),
           get: async () =>
@@ -262,17 +277,23 @@ describe("task delegation", () => {
         }),
       ],
     ]);
-    expect(harness.sdk.callsTo("system.config")).toEqual([]);
+    expect(harness.sdk.callsTo("projects.get")).toEqual([]);
 
     await harness.dispose();
   });
 
-  it("resolves the default machine and default branch for a worktree preset", async () => {
+  it("resolves the project machine and default branch for a worktree preset", async () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
-        system: {
-          config: async () => ({ primaryHostId: "host_primary" }),
+        ...PROJECT_MACHINE_SDK,
+        projects: {
+          get: async () => ({
+            sources: [
+              { hostId: "host_primary", isDefault: false },
+              { hostId: "host_project", isDefault: true },
+            ],
+          }),
         },
         threads: {
           spawn: async () => ({ id: "thr_default_worktree" }),
@@ -305,18 +326,75 @@ describe("task delegation", () => {
       presetId: preset.id,
     });
 
-    expect(harness.sdk.callsTo("system.config")).toEqual([[]]);
+    expect(harness.sdk.callsTo("projects.get")).toEqual([
+      [{ projectId: "proj_demo" }],
+    ]);
     expect(harness.sdk.callsTo("threads.spawn")).toEqual([
       [
         expect.objectContaining({
           environment: {
             type: "host",
-            hostId: "host_primary",
+            hostId: "host_project",
             workspace: {
               type: "managed-worktree",
               baseBranch: { kind: "default" },
             },
           },
+        }),
+      ],
+    ]);
+
+    await harness.dispose();
+  });
+
+  it("starts project-default presets on the project machine when it is not the primary one", async () => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: {
+        ...PROJECT_MACHINE_SDK,
+        projects: {
+          get: async () => ({
+            sources: [{ hostId: "host_mac", isDefault: true }],
+          }),
+        },
+        threads: {
+          spawn: async () => ({ id: "thr_core_mac" }),
+          get: async () =>
+            makeThreadResponse({ id: "thr_core_mac", status: "starting" }),
+        },
+      },
+    });
+    const store = createStore(bb);
+    const project = store.tasks.createProject({
+      name: "Mac only",
+      prefix: "MAC",
+      color: "blue",
+      linkedBbProjectId: "proj_mac",
+    });
+    const task = store.tasks.createTask({
+      projectId: project.id,
+      title: "Run where the project lives",
+    });
+    registerDelegation(bb, store);
+    const preset = createTestPreset(store);
+
+    await harness.callRpc("startCoreThread", {
+      taskId: task.id,
+      presetId: preset.id,
+    });
+
+    expect(harness.sdk.callsTo("threads.spawn")).toEqual([
+      [
+        expect.objectContaining({
+          environment: {
+            type: "host",
+            hostId: "host_mac",
+            workspace: {
+              type: "managed-worktree",
+              baseBranch: { kind: "default" },
+            },
+          },
+          visibility: "hidden",
         }),
       ],
     ]);
@@ -333,6 +411,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => {
             spawnAttempts += 1;
@@ -429,6 +508,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => {
             throw spawnError;
@@ -462,7 +542,7 @@ describe("task delegation", () => {
     ).rejects.toMatchObject({
       code: "handler_error",
       message:
-        "Could not create a worktree on host_missing from missing-branch: Host not found",
+        "Could not start the thread on host_missing from missing-branch: Host not found",
     });
 
     await harness.dispose();
@@ -472,6 +552,7 @@ describe("task delegation", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           get: async () => ({
             id: "thr_existing",
@@ -528,6 +609,7 @@ describe("task thread detach", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           get: async ({ threadId }: { threadId: string }) => ({
             id: threadId,
@@ -607,6 +689,7 @@ describe("task workflows in the seed prompt", () => {
     const host = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: "thr_delegated" }),
           get: async () =>
@@ -808,6 +891,7 @@ describe("delegation seed prompt", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: `thr_core${++spawned}` }),
           get: async () =>
@@ -844,7 +928,14 @@ describe("delegation seed prompt", () => {
       [
         expect.objectContaining({
           projectId: "proj_bb",
-          environment: { type: "project-default" },
+          environment: {
+            type: "host",
+            hostId: "host_primary",
+            workspace: {
+              type: "managed-worktree",
+              baseBranch: { kind: "default" },
+            },
+          },
           visibility: "hidden",
           title: "TASK-1 · Core · Core thread",
           input: [
@@ -871,6 +962,7 @@ describe("delegation seed prompt", () => {
     const { bb, harness } = createFakePluginHost({
       pluginId: "tasks",
       sdk: {
+        ...PROJECT_MACHINE_SDK,
         threads: {
           spawn: async () => ({ id: "thr_core" }),
           get: async () =>

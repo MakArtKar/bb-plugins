@@ -52,17 +52,19 @@ export function describePresetEnvironment(
   preset: Pick<Preset, "environmentKind" | "baseBranch" | "machineId">,
   machines: readonly MachineOption[],
 ): string {
-  if (preset.environmentKind !== "new-worktree") return "Project default";
-  const branch = preset.baseBranch ?? "default";
   const machine =
     preset.machineId === null
-      ? "default"
+      ? "project machine"
       : (machines.find((entry) => entry.id === preset.machineId)?.name ??
         preset.machineId);
+  if (preset.environmentKind !== "new-worktree") {
+    return `Project default · ${machine}`;
+  }
+  const branch = preset.baseBranch ?? "default";
   return `Worktree · ${branch} · ${machine}`;
 }
 
-const DEFAULT_MACHINE_VALUE = "__default-machine__";
+const PROJECT_MACHINE_VALUE = "__project-machine__";
 
 export interface PresetDraft {
   name: string;
@@ -122,7 +124,7 @@ export async function savePresetDraft(
     permissionMode: draft.permissionMode,
     environmentKind: draft.environmentKind,
     baseBranch: worktree && baseBranch !== "" ? baseBranch : null,
-    machineId: worktree && machineId !== "" ? machineId : null,
+    machineId: machineId !== "" ? machineId : null,
     instructions: draft.instructions,
   };
   if (editing) {
@@ -135,16 +137,20 @@ export async function savePresetDraft(
 export function PresetDialog({
   open,
   onOpenChange,
-  editing,
+  editing: initialEditing,
+  choices,
   onSave,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editing: Preset | null;
-  onSave: (draft: PresetDraft) => Promise<void>;
+  // When set, the dialog shows a picker to switch the preset being edited.
+  choices?: readonly Preset[];
+  onSave: (draft: PresetDraft, editing: Preset | null) => Promise<void>;
 }) {
+  const [editing, setEditing] = useState<Preset | null>(initialEditing);
   const [draft, setDraft] = useState<PresetDraft>(
-    editing ? presetDraft(editing) : EMPTY_PRESET_DRAFT,
+    initialEditing ? presetDraft(initialEditing) : EMPTY_PRESET_DRAFT,
   );
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -171,7 +177,7 @@ export function PresetDialog({
       : { serviceTier: draft.serviceTier }),
   };
   const pickerRouting =
-    draft.environmentKind === "new-worktree" && draft.machineId.trim() !== ""
+    draft.machineId.trim() !== ""
       ? ({ kind: "host", hostId: draft.machineId.trim() } as const)
       : undefined;
 
@@ -186,6 +192,31 @@ export function PresetDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
+          {choices !== undefined && editing ? (
+            <Field label="Preset">
+              <Select
+                value={editing.id}
+                onValueChange={(presetId) => {
+                  const next = choices.find((entry) => entry.id === presetId);
+                  if (!next) return;
+                  setEditing(next);
+                  setDraft(presetDraft(next));
+                  setError(null);
+                }}
+              >
+                <SelectTrigger aria-label="Preset to edit" className="h-8">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {choices.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
           <Field label="Name">
             <Input
               autoFocus
@@ -235,9 +266,7 @@ export function PresetDialog({
                 setDraft((current) => ({
                   ...current,
                   environmentKind: kind,
-                  ...(kind === "new-worktree"
-                    ? {}
-                    : { baseBranch: "", machineId: "" }),
+                  ...(kind === "new-worktree" ? {} : { baseBranch: "" }),
                 }));
               }}
             >
@@ -253,8 +282,49 @@ export function PresetDialog({
               </SelectContent>
             </Select>
           </Field>
-          {draft.environmentKind === "new-worktree" ? (
-            <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Machine">
+              <Select
+                value={
+                  draft.machineId === ""
+                    ? PROJECT_MACHINE_VALUE
+                    : draft.machineId
+                }
+                onValueChange={(value) =>
+                  set(
+                    "machineId",
+                    value === PROJECT_MACHINE_VALUE ? "" : value,
+                  )
+                }
+              >
+                <SelectTrigger aria-label="Machine" className="h-8">
+                  <SelectValue
+                    placeholder={
+                      machines === undefined ? "Loading…" : "Machine"
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={PROJECT_MACHINE_VALUE}>
+                    Project machine
+                  </SelectItem>
+                  {(machines ?? []).map((machine) => (
+                    <SelectItem key={machine.id} value={machine.id}>
+                      {machine.name}
+                    </SelectItem>
+                  ))}
+                  {draft.machineId !== "" &&
+                  !(machines ?? []).some(
+                    (machine) => machine.id === draft.machineId,
+                  ) ? (
+                    <SelectItem value={draft.machineId}>
+                      {draft.machineId}
+                    </SelectItem>
+                  ) : null}
+                </SelectContent>
+              </Select>
+            </Field>
+            {draft.environmentKind === "new-worktree" ? (
               <Field label="Base branch">
                 <Input
                   value={draft.baseBranch}
@@ -264,49 +334,8 @@ export function PresetDialog({
                   className="h-8"
                 />
               </Field>
-              <Field label="Machine">
-                <Select
-                  value={
-                    draft.machineId === ""
-                      ? DEFAULT_MACHINE_VALUE
-                      : draft.machineId
-                  }
-                  onValueChange={(value) =>
-                    set(
-                      "machineId",
-                      value === DEFAULT_MACHINE_VALUE ? "" : value,
-                    )
-                  }
-                >
-                  <SelectTrigger aria-label="Machine" className="h-8">
-                    <SelectValue
-                      placeholder={
-                        machines === undefined ? "Loading…" : "Machine"
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={DEFAULT_MACHINE_VALUE}>
-                      Default machine
-                    </SelectItem>
-                    {(machines ?? []).map((machine) => (
-                      <SelectItem key={machine.id} value={machine.id}>
-                        {machine.name}
-                      </SelectItem>
-                    ))}
-                    {draft.machineId !== "" &&
-                    !(machines ?? []).some(
-                      (machine) => machine.id === draft.machineId,
-                    ) ? (
-                      <SelectItem value={draft.machineId}>
-                        {draft.machineId}
-                      </SelectItem>
-                    ) : null}
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
           <Field label="Instructions">
             <Textarea
               value={draft.instructions}
@@ -331,7 +360,7 @@ export function PresetDialog({
             onClick={() => {
               setSubmitting(true);
               setError(null);
-              onSave(draft)
+              onSave(draft, editing)
                 .then(() => onOpenChange(false))
                 .catch((saveError: unknown) =>
                   setError(errorMessage(saveError)),
