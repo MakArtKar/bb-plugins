@@ -544,14 +544,10 @@ async function resolveMachineId(
 function validatePresetTargetOptions(input: {
   environmentKind: Preset["environmentKind"];
   baseBranch: string | undefined;
-  machine: string | undefined;
 }): void {
   if (input.environmentKind === "new-worktree") return;
   if (input.baseBranch !== undefined) {
     throw new CliError("--base-branch requires --environment worktree");
-  }
-  if (input.machine !== undefined) {
-    throw new CliError("--machine requires --environment worktree");
   }
 }
 
@@ -2269,7 +2265,7 @@ export function registerTasksCli(
                       preset.permissionMode,
                       presetEnvironmentLabel(preset),
                       preset.baseBranch ?? "-",
-                      preset.machineId ?? "-",
+                      preset.machineId ?? "project",
                       preset.builtin ? "yes" : "no",
                       preset.id,
                     ]),
@@ -2305,7 +2301,7 @@ export function registerTasksCli(
                     ["Permission", preset.permissionMode],
                     ["Environment", presetEnvironmentLabel(preset)],
                     ["Base branch", preset.baseBranch ?? "-"],
-                    ["Machine", preset.machineId ?? "-"],
+                    ["Machine", preset.machineId ?? "project"],
                     ["Instructions", preset.instructions || "-"],
                     ["Built in", preset.builtin ? "yes" : "no"],
                     ["ID", preset.id],
@@ -2360,7 +2356,7 @@ export function registerTasksCli(
               values: PRESET_ENVIRONMENTS,
               default: "project-default",
               description:
-                "Where the thread runs; --base-branch and --machine require worktree",
+                "Where the thread runs; --base-branch requires worktree",
             },
             "base-branch": {
               type: "string",
@@ -2370,7 +2366,8 @@ export function registerTasksCli(
             machine: {
               type: "string",
               placeholder: "id-or-name",
-              description: "Enrolled machine that hosts the worktree",
+              description:
+                "Enrolled machine that runs the thread; defaults to the project's machine",
             },
             instructions: {
               type: "string",
@@ -2387,11 +2384,7 @@ export function registerTasksCli(
               );
               const baseBranch = input.options["base-branch"];
               const machine = input.options.machine;
-              validatePresetTargetOptions({
-                environmentKind,
-                baseBranch,
-                machine,
-              });
+              validatePresetTargetOptions({ environmentKind, baseBranch });
               const result = tasksRpcContract.createPreset.output.parse(
                 await domain.createPreset(
                   tasksRpcContract.createPreset.input.parse({
@@ -2466,7 +2459,7 @@ export function registerTasksCli(
               type: "enum",
               values: PRESET_ENVIRONMENTS,
               description:
-                "Where the thread runs; switching to project-default clears --base-branch and --machine",
+                "Where the thread runs; switching to project-default clears --base-branch",
             },
             "base-branch": {
               type: "string",
@@ -2476,7 +2469,12 @@ export function registerTasksCli(
             machine: {
               type: "string",
               placeholder: "id-or-name",
-              description: "Enrolled machine that hosts the worktree",
+              description:
+                "Enrolled machine that runs the thread; defaults to the project's machine",
+            },
+            "clear-machine": {
+              type: "boolean",
+              description: "Run the thread on the project's machine again",
             },
             instructions: {
               type: "string",
@@ -2498,11 +2496,12 @@ export function registerTasksCli(
               );
               const baseBranch = input.options["base-branch"];
               const machine = input.options.machine;
-              validatePresetTargetOptions({
-                environmentKind,
-                baseBranch,
-                machine,
-              });
+              if (input.options["clear-machine"] && machine !== undefined) {
+                throw new CliError(
+                  "Cannot combine --machine and --clear-machine.",
+                );
+              }
+              validatePresetTargetOptions({ environmentKind, baseBranch });
               const result = tasksRpcContract.updatePreset.output.parse(
                 await domain.updatePreset(
                   tasksRpcContract.updatePreset.input.parse({
@@ -2525,13 +2524,11 @@ export function registerTasksCli(
                       environmentKind === "project-default"
                         ? null
                         : baseBranch,
-                    machineId:
-                      environmentOption !== undefined &&
-                      environmentKind === "project-default"
-                        ? null
-                        : machine === undefined
-                          ? undefined
-                          : await resolveMachineId(domain, machine),
+                    machineId: input.options["clear-machine"]
+                      ? null
+                      : machine === undefined
+                        ? undefined
+                        : await resolveMachineId(domain, machine),
                     instructions: input.options.instructions,
                   }),
                 ),

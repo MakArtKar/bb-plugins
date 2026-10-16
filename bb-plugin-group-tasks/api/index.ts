@@ -965,7 +965,7 @@ export function registerHandlers(
       const preset = store.tasks.updatePreset(
         presetId,
         changes.environmentKind === "project-default"
-          ? { ...changes, baseBranch: null, machineId: null }
+          ? { ...changes, baseBranch: null }
           : changes,
       );
       publishProjectsChanged(bb, null);

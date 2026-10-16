@@ -464,13 +464,8 @@ function validatePresetEnvironment(input: {
     input.machineId === null
       ? null
       : requireNonEmpty(input.machineId, "Preset machineId");
-  if (
-    input.environmentKind === "project-default" &&
-    (baseBranch !== null || machineId !== null)
-  ) {
-    throw new Error(
-      "Preset baseBranch and machineId require environmentKind new-worktree",
-    );
+  if (input.environmentKind === "project-default" && baseBranch !== null) {
+    throw new Error("Preset baseBranch requires environmentKind new-worktree");
   }
   return { environmentKind: input.environmentKind, baseBranch, machineId };
 }

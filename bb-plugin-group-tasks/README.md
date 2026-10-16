@@ -55,12 +55,24 @@ threads.
 
 - Start it with **Start core thread** in the task's right rail, or with
   `bb tasks core TASK-1 [--preset <name>]`. The button uses the last dispatch
-  preset. The CLI uses the first preset by name when `--preset` is omitted.
-  When the core thread exists, both open it or print its id.
-- The core thread is a normal bb thread in the default workspace of the
-  linked bb project, so it has the project files and skills. bb creates it
-  with `visibility: "hidden"`, so it is not in the project sidebar. The task
-  page is its entry point. Workers it dispatches are visible as usual.
+  preset; its menu picks another preset or edits the current one. The CLI
+  uses the first preset by name when `--preset` is omitted. When the core
+  thread exists, both open it or print its id.
+- The core thread runs where its preset says, like a worker: the preset's
+  environment, base branch, and machine. bb creates it with
+  `visibility: "hidden"`, so it is not in the project sidebar. The task page
+  is its entry point. Workers it dispatches are visible as usual.
+
+## Preset machine
+
+A preset without a machine runs on the machine of the linked bb project's
+default checkout. With a machine set, it runs there; the project needs a
+checkout on that machine. **Project default** uses bb's project default when
+that machine is bb's primary machine, and a new worktree from the default
+branch otherwise, because bb resolves its project default on the primary
+machine only. Edit presets in **Manage → Presets** or from the dispatch and
+core thread menus.
+
 - On the task page, threads and workflows open as tabs in a resizable panel
   to the right of the task: the core thread, agent thread cards, workflow
   cards, and thread links in the description and comments. Several tabs can

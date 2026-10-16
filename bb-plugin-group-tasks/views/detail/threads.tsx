@@ -26,6 +26,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
@@ -164,6 +165,72 @@ export function findCoreThread(
   );
 }
 
+interface PresetMenuItemsProps {
+  label: string;
+  presets: readonly Preset[] | undefined;
+  current: Preset | undefined;
+  onPick: (preset: Preset) => void;
+  onEdit: (preset: Preset) => void;
+}
+
+function PresetMenuItems({
+  label,
+  presets,
+  current,
+  onPick,
+  onEdit,
+}: PresetMenuItemsProps) {
+  return (
+    <>
+      <DropdownMenuLabel>{label}</DropdownMenuLabel>
+      {(presets ?? []).map((preset) => (
+        <DropdownMenuItem key={preset.id} onSelect={() => onPick(preset)}>
+          <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+          <span className="text-xs text-muted-foreground">
+            {preset.modelId}
+          </span>
+          {preset.id === current?.id ? (
+            <Icon name="Check" className="size-3.5" />
+          ) : null}
+        </DropdownMenuItem>
+      ))}
+      {current ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => onEdit(current)}>
+            <Icon name="Edit" className="size-3.5" />
+            <span className="min-w-0 flex-1 truncate">
+              Edit {current.name}…
+            </span>
+          </DropdownMenuItem>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function EditPresetDialog({
+  editing,
+  onClose,
+}: {
+  editing: { key: number; preset: Preset } | null;
+  onClose: () => void;
+}) {
+  const tasksRpc = useTasksRpc();
+  if (!editing) return null;
+  return (
+    <PresetDialog
+      key={editing.key}
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      editing={editing.preset}
+      onSave={(draft) => savePresetDraft(tasksRpc, editing.preset, draft)}
+    />
+  );
+}
+
 interface CoreThreadControlProps {
   taskId: string;
   threads: readonly TaskThread[];
@@ -173,7 +240,8 @@ interface CoreThreadControlProps {
 }
 
 // The core thread is hidden from the project sidebar, so this control is its
-// entry point: it opens the thread, or starts one with the dispatch preset.
+// entry point: it opens the thread, or starts one with a chosen preset, which
+// also sets its machine and workspace.
 export function CoreThreadControl({
   taskId,
   threads,
@@ -184,6 +252,11 @@ export function CoreThreadControl({
   const rpc = useRpc<DelegationRpcContract>();
   const openThread = useOpenThread();
   const [starting, setStarting] = useState(false);
+  const [lastPresetId, setLastPresetId] = useState(loadLastPresetId);
+  const [editing, setEditing] = useState<{
+    key: number;
+    preset: Preset;
+  } | null>(null);
   const core = findCoreThread(threads);
 
   if (core) {
@@ -211,9 +284,10 @@ export function CoreThreadControl({
     );
   }
 
-  const preset = defaultPreset(presets, loadLastPresetId());
-  const start = async () => {
-    if (!preset) return;
+  const current = defaultPreset(presets, lastPresetId);
+  const start = async (preset: Preset) => {
+    setLastPresetId(preset.id);
+    storeLastPresetId(preset.id);
     setStarting(true);
     try {
       const result = await rpc.call("startCoreThread", {
@@ -229,18 +303,46 @@ export function CoreThreadControl({
   };
 
   return (
-    <Button
-      size="sm"
-      variant="outline"
-      disabled={starting || !preset}
-      className={cn("h-7 gap-1.5", className)}
-      onClick={() => void start()}
-    >
-      <Icon name="Bot" className="size-3.5 shrink-0" />
-      <span className="truncate">
-        {starting ? "Starting…" : "Start core thread"}
-      </span>
-    </Button>
+    <>
+      <div className={cn("flex min-w-0", className)}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={starting || !current}
+          className="h-7 min-w-0 flex-1 gap-1.5 rounded-r-none"
+          onClick={() => {
+            if (current) void start(current);
+          }}
+        >
+          <Icon name="Bot" className="size-3.5 shrink-0" />
+          <span className="truncate">
+            {starting ? "Starting…" : "Start core thread"}
+          </span>
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild disabled={starting || !current}>
+            <Button
+              size="sm"
+              variant="outline"
+              aria-label="Choose core thread preset"
+              className="h-7 shrink-0 rounded-l-none border-l-0 px-1"
+            >
+              <Icon name="ChevronDown" className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <PresetMenuItems
+              label="Start core thread with preset"
+              presets={presets}
+              current={current}
+              onPick={(preset) => void start(preset)}
+              onEdit={(preset) => setEditing({ key: Date.now(), preset })}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <EditPresetDialog editing={editing} onClose={() => setEditing(null)} />
+    </>
   );
 }
 
@@ -264,6 +366,10 @@ export function DispatchControl({
   const [dispatching, setDispatching] = useState(false);
   const [lastPresetId, setLastPresetId] = useState(loadLastPresetId);
   const [createDialogKey, setCreateDialogKey] = useState<number | null>(null);
+  const [editing, setEditing] = useState<{
+    key: number;
+    preset: Preset;
+  } | null>(null);
 
   const dispatch = async (presetId: string) => {
     setDispatching(true);
@@ -345,24 +451,17 @@ export function DispatchControl({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align={align}>
-            <DropdownMenuLabel>Dispatch with preset</DropdownMenuLabel>
-            {(presets ?? []).map((preset) => (
-              <DropdownMenuItem
-                key={preset.id}
-                onSelect={() => pickPreset(preset)}
-              >
-                <span className="min-w-0 flex-1 truncate">{preset.name}</span>
-                <span className="text-xs text-muted-foreground">
-                  {preset.modelId}
-                </span>
-                {preset.id === current?.id ? (
-                  <Icon name="Check" className="size-3.5" />
-                ) : null}
-              </DropdownMenuItem>
-            ))}
+            <PresetMenuItems
+              label="Dispatch with preset"
+              presets={presets}
+              current={current}
+              onPick={pickPreset}
+              onEdit={(preset) => setEditing({ key: Date.now(), preset })}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      <EditPresetDialog editing={editing} onClose={() => setEditing(null)} />
     </>
   );
 }
