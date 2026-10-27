@@ -32,6 +32,12 @@ export const changedFileSchema = z.object({
   binary: z.boolean(),
   /** Null when the patch was too large to send. */
   patch: z.string().nullable(),
+  /**
+   * Each side's text from its first line through the end of its last hunk,
+   * so the Review panel can highlight hunks that start inside a multi-line
+   * construct (a docstring, a block comment). Null when unavailable or too large.
+   */
+  sides: z.object({ old: z.string().nullable(), new: z.string().nullable() }).nullable(),
 });
 export type ChangedFile = z.infer<typeof changedFileSchema>;
 
