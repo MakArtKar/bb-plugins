@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { sendReviewComment } from "./comments";
 import { languageOf, tokenize, type ThemedToken } from "./highlight";
 import { memory, readStored, readStoredRecord, writeStored } from "./storage";
+import type { ChangedFile } from "../../contract";
 
 interface CodeRow {
   kind: "context" | "add" | "del";
@@ -56,13 +57,18 @@ export function parsePatch(patch: string): Row[] {
 
 /** Larger diffs render as plain text: tokenizing them would stall the panel. */
 const HIGHLIGHT_MAX_ROWS = 5000;
+/** Side texts longer than this are not tokenized; their hunks are tokenized alone. */
+const HIGHLIGHT_MAX_SIDE_LINES = 20_000;
+
+type Sides = ChangedFile["sides"];
 
 /**
- * Highlighted tokens per row index. Each hunk is tokenized twice, as its old
- * side (context and deleted lines) and its new side (context and added
- * lines), so multi-line constructs inside a hunk keep their colors.
+ * Highlighted tokens per row index, from the old side (context and deleted
+ * lines) and the new side (context and added lines). A side whose text came
+ * with the diff is tokenized whole, so a hunk that starts inside a docstring
+ * or block comment keeps its colors; otherwise each hunk is tokenized alone.
  */
-function useRowTokens(rows: Row[], path: string): Map<number, ThemedToken[]> | null {
+function useRowTokens(rows: Row[], path: string, oldText: string | null, newText: string | null): Map<number, ThemedToken[]> | null {
   const { theme } = useCodeTheme();
   const lang = languageOf(path);
   const [tokens, setTokens] = useState<Map<number, ThemedToken[]> | null>(null);
@@ -77,14 +83,34 @@ function useRowTokens(rows: Row[], path: string): Map<number, ThemedToken[]> | n
         if (row.kind === "hunk") hunks.push([]);
         else if (row.kind !== "meta") hunks[hunks.length - 1]?.push(index);
       });
-      for (const hunk of hunks) {
-        for (const side of ["old", "new"] as const) {
-          const indexes = hunk.filter((index) => rows[index]!.kind !== (side === "old" ? "add" : "del"));
-          const lines = await tokenize(indexes.map((index) => rows[index]!.text).join("\n"), lang, theme);
-          if (!lines) return;
+      for (const side of ["old", "new"] as const) {
+        const lineOf = (index: number) => {
+          const row = rows[index] as CodeRow;
+          return side === "old" ? row.oldNo : row.newNo;
+        };
+        // Context lines take their new-side tokens.
+        const takes = (index: number) => side === "new" || rows[index]!.kind === "del";
+        const text = side === "old" ? oldText : newText;
+        const lines = text?.split("\n");
+        const sideRows = hunks.flat().filter((index) => lineOf(index) !== null);
+        if (
+          text != null &&
+          lines &&
+          lines.length <= HIGHLIGHT_MAX_SIDE_LINES &&
+          sideRows.every((index) => lines[lineOf(index)! - 1] === (rows[index] as CodeRow).text)
+        ) {
+          const tokenized = await tokenize(text, lang, theme);
+          if (!tokenized) return;
+          for (const index of sideRows) if (takes(index)) result.set(index, tokenized[lineOf(index)! - 1] ?? []);
+          continue;
+        }
+        for (const hunk of hunks) {
+          const indexes = hunk.filter((index) => lineOf(index) !== null);
+          if (indexes.length === 0) continue;
+          const tokenized = await tokenize(indexes.map((index) => (rows[index] as CodeRow).text).join("\n"), lang, theme);
+          if (!tokenized) return;
           indexes.forEach((index, line) => {
-            // Context lines take their new-side tokens.
-            if (side === "new" || rows[index]!.kind === "del") result.set(index, lines[line] ?? []);
+            if (takes(index)) result.set(index, tokenized[line] ?? []);
           });
         }
       }
@@ -93,7 +119,7 @@ function useRowTokens(rows: Row[], path: string): Map<number, ThemedToken[]> | n
     return () => {
       cancelled = true;
     };
-  }, [rows, lang, theme]);
+  }, [rows, lang, theme, oldText, newText]);
   return tokens;
 }
 
@@ -314,6 +340,7 @@ export function ReviewDiff({
   path,
   location,
   patch,
+  sides,
   notes,
   onNoteAdded,
   onNoteRemoved,
@@ -324,13 +351,14 @@ export function ReviewDiff({
   path: string;
   location: string;
   patch: string;
+  sides: Sides;
   notes: ReviewNote[];
   onNoteAdded: (note: ReviewNote) => void;
   onNoteRemoved: (id: string) => void;
   onSent: (where: "composer" | "queued") => void;
 }) {
   const rows = useMemo(() => parsePatch(patch), [patch]);
-  const tokens = useRowTokens(rows, path);
+  const tokens = useRowTokens(rows, path, sides?.old ?? null, sides?.new ?? null);
   const [selection, setSelection] = useState<Selection | null>(null);
 
   const notesByAnchor = useMemo(() => {

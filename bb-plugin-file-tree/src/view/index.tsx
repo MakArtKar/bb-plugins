@@ -484,6 +484,7 @@ function FileRow({
               path={file.path}
               location={review.repo ? `${review.repo}/${file.path}` : file.path}
               patch={file.patch}
+              sides={file.sides}
               notes={review.notes}
               onNoteAdded={review.addNote}
               onNoteRemoved={review.removeNote}

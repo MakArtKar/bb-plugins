@@ -15,7 +15,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract, type ChangedFile, type Entry, type Changes, type ChangesTarget, type Commit, type Diff, type Repo } from "./contract";
@@ -23,6 +23,9 @@ import { hostContract, type ChangedFile, type Entry, type Changes, type ChangesT
 const MAX_FILES = 300;
 const MAX_FILE_PATCH_BYTES = 256 * 1024;
 const MAX_TOTAL_PATCH_BYTES = 4 * 1024 * 1024;
+/** Limits for the side texts sent along with patches (highlighting only). */
+const MAX_SIDE_BYTES = 512 * 1024;
+const MAX_TOTAL_SIDE_BYTES = 8 * 1024 * 1024;
 /** Files with more changed lines are listed without a patch. */
 const MAX_PATCH_LINES = 20_000;
 const MAX_UNTRACKED = 5_000;
@@ -319,8 +322,56 @@ type Runner = (args: string[], env?: Record<string, string>) => Promise<string>;
 
 const DIFF_OPTIONS = ["-M", "--no-color", "--no-ext-diff", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"];
 
+/**
+ * The two sides of a diff: revisions (commits or trees) readable with
+ * `git cat-file`, or for the new side the work tree at `dir`.
+ */
+type Sides = { old: string; new: string } | { old: string; workTree: string };
+
+/** Last line of each side covered by the hunks of a patch; 0 when a side has none. */
+function hunkEnds(patch: string): { old: number; new: number } {
+  const ends = { old: 0, new: 0 };
+  for (const match of patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    ends.old = Math.max(ends.old, Number(match[1]) + Number(match[2] ?? 1) - 1);
+    ends.new = Math.max(ends.new, Number(match[3]) + Number(match[4] ?? 1) - 1);
+  }
+  return ends;
+}
+
+/** The first `lines` lines of `text`, or null when it is not text or too large. */
+function headLines(text: string | null, lines: number): string | null {
+  if (text === null || lines <= 0 || text.includes("\0")) return null;
+  let end = -1;
+  for (let line = 0; line < lines; line++) {
+    end = text.indexOf("\n", end + 1);
+    if (end === -1) {
+      end = text.length;
+      break;
+    }
+  }
+  const head = text.slice(0, end);
+  return Buffer.byteLength(head) <= MAX_SIDE_BYTES ? head : null;
+}
+
+/** Reads each side of `file` through the end of its last hunk, for highlighting. */
+async function readSides(run: Runner, sides: Sides, file: ChangedFile, patch: string): Promise<ChangedFile["sides"]> {
+  const ends = hunkEnds(patch);
+  const blob = (rev: string, path: string) => run(["cat-file", "blob", `${rev}:${path}`]).catch(() => null);
+  const readNew = async () => {
+    if ("new" in sides) return blob(sides.new, file.path);
+    const path = join(sides.workTree, file.path);
+    if (!(await lstat(path).then((info) => info.isFile(), () => false))) return null;
+    return readFile(path, "utf8").catch(() => null);
+  };
+  const [oldText, newText] = await Promise.all([
+    file.status === "A" || ends.old === 0 ? null : blob(sides.old, file.oldPath ?? file.path),
+    file.status === "D" || ends.new === 0 ? null : readNew(),
+  ]);
+  return { old: headLines(oldText, ends.old), new: headLines(newText, ends.new) };
+}
+
 /** Lists and patches the changes of one diff invocation (`git diff …` or `git diff-tree …`). */
-async function collectDiff(run: Runner, diffArgs: string[], alreadyTruncated = false) {
+async function collectDiff(run: Runner, diffArgs: string[], sides: Sides, alreadyTruncated = false) {
   const entries = parseRawNumstat(await run([...diffArgs, ...DIFF_OPTIONS, "--raw", "--numstat", "-z"]));
   const truncated = alreadyTruncated || entries.length > MAX_FILES;
   const shown = entries.slice(0, MAX_FILES);
@@ -349,8 +400,22 @@ async function collectDiff(run: Runner, diffArgs: string[], alreadyTruncated = f
     const size = chunk === null ? 0 : Buffer.byteLength(chunk);
     const fits = chunk !== null && !binary && size <= MAX_FILE_PATCH_BYTES && size <= budget;
     if (fits) budget -= size;
-    return { ...entry, binary, patch: fits ? chunk : null };
+    return { ...entry, binary, patch: fits ? chunk : null, sides: null };
   });
+
+  let sideBudget = MAX_TOTAL_SIDE_BYTES;
+  for (let start = 0; start < files.length; start += 8) {
+    await Promise.all(
+      files.slice(start, start + 8).map(async (file) => {
+        if (file.patch === null) return;
+        const read = await readSides(run, sides, file, file.patch);
+        const size = Buffer.byteLength(read?.old ?? "") + Buffer.byteLength(read?.new ?? "");
+        if (!read || size > sideBudget) return;
+        sideBudget -= size;
+        file.sides = read;
+      }),
+    );
+  }
   return { files, truncated };
 }
 
@@ -402,6 +467,7 @@ async function workingTreeDiff(dir: string, from: string, tempDir: string, signa
     return await collectDiff(
       (args, extra) => runGit(args, dir, signal, { ...env, ...extra }),
       ["diff", "--relative", from],
+      { old: from, workTree: dir },
       untracked.length > added.length,
     );
   } finally {
@@ -521,6 +587,7 @@ async function lastStepDiff(root: Shadow, threadId: string, repo: string, signal
     const collected = await collectDiff(
       (args, env) => git(shadow, args, signal, env),
       ["diff-tree", "-r", `${before}^{tree}`, afterTree],
+      { old: `${before}^{tree}`, new: afterTree },
     );
     return {
       state: "ready" as const,
@@ -552,12 +619,12 @@ async function gitDiff(
     case "committed":
       if (!head) return { state: "none", message: "No commits yet." };
       if (!base) return { state: "none", message: "No base branch found for this repository." };
-      return readyDiff(await collectDiff(run, ["diff", "--relative", base.sha, head]));
+      return readyDiff(await collectDiff(run, ["diff", "--relative", base.sha, head], { old: base.sha, new: head }));
     case "commit": {
       const commit = await resolveCommit(dir, target.sha, signal);
       if (!commit) return { state: "none", message: `Commit ${target.sha.slice(0, 7)} is not in this repository.` };
       const parent = (await resolveCommit(dir, `${commit}^1`, signal)) ?? (await emptyTree(dir, signal));
-      return readyDiff(await collectDiff(run, ["diff", "--relative", parent, commit]));
+      return readyDiff(await collectDiff(run, ["diff", "--relative", parent, commit], { old: parent, new: commit }));
     }
   }
 }
