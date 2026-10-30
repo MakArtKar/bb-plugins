@@ -222,6 +222,10 @@ const BASE = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAli
  * The stderr is parsed in memory only.
  */
 const DIAG = ["-o", "LogLevel=DEBUG1"];
+/** Host keys of compute nodes, kept apart from the user's known_hosts. */
+const NODE_KNOWN_HOSTS = "/tmp/bb-gpumon-known_hosts";
+/** ssh refused a node whose host key differs from the recorded one. */
+const KEY_CHANGED = /Host key for \S+ has changed|REMOTE HOST IDENTIFICATION HAS CHANGED/;
 function parseProcs(node: string, stdout: string): Array<Proc & { job: string }> {
   return stdout
     .split("\n")
@@ -976,7 +980,7 @@ export default async function plugin(bb: BbPluginApi) {
       for (const node of nodesByJob[job.id] ?? []) jobsByNode.set(node, [...(jobsByNode.get(node) ?? []), job]);
     }
     if (jobsByNode.size === 0) return [];
-    const hop = nodeHopArgs(target, configArgs, persistSeconds(), "/tmp/bb-gpumon-known_hosts");
+    const hop = nodeHopArgs(target, configArgs, persistSeconds(), NODE_KNOWN_HOSTS);
     // Process trees run on the system python, so a module that the login
     // shell loads cannot break them.
     const command = `${NODE_QUERY}; ${mountSnippet(paths)}
@@ -991,7 +995,15 @@ GPUMON_PY
         const base = { node, role: "compute" as const, jobIds: nodeJobs.map((job) => job.id) };
         const key = `node:${target.hostName}:${node}`;
         const paused = openGate(key);
-        const out = paused ? null : await runSsh([...hop, node, command], "", 45_000);
+        let out = paused ? null : await runSsh([...hop, node, command], "", 45_000);
+        if (out && KEY_CHANGED.test(out.stderr)) {
+          // Compute nodes get reinstalled with new host keys. They are reached
+          // only through the authenticated login hop, so forget the old key
+          // and connect once more.
+          bb.log.info(`${node}: host key changed, replacing it in ${NODE_KNOWN_HOSTS}`);
+          spawnSync("ssh-keygen", ["-R", node, "-f", NODE_KNOWN_HOSTS], { stdio: "ignore" });
+          out = await runSsh([...hop, node, command], "", 45_000);
+        }
         let failure: string | null = paused?.message ?? null;
         if (out && PENALTY.test(out.stderr)) {
           const until = Date.now() + PENALTY_MS;
