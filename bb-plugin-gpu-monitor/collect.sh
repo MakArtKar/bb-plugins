@@ -23,8 +23,14 @@ gpu_lines() { # $1 = jobid label; reads nvidia-smi CSV on stdin
 
 if command -v squeue >/dev/null 2>&1; then
   echo "MODE	cluster"
-  jobs=$(squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b|%o|%Z" 2>&1) || {
-    echo "ERR	-	squeue: $jobs"; exit 0; }
+  # A hung slurmctld makes squeue wait without end; report it before the
+  # plugin's 90 s ssh timeout hides the cause.
+  jobs=$(timeout 40 squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b|%o|%Z" 2>&1); rc=$?
+  if [ "$rc" = 124 ]; then
+    echo "ERR	-	squeue: no answer from the Slurm controller in 40 s (slurmctld is down or overloaded)"; exit 0
+  elif [ "$rc" != 0 ]; then
+    echo "ERR	-	squeue: $jobs"; exit 0
+  fi
   [ -z "$jobs" ] && exit 0
   echo "$jobs" | tr '|' '\t' | sed 's/^/JOB\t/'
   # Node GPUs are read by the plugin over `ssh -J <login> <node>`: that
