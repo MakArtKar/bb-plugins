@@ -31,6 +31,7 @@ if command -v squeue >/dev/null 2>&1; then
     # so the node GPUs can still be read. Same fields as the squeue format.
     jobs=$(timeout 20 sacct -X -n -P -s R,PD -o JobID,State,JobName,Partition,NNodes,NodeList,Elapsed,Timelimit,Start,End,Reason,AllocTRES,WorkDir 2>/dev/null |
       awk -F'|' -v OFS='|' '{
+        if ($6 == "None assigned") $6 = ""
         g = ""; if (match($12, /gres\/gpu=[0-9]+/)) { n = substr($12, RSTART + 9, RLENGTH - 9); g = "gres/gpu:" (($5 > 0) ? int(n / $5) : n) }
         print $1, $2, $3, $4, $5, $6, $7, $8, "", $9, $10, $11, g, "", $13 }')
     if [ -z "$jobs" ]; then
