@@ -1,0 +1,35 @@
+{
+  "name": "bb-plugin-pdf-viewer",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.46",
+    "bbPluginSdk": ">=0.6.37"
+  },
+  "bb": {
+    "name": "PDF Viewer",
+    "description": "Opens PDF files with pages that scroll on phones and tablets, and with the browser's viewer on desktop.",
+    "branding": {
+      "icon": "FileText"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "dependencies": {
+    "pdfjs-dist": "5.4.296"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.37",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "hono": "^4.13.13",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "postinstall": "node scripts/pdf-worker.mjs",
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit"
+  }
+}

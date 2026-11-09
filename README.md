@@ -14,6 +14,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-workflow-graph](bb-plugin-workflow-graph) | Workflows: plans as graphs of steps with progress, linked to threads and tasks. A Workflow tab in each thread and a Workflows page with every plan. |
 | [bb-plugin-health](bb-plugin-health) | Health page with dashboards and goals for sleep, bedtime, weight and nutrition, filled in through a diary thread. |
 | [bb-plugin-chat-math](bb-plugin-chat-math) | Renders inline LaTeX (`$...$`) in thread messages with KaTeX. |
+| [bb-plugin-pdf-viewer](bb-plugin-pdf-viewer) | Opens PDF files with pages that scroll on phones and tablets. Replaces the built-in PDF preview. |
 
 ## Install
 
