@@ -1,12 +1,14 @@
 // bb-plugin-clean-answers — the "clean answers" checkbox in the thread header.
 //
 // While it is checked, every assistant message on screen gets its rewrite
-// from the server (cached, or streamed as a cheap model writes it), shown in
+// from the server (cached, or streamed as the model writes it), shown in
 // place of the original. Unchecking it puts the originals back.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { toast } from "sonner";
 import {
   definePluginApp,
+  experimental_copyToClipboard,
   experimental_usePluginId,
   Markdown,
   useRealtime,
@@ -16,8 +18,9 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { Checkbox } from "@/components/ui/checkbox";
+import { interceptCopy } from "@/lib/copy";
 import { MessageBinder, observeMessages, type BoundMessage } from "@/lib/dom";
-import { UPDATES_CHANNEL, type RewriteItem, type UpdatePayload } from "@/lib/rows";
+import { assistantRowKey, UPDATES_CHANNEL, type RewriteItem, type UpdatePayload } from "@/lib/rows";
 import "./app.css";
 
 const STATUSES = new Set(["waiting", "queued", "running", "done", "skipped", "error"]);
@@ -90,6 +93,7 @@ function CleanOverlay({ threadId }: { threadId: string }) {
   const [messages, setMessages] = useState<BoundMessage[]>([]);
   const binder = useRef<MessageBinder | null>(null);
   const requested = useRef(new Set<string>());
+  const itemsRef = useRef(items);
 
   const merge = useCallback((list: RewriteItem[]) => {
     setItems((previous) => {
@@ -138,10 +142,34 @@ function CleanOverlay({ threadId }: { threadId: string }) {
 
   // Hide an original only once its rewrite has text to show.
   useLayoutEffect(() => {
+    itemsRef.current = items;
     const shown = new Set<string>();
     for (const item of items.values()) if (hasText(item)) shown.add(item.rowId);
     binder.current?.setShown(shown);
   }, [items, messages]);
+
+  // "Copy message" copies the rewrite while it is shown.
+  useEffect(
+    () =>
+      interceptCopy({
+        rowIdOf: (element) => {
+          const row = element.closest("[data-timeline-row-id]");
+          const rowId = row ? assistantRowKey(row.getAttribute("data-timeline-row-id") ?? "", threadId) : null;
+          return rowId !== null && binder.current?.has(rowId) ? rowId : null;
+        },
+        textFor: (rowId) => {
+          const item = itemsRef.current.get(rowId);
+          return hasText(item) ? item.text : null;
+        },
+        copy: (text) => {
+          experimental_copyToClipboard({ text }).then(
+            (copied) => (copied ? toast.success("Copied") : toast.error("Failed to copy")),
+            () => toast.error("Failed to copy"),
+          );
+        },
+      }),
+    [threadId],
+  );
 
   useRealtime(UPDATES_CHANNEL, (payload) => {
     const update = parseUpdate(payload);

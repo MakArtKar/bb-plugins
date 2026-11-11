@@ -91,6 +91,10 @@ export class MessageBinder {
     return [...this.entries.keys()];
   }
 
+  has(rowId: string): boolean {
+    return this.entries.has(rowId);
+  }
+
   /** Hides the originals of `rowIds` and shows the rest. */
   setShown(rowIds: Set<string>) {
     this.shown = rowIds;

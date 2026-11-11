@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Clean Answers",
-    "description": "Rewrites the agent's answers in plainer language with a cheap Claude model. A checkbox in the thread header switches between the rewrite and the original.",
+    "description": "Rewrites the agent's answers in plainer language with Claude Sonnet. A checkbox in the thread header switches between the rewrite and the original.",
     "branding": {
       "icon": "Sparkles"
     },

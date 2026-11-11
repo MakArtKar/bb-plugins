@@ -1,7 +1,7 @@
 // bb-plugin-clean-answers — rewrites the agent's answers in plainer language.
 //
 // The frontend asks for the assistant messages it shows; this server finds
-// their Markdown in the thread timeline, runs `claude -p` with a cheap model,
+// their Markdown in the thread timeline, runs `claude -p` (Sonnet by default),
 // streams the rewrite to the frontend over realtime, and keeps it in SQLite.
 // The original messages are never changed: unchecking "clean answers" in the
 // thread header shows them again.
@@ -103,7 +103,7 @@ export default async function plugin(bb: BbPluginApi) {
     model: {
       type: "string",
       label: "Model",
-      default: "claude-haiku-5-5",
+      default: "claude-sonnet-5-5",
       experimental_schema: z.string().trim().min(1).max(100),
     },
     claudePath: {
