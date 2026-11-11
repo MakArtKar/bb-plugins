@@ -46,6 +46,8 @@ const MAX_PAGES = 40;
 const PUBLISH_INTERVAL_MS = 250;
 
 interface SourceRow {
+  /** Position in the thread; newer messages are rewritten first. */
+  seq: number;
   text: string;
   turnId: string | null;
   /** The user message before this answer. */
@@ -69,6 +71,7 @@ interface TimelineRow {
   id: string;
   kind: string;
   role: string | null;
+  seq: number;
   text: string;
   turnId: string | null;
 }
@@ -84,6 +87,7 @@ function collectRows(value: unknown, out: TimelineRow[]) {
         id: row.id,
         kind: row.kind,
         role: typeof row.role === "string" ? row.role : null,
+        seq: typeof row.messageSeq === "number" ? row.messageSeq : 0,
         text: typeof row.text === "string" ? row.text : "",
         turnId: typeof row.turnId === "string" ? row.turnId : null,
       });
@@ -157,7 +161,7 @@ export default async function plugin(bb: BbPluginApi) {
   const isEnabled = (thread: string) => isEnabledStmt.get(thread) !== undefined;
 
   const jobs = new Map<string, Job>();
-  /** Queued jobs; the newest is taken first, since the user reads from the bottom. */
+  /** Queued jobs; the newest message is taken first, since the user reads from the bottom. */
   const pending: Job[] = [];
   /** Messages of a running turn, by thread; rewritten once the thread is idle. */
   const waiting = new Map<string, Set<string>>();
@@ -241,7 +245,11 @@ export default async function plugin(bb: BbPluginApi) {
   async function pump() {
     const { concurrency } = await settings.get();
     while (running < concurrency && pending.length > 0) {
-      const job = pending.pop()!;
+      let next = 0;
+      for (let index = 1; index < pending.length; index += 1) {
+        if (pending[index].source.seq > pending[next].source.seq) next = index;
+      }
+      const [job] = pending.splice(next, 1);
       running += 1;
       void runJob(job).finally(() => {
         running -= 1;
@@ -306,7 +314,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (row.kind !== "conversation") continue;
       if (row.role === "user") question = row.text;
       else if (row.role === "assistant" && wanted.has(row.id)) {
-        found.set(row.id, { text: row.text, turnId: row.turnId, question });
+        found.set(row.id, { seq: row.seq, text: row.text, turnId: row.turnId, question });
       }
     }
     const newest = pages[pages.length - 1] ?? [];

@@ -37,9 +37,13 @@ Settings (`bb plugin config clean-answers set <key> <value>`):
 | `concurrency` | `2` | Rewrites that run at the same time |
 | `instructions` | empty | Extra instructions added to every rewrite |
 
-Limits: the message's copy button still copies the original text. Only top
-level assistant messages are rewritten, not tool output or interim notes
-inside work summaries.
+Limits:
+
+- The bb server user must be logged in to Claude Code (`claude` works in its
+  shell).
+- The message's copy button still copies the original text.
+- The rewriter explains terms, so long and dense answers can grow to about
+  twice their length.
 
 ## Build
 
