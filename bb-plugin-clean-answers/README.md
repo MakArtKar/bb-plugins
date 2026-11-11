@@ -44,8 +44,9 @@ Limits:
 
 - The bb server user must be logged in to Claude Code (`claude` works in its
   shell).
-- The rewriter explains terms, so long and dense answers can grow to about
-  twice their length.
+- The rewriter explains terms, so long and dense answers get longer. In a
+  test, Sonnet turned a 4,500-character answer into 7,900 characters in
+  22 seconds.
 
 ## Build
 
