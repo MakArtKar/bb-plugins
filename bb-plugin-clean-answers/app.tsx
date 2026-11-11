@@ -4,7 +4,7 @@
 // from the server (cached, or streamed as the model writes it), shown in
 // place of the original. Unchecking it puts the originals back.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { toast } from "sonner";
 import {
   definePluginApp,
@@ -58,6 +58,28 @@ interface SkillFile {
 /** The rewrite replaces the original once it has text. */
 function hasText(item: RewriteItem | undefined): item is RewriteItem & { text: string } {
   return !!item?.text && (item.status === "running" || item.status === "done");
+}
+
+function shownOf(items: ReadonlyMap<string, RewriteItem>): Set<string> {
+  const shown = new Set<string>();
+  for (const item of items.values()) if (hasText(item)) shown.add(item.rowId);
+  return shown;
+}
+
+/**
+ * Finished rewrites by thread, kept for the page's lifetime. Opening a thread
+ * again, or checking the box again, shows them at once instead of the
+ * originals while the server answers.
+ */
+const finished = new Map<string, Map<string, RewriteItem>>();
+
+function remember(threadId: string, list: RewriteItem[]) {
+  let thread = finished.get(threadId);
+  if (!thread) finished.set(threadId, (thread = new Map()));
+  for (const item of list) {
+    if (item.status === "done") thread.set(item.rowId, item);
+    else thread.delete(item.rowId);
+  }
 }
 
 function Caption({ children, tone }: { children: ReactNode; tone?: "error" }) {
@@ -123,19 +145,20 @@ function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile 
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const owner = useId();
-  const [items, setItems] = useState<ReadonlyMap<string, RewriteItem>>(() => new Map());
+  const [items, setItems] = useState<ReadonlyMap<string, RewriteItem>>(() => new Map(finished.get(threadId)));
   const [messages, setMessages] = useState<BoundMessage[]>([]);
   const binder = useRef<MessageBinder | null>(null);
   const requested = useRef(new Set<string>());
   const itemsRef = useRef(items);
 
   const merge = useCallback((list: RewriteItem[]) => {
+    remember(threadId, list);
     setItems((previous) => {
       const next = new Map(previous);
       for (const item of list) next.set(item.rowId, item);
       return next;
     });
-  }, []);
+  }, [threadId]);
 
   const request = useCallback(
     (rowIds: string[]) => {
@@ -154,18 +177,26 @@ function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile 
     [rpc, threadId, merge],
   );
 
-  useEffect(() => {
+  // A layout effect, so the first scan hides cached originals before the first paint.
+  useLayoutEffect(() => {
     const current = new MessageBinder(threadId, owner, pluginId);
     binder.current = current;
+    current.setShown(shownOf(itemsRef.current));
+    let observing = false;
     const sync = () => {
-      if (current.scan()) setMessages(current.messages());
+      if (current.scan()) {
+        // From the observer, render the new containers before the browser paints.
+        if (observing) flushSync(() => setMessages(current.messages()));
+        else setMessages(current.messages());
+      }
       const fresh = current.rowIds().filter((rowId) => !requested.current.has(rowId));
       if (fresh.length === 0) return;
       for (const rowId of fresh) requested.current.add(rowId);
       request(fresh);
     };
-    const stop = observeMessages(sync);
     sync();
+    observing = true;
+    const stop = observeMessages(sync);
     return () => {
       stop();
       current.dispose();
@@ -177,9 +208,7 @@ function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile 
   // Hide an original only once its rewrite has text to show.
   useLayoutEffect(() => {
     itemsRef.current = items;
-    const shown = new Set<string>();
-    for (const item of items.values()) if (hasText(item)) shown.add(item.rowId);
-    binder.current?.setShown(shown);
+    binder.current?.setShown(shownOf(items));
   }, [items, messages]);
 
   // "Copy message" copies the rewrite while it is shown.

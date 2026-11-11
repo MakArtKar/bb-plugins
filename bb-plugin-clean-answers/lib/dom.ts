@@ -21,8 +21,9 @@ export interface BoundMessage {
 }
 
 interface Entry {
-  row: Element;
-  markdown: HTMLElement;
+  /** The row and Markdown the container sits in; null while the row is off screen. */
+  row: Element | null;
+  markdown: HTMLElement | null;
   container: HTMLElement;
 }
 
@@ -35,6 +36,11 @@ function originalMarkdown(row: Element): HTMLElement | null {
 }
 
 export class MessageBinder {
+  /**
+   * One container per message, kept while the message is off screen: bb
+   * renders only the messages near the viewport, and moving the same
+   * container back keeps its rendered rewrite, so nothing re-renders.
+   */
   private readonly entries = new Map<string, Entry>();
   private shown = new Set<string>();
 
@@ -44,9 +50,9 @@ export class MessageBinder {
     private readonly pluginId: string,
   ) {}
 
-  /** Binds every assistant message of the thread on screen. Returns whether the containers changed. */
+  /** Binds every assistant message of the thread on screen. Returns whether new containers were created. */
   scan(): boolean {
-    let changed = false;
+    let created = false;
     const present = new Set<string>();
     for (const row of document.querySelectorAll(ROW_SELECTOR)) {
       const rowId = assistantRowKey(row.getAttribute("data-timeline-row-id") ?? "", this.threadId);
@@ -58,29 +64,32 @@ export class MessageBinder {
       present.add(rowId);
 
       let entry = this.entries.get(rowId);
-      if (!entry || entry.row !== row || !row.contains(entry.container)) {
-        if (entry) this.release(entry);
+      if (!entry) {
         const container = document.createElement("div");
         container.setAttribute(CONTAINER_ATTR, this.owner);
         // Plugin styles apply inside elements marked with the plugin id.
         container.setAttribute("data-bb-plugin", this.pluginId);
-        entry = { row, markdown, container };
+        entry = { row: null, markdown: null, container };
         this.entries.set(rowId, entry);
-        changed = true;
-      } else if (entry.markdown !== markdown) {
-        entry.markdown.removeAttribute(HIDDEN_ATTR);
+        created = true;
+      }
+      if (entry.markdown !== markdown) {
+        entry.markdown?.removeAttribute(HIDDEN_ATTR);
         entry.markdown = markdown;
       }
-      if (markdown.nextElementSibling !== entry.container) markdown.after(entry.container);
+      entry.row = row;
+      // Hide before the move, so the original and the rewrite never show together.
       this.apply(rowId, entry);
+      if (markdown.nextElementSibling !== entry.container) markdown.after(entry.container);
     }
     for (const [rowId, entry] of this.entries) {
-      if (present.has(rowId)) continue;
-      this.release(entry);
-      this.entries.delete(rowId);
-      changed = true;
+      if (present.has(rowId) || entry.row === null) continue;
+      entry.container.remove();
+      entry.markdown?.removeAttribute(HIDDEN_ATTR);
+      entry.row = null;
+      entry.markdown = null;
     }
-    return changed;
+    return created;
   }
 
   messages(): BoundMessage[] {
@@ -91,8 +100,9 @@ export class MessageBinder {
     return [...this.entries.keys()];
   }
 
+  /** Whether `rowId` is bound and on screen. */
   has(rowId: string): boolean {
-    return this.entries.has(rowId);
+    return (this.entries.get(rowId)?.row ?? null) !== null;
   }
 
   /** Hides the originals of `rowIds` and shows the rest. */
@@ -102,42 +112,36 @@ export class MessageBinder {
   }
 
   dispose() {
-    for (const entry of this.entries.values()) this.release(entry);
+    for (const entry of this.entries.values()) {
+      entry.container.remove();
+      entry.markdown?.removeAttribute(HIDDEN_ATTR);
+    }
     this.entries.clear();
   }
 
+  /** Sets the attribute only when it changes, so observers see no churn. */
   private apply(rowId: string, entry: Entry) {
-    if (this.shown.has(rowId)) entry.markdown.setAttribute(HIDDEN_ATTR, "");
-    else entry.markdown.removeAttribute(HIDDEN_ATTR);
-  }
-
-  private release(entry: Entry) {
-    entry.container.remove();
-    entry.markdown.removeAttribute(HIDDEN_ATTR);
+    const markdown = entry.markdown;
+    if (!markdown) return;
+    const hide = this.shown.has(rowId);
+    if (hide !== markdown.hasAttribute(HIDDEN_ATTR)) markdown.toggleAttribute(HIDDEN_ATTR, hide);
   }
 }
 
 /**
- * Calls `onChange` (debounced) when the page changes outside our containers:
- * messages appear, stream, or scroll into the rendered window. Returns a stop
- * function.
+ * Calls `onChange` when the page changes outside our containers: messages
+ * appear, stream, or scroll into the rendered window. It runs in the
+ * observer's microtask, before the browser paints, so a message that scrolls
+ * into view never shows its original first. Returns a stop function.
  */
 export function observeMessages(onChange: () => void): () => void {
-  let timer: number | null = null;
   const observer = new MutationObserver((records) => {
     const outside = records.some((record) => {
       const target = record.target instanceof Element ? record.target : record.target.parentElement;
       return !target?.closest(`[${CONTAINER_ATTR}]`);
     });
-    if (!outside || timer !== null) return;
-    timer = window.setTimeout(() => {
-      timer = null;
-      onChange();
-    }, 120);
+    if (outside) onChange();
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-  return () => {
-    observer.disconnect();
-    if (timer !== null) window.clearTimeout(timer);
-  };
+  return () => observer.disconnect();
 }
