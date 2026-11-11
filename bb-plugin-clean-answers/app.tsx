@@ -241,6 +241,14 @@ function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile 
     }
   });
 
+  // Finished rewrites of messages above the screen, so they show at once on scroll.
+  useEffect(() => {
+    rpc.call("prefetch", { threadId }).then(
+      ({ items: list }) => merge(list),
+      (error: unknown) => console.warn("[clean-answers] prefetch failed", error),
+    );
+  }, [rpc, threadId, merge]);
+
   // Signals sent while the connection was down are lost: ask again.
   const connection = useRealtimeConnectionState();
   const previousConnection = useRef(connection);

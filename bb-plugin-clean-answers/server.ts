@@ -42,6 +42,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId, rowId }),
     output: itemSchema,
   },
+  /** Every finished, still valid rewrite of the thread, on screen or not. Starts nothing. */
+  prefetch: {
+    input: z.object({ threadId }),
+    output: z.object({ items: z.array(itemSchema) }),
+  },
 });
 
 /** Timeline pages to read back when looking for a message. */
@@ -169,6 +174,9 @@ export default async function plugin(bb: BbPluginApi) {
   );
   const deleteRewriteStmt = db.prepare(`DELETE FROM rewrites WHERE thread_id = ? AND row_id = ?`);
   const deleteThreadRewritesStmt = db.prepare(`DELETE FROM rewrites WHERE thread_id = ?`);
+  const threadRewritesStmt = db.prepare(
+    `SELECT row_id AS rowId, source_hash AS hash, text FROM rewrites WHERE thread_id = ?`,
+  );
 
   const isEnabled = (thread: string) => isEnabledStmt.get(thread) !== undefined;
 
@@ -438,6 +446,26 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async rewrites({ threadId: thread, rowIds }) {
       return { items: await ensure(thread, rowIds) };
+    },
+    async prefetch({ threadId: thread }) {
+      const cached = threadRewritesStmt.all(thread) as { rowId: string; hash: string; text: string }[];
+      if (cached.length === 0) return { items: [] };
+      const { model, instructions, skillPath } = await settings.get();
+      let rules: string;
+      try {
+        rules = await loadRules(expandHome(skillPath));
+      } catch {
+        return { items: [] };
+      }
+      const { found } = await loadRows(thread, new Set(cached.map((row) => row.rowId)));
+      const items: RewriteItem[] = [];
+      for (const row of cached) {
+        const source = found.get(row.rowId);
+        if (source && hashOf(source, rules, model, instructions) === row.hash) {
+          items.push({ rowId: row.rowId, status: "done", text: row.text, error: null });
+        }
+      }
+      return { items };
     },
     async retry({ threadId: thread, rowId: row }) {
       const key = keyOf(thread, row);
