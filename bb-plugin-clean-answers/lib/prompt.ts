@@ -1,30 +1,37 @@
-// The rewriter's instructions. Bump PROMPT_VERSION whenever they change: it is
-// part of the cache key, so every message is rewritten again with the new text.
-export const PROMPT_VERSION = 2;
+// The rewriter's instructions live in the clean-answers skill of the user's
+// ~/.agents repository; its body (without the YAML frontmatter) is the system
+// prompt. The rules are part of the cache key, so editing the skill rewrites
+// every message again.
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-export const SYSTEM_PROMPT = `You rewrite one chat answer written by an AI coding agent so that the user understands it on the first read. The user reads your version instead of the original, so nothing important may get lost.
+export const DEFAULT_SKILL_PATH = "~/.agents/skills/clean-answers/SKILL.md";
 
-Keep:
-- The language of the original. A Russian answer stays Russian.
-- Every fact, number, result, decision, question to the user, and proposed next step. Do not add facts, opinions, or advice that the original does not contain.
-- Code blocks, inline code, file paths, commands, URLs, Markdown links, and lines like ::name{...} exactly as they are.
-- Tables whose cells are mostly numbers.
+/** Expands a leading `~/` to the home directory of the bb server user. */
+export function expandHome(path: string): string {
+  return path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+}
 
-Make it clearer:
-- Start with a summary of two or three sentences in everyday words, with no terms, symbols, or formulas: what happened or what the answer is, and why it matters.
-- One idea per paragraph. Write connected prose and link the ideas with words like "because", "so", "but". Do not split the text into fragments that start with bold labels ("**What they do.** …").
-- Explain every term, abbreviation, symbol, and run label in plain words where it first appears. Use the original's own explanation when it has one. Explain a well-known term briefly. If a term is specific to the project and the text does not make its meaning clear, keep it as it is and do not guess.
-- Write each step of reasoning in words. Keep a formula only after the plain-words explanation of what it says.
-- Use a list only for a real enumeration (steps, options) and a table only for numbers.
-- Use short sentences with a real verb.
-- Keep the length close to the original and never more than one and a half times longer. Explain a term in a few words, not in a long aside, and only the terms the reader needs to follow the main point.
+/** The Markdown after a leading `---` YAML frontmatter block. */
+export function stripFrontmatter(text: string): string {
+  const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  return match ? text.slice(match[0].length) : text;
+}
 
-For Russian text:
-- No bureaucratic words: «осуществлять», «являться», «производиться», «данный», «обеспечение».
-- Put a dash between subject and predicate: «X — это Y».
-- Write English terms in backticks or translate them; do not decline English words («seed'а»).
-
-Output only the rewritten Markdown, with no preface and no comments.`;
+/** Reads the rules from the skill file at `path` (already expanded). */
+export async function loadRules(path: string): Promise<string> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    throw new Error(code === "ENOENT" ? `rules not found: ${path}` : `cannot read the rules at ${path}: ${String(cause)}`);
+  }
+  const rules = stripFrontmatter(text).trim();
+  if (!rules) throw new Error(`the rules file is empty: ${path}`);
+  return rules;
+}
 
 /** Caps the question so a pasted log does not dominate the rewrite. */
 const MAX_QUESTION_CHARS = 2_000;

@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { resolveClaude, runClaude } from "./lib/claude";
-import { buildPrompt, PROMPT_VERSION, SYSTEM_PROMPT } from "./lib/prompt";
+import { buildPrompt, DEFAULT_SKILL_PATH, expandHome, loadRules } from "./lib/prompt";
 import { UPDATES_CHANNEL, type RewriteItem, type UpdatePayload } from "./lib/rows";
 
 const threadId = z.string().min(1).max(200);
@@ -24,7 +24,11 @@ const itemSchema = z.object({
 export const rpcContract = defineRpcContract({
   state: {
     input: z.object({ threadId }),
-    output: z.object({ enabled: z.boolean() }),
+    output: z.object({
+      enabled: z.boolean(),
+      /** The skill file with the rewrite rules, for a link in the UI. */
+      skill: z.object({ hostId: z.string(), path: z.string() }).nullable(),
+    }),
   },
   set_enabled: {
     input: z.object({ threadId, enabled: z.boolean() }),
@@ -60,6 +64,8 @@ interface Job {
   rowId: string;
   hash: string;
   source: SourceRow;
+  /** The rules the job was queued with. */
+  system: string;
   status: "queued" | "running";
   text: string;
   controller: AbortController;
@@ -123,6 +129,12 @@ export default async function plugin(bb: BbPluginApi) {
       default: 2,
       experimental_schema: z.number().int().min(1).max(8),
     },
+    skillPath: {
+      type: "string",
+      label: "Skill file with the rewrite rules (its body is the system prompt)",
+      default: DEFAULT_SKILL_PATH,
+      experimental_schema: z.string().trim().min(1).max(1_000),
+    },
     instructions: {
       type: "string",
       label: "Extra instructions for the rewriter",
@@ -171,11 +183,23 @@ export default async function plugin(bb: BbPluginApi) {
 
   const keyOf = (thread: string, row: string) => `${thread}\n${row}`;
 
-  async function hashOf(source: SourceRow): Promise<string> {
-    const { model, instructions } = await settings.get();
+  function hashOf(source: SourceRow, rules: string, model: string, instructions: string): string {
     return createHash("sha256")
-      .update(JSON.stringify([PROMPT_VERSION, model, instructions, source.question, source.text]))
+      .update(JSON.stringify([rules, model, instructions, source.question, source.text]))
       .digest("hex");
+  }
+
+  /** The bb server's own machine, where the skill file lives. */
+  let serverHostId: Promise<string | null> | null = null;
+  function hostId(): Promise<string | null> {
+    serverHostId ??= bb.sdk.system.config().then(
+      (config) => config.primaryHostId ?? null,
+      () => {
+        serverHostId = null;
+        return null;
+      },
+    );
+    return serverHostId;
   }
 
   function publish(payload: UpdatePayload) {
@@ -219,7 +243,7 @@ export default async function plugin(bb: BbPluginApi) {
         await runClaude({
           bin,
           model,
-          system: SYSTEM_PROMPT,
+          system: job.system,
           prompt: buildPrompt(job.source.text, job.source.question, instructions),
           signal: job.controller.signal,
           onText: (partial) => {
@@ -258,13 +282,14 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  function enqueue(thread: string, row: string, hash: string, source: SourceRow): RewriteItem {
+  function enqueue(thread: string, row: string, hash: string, source: SourceRow, system: string): RewriteItem {
     const job: Job = {
       key: keyOf(thread, row),
       threadId: thread,
       rowId: row,
       hash,
       source,
+      system,
       status: "queued",
       text: "",
       controller: new AbortController(),
@@ -335,11 +360,18 @@ export default async function plugin(bb: BbPluginApi) {
 
     if (unknown.length > 0) {
       const enabled = isEnabled(thread);
-      const [{ found, latestTurnId }, info, { minChars }] = await Promise.all([
+      const [{ found, latestTurnId }, info, { minChars, model, instructions, skillPath }] = await Promise.all([
         loadRows(thread, new Set(unknown)),
         bb.sdk.threads.get({ threadId: thread }),
         settings.get(),
       ]);
+      let rules: string | null = null;
+      let rulesError: string | null = null;
+      try {
+        rules = await loadRules(expandHome(skillPath));
+      } catch (cause) {
+        rulesError = cause instanceof Error ? cause.message : String(cause);
+      }
       const turnRunning = info.status === "active";
       for (const row of unknown) {
         const source = found.get(row);
@@ -347,7 +379,11 @@ export default async function plugin(bb: BbPluginApi) {
           items.set(row, { rowId: row, status: "skipped", text: null, error: null });
           continue;
         }
-        const hash = await hashOf(source);
+        if (rules === null) {
+          items.set(row, { rowId: row, status: "error", text: null, error: rulesError });
+          continue;
+        }
+        const hash = hashOf(source, rules, model, instructions);
         const cached = getRewriteStmt.get(thread, row) as { hash: string; text: string } | undefined;
         const failure = failures.get(keyOf(thread, row));
         if (cached?.hash === hash) {
@@ -362,7 +398,7 @@ export default async function plugin(bb: BbPluginApi) {
           rows.add(row);
           items.set(row, { rowId: row, status: "waiting", text: null, error: null });
         } else {
-          items.set(row, enqueue(thread, row, hash, source));
+          items.set(row, enqueue(thread, row, hash, source, rules));
         }
       }
       void pump();
@@ -384,8 +420,12 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(rpcContract, {
-    state({ threadId: thread }) {
-      return { enabled: isEnabled(thread) };
+    async state({ threadId: thread }) {
+      const [{ skillPath }, host] = await Promise.all([settings.get(), hostId()]);
+      return {
+        enabled: isEnabled(thread),
+        skill: host ? { hostId: host, path: expandHome(skillPath) } : null,
+      };
     },
     set_enabled({ threadId: thread, enabled }) {
       if (enabled) enableStmt.run(thread, Date.now());

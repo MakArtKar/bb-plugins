@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import {
   definePluginApp,
   experimental_copyToClipboard,
+  experimental_FileLink as FileLink,
   experimental_usePluginId,
   Markdown,
   useRealtime,
@@ -48,6 +49,12 @@ function parseUpdate(payload: unknown): UpdatePayload | null {
   };
 }
 
+/** The skill file with the rewrite rules, on the bb server's machine. */
+interface SkillFile {
+  hostId: string;
+  path: string;
+}
+
 /** The rewrite replaces the original once it has text. */
 function hasText(item: RewriteItem | undefined): item is RewriteItem & { text: string } {
   return !!item?.text && (item.status === "running" || item.status === "done");
@@ -61,13 +68,40 @@ function Caption({ children, tone }: { children: ReactNode; tone?: "error" }) {
   );
 }
 
-function Rewrite({ item, onRetry }: { item: RewriteItem | undefined; onRetry: () => void }) {
+function SkillLink({ skill }: { skill: SkillFile | null }) {
+  if (!skill) return null;
+  return (
+    <>
+      {" · "}
+      <FileLink
+        target={{ kind: "host", hostId: skill.hostId, path: skill.path }}
+        className="underline decoration-dotted underline-offset-2 hover:text-foreground"
+        title={skill.path}
+      >
+        clean-answers skill
+      </FileLink>
+    </>
+  );
+}
+
+function Rewrite({
+  item,
+  skill,
+  onRetry,
+}: {
+  item: RewriteItem | undefined;
+  skill: SkillFile | null;
+  onRetry: () => void;
+}) {
   if (!item || item.status === "skipped") return null;
   if (hasText(item)) {
     return (
       <div>
         <Markdown content={item.text} />
-        <Caption>{item.status === "running" ? "Clean answer · rewriting…" : "Clean answer"}</Caption>
+        <Caption>
+          {item.status === "running" ? "Clean answer · rewriting…" : "Clean answer"}
+          <SkillLink skill={skill} />
+        </Caption>
       </div>
     );
   }
@@ -85,7 +119,7 @@ function Rewrite({ item, onRetry }: { item: RewriteItem | undefined; onRetry: ()
 }
 
 /** Binds the thread's messages on screen and renders their rewrites into them. */
-function CleanOverlay({ threadId }: { threadId: string }) {
+function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile | null }) {
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const owner = useId();
@@ -200,7 +234,11 @@ function CleanOverlay({ threadId }: { threadId: string }) {
   return (
     <>
       {messages.map(({ rowId, container }) =>
-        createPortal(<Rewrite item={items.get(rowId)} onRetry={() => retry(rowId)} />, container, rowId),
+        createPortal(
+          <Rewrite item={items.get(rowId)} skill={skill} onRetry={() => retry(rowId)} />,
+          container,
+          rowId,
+        ),
       )}
     </>
   );
@@ -210,12 +248,15 @@ function CleanAnswersToggle({ threadId, isCompactViewport }: PluginThreadHeaderA
   const rpc = useRpc<typeof rpcContract>();
   const id = useId();
   const [enabled, setEnabled] = useState(false);
+  const [skill, setSkill] = useState<SkillFile | null>(null);
 
   useEffect(() => {
     let live = true;
     rpc.call("state", { threadId }).then(
       (state) => {
-        if (live) setEnabled(state.enabled);
+        if (!live) return;
+        setEnabled(state.enabled);
+        setSkill(state.skill);
       },
       (error: unknown) => console.warn("[clean-answers] state failed", error),
     );
@@ -241,13 +282,13 @@ function CleanAnswersToggle({ threadId, isCompactViewport }: PluginThreadHeaderA
     <>
       <label
         htmlFor={id}
-        title="Show the agent's answers rewritten in plainer language"
+        title="Show the agent's answers rewritten by the rules of the clean-answers skill"
         className="flex h-7 cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground hover:text-foreground"
       >
         <Checkbox id={id} checked={enabled} onCheckedChange={(checked) => toggle(checked === true)} />
         {isCompactViewport ? "clean" : "clean answers"}
       </label>
-      {enabled ? <CleanOverlay key={threadId} threadId={threadId} /> : null}
+      {enabled ? <CleanOverlay key={threadId} threadId={threadId} skill={skill} /> : null}
     </>
   );
 }

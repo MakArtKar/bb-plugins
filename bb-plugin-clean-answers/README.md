@@ -16,10 +16,14 @@ How it works:
 - The server runs `claude -p` with the configured model (Claude Sonnet by
   default) and no tools, MCP servers, settings, or session files. It uses the
   Claude login of the user that runs the bb server, so no API key is needed.
-  The prompt is in `lib/prompt.ts`; it also gets the user message the answer
-  replies to.
+- The rewrite rules are the `clean-answers` skill of the
+  [`.agents`](https://github.com/MakArtKar/.agents) repository,
+  `~/.agents/skills/clean-answers/SKILL.md` on the bb server. Its body,
+  without the YAML frontmatter, is the system prompt; the model also gets the
+  user message the answer replies to. The caption under each rewrite links to
+  the skill file.
 - Rewrites stream to the page over realtime and are stored in the plugin's
-  SQLite database, keyed by message. A changed message, model, prompt, or
+  SQLite database, keyed by message. A changed message, model, skill, or
   extra instructions rewrites the message again.
 - Messages of a turn that is still running wait until the thread goes idle.
 - Answers shorter than `minChars` characters are left as they are.
@@ -35,6 +39,7 @@ Settings (`bb plugin config clean-answers set <key> <value>`):
 | Key | Default | Meaning |
 |---|---|---|
 | `model` | `claude-sonnet-5-5` | Model for `claude --model` |
+| `skillPath` | `~/.agents/skills/clean-answers/SKILL.md` | Skill file with the rewrite rules |
 | `claudePath` | empty | Path to the `claude` CLI; empty finds it on `PATH` or in `~/.local/bin` |
 | `minChars` | `200` | Answers shorter than this stay as they are |
 | `concurrency` | `2` | Rewrites that run at the same time |
@@ -43,7 +48,8 @@ Settings (`bb plugin config clean-answers set <key> <value>`):
 Limits:
 
 - The bb server user must be logged in to Claude Code (`claude` works in its
-  shell).
+  shell), and the skill file must exist there. Without it every rewrite fails
+  with "rules not found".
 - The rewriter explains terms, so long and dense answers get longer. In a
   test, Sonnet turned a 4,500-character answer into 7,900 characters in
   22 seconds.
