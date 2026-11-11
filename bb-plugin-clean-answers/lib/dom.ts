@@ -42,7 +42,8 @@ export class MessageBinder {
    * container back keeps its rendered rewrite, so nothing re-renders.
    */
   private readonly entries = new Map<string, Entry>();
-  private shown = new Set<string>();
+  /** Messages whose rewrite is shown, and whether that rewrite is still streaming. */
+  private shown = new Map<string, "streaming" | "done">();
 
   constructor(
     private readonly threadId: string,
@@ -105,9 +106,9 @@ export class MessageBinder {
     return (this.entries.get(rowId)?.row ?? null) !== null;
   }
 
-  /** Hides the originals of `rowIds` and shows the rest. */
-  setShown(rowIds: Set<string>) {
-    this.shown = rowIds;
+  /** Hides the originals of the messages in `shown` and shows the rest. */
+  setShown(shown: Map<string, "streaming" | "done">) {
+    this.shown = shown;
     for (const [rowId, entry] of this.entries) this.apply(rowId, entry);
   }
 
@@ -123,8 +124,15 @@ export class MessageBinder {
   private apply(rowId: string, entry: Entry) {
     const markdown = entry.markdown;
     if (!markdown) return;
-    const hide = this.shown.has(rowId);
-    if (hide !== markdown.hasAttribute(HIDDEN_ATTR)) markdown.toggleAttribute(HIDDEN_ATTR, hide);
+    const state = this.shown.get(rowId);
+    const hide = state !== undefined;
+    if (hide !== markdown.hasAttribute(HIDDEN_ATTR)) {
+      // A streaming rewrite starts short: keep the original's height until it
+      // is done, so the timeline does not shrink and grow back under the reader.
+      if (state === "streaming") entry.container.style.minHeight = `${markdown.offsetHeight}px`;
+      markdown.toggleAttribute(HIDDEN_ATTR, hide);
+    }
+    if (state !== "streaming" && entry.container.style.minHeight) entry.container.style.minHeight = "";
   }
 }
 

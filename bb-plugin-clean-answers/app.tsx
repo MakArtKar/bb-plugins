@@ -60,9 +60,11 @@ function hasText(item: RewriteItem | undefined): item is RewriteItem & { text: s
   return !!item?.text && (item.status === "running" || item.status === "done");
 }
 
-function shownOf(items: ReadonlyMap<string, RewriteItem>): Set<string> {
-  const shown = new Set<string>();
-  for (const item of items.values()) if (hasText(item)) shown.add(item.rowId);
+function shownOf(items: ReadonlyMap<string, RewriteItem>): Map<string, "streaming" | "done"> {
+  const shown = new Map<string, "streaming" | "done">();
+  for (const item of items.values()) {
+    if (hasText(item)) shown.set(item.rowId, item.status === "running" ? "streaming" : "done");
+  }
   return shown;
 }
 
