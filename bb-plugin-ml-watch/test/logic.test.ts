@@ -51,7 +51,7 @@ describe("resolveStatus", () => {
     );
   });
   it("wandb run with metrics is running", () => {
-    expect(resolve({ wandb: wandb("running") }, { wandb: true })).toEqual({ status: "running", reason: null, warnings: [] });
+    expect(resolve({ wandb: wandb("running") }, { wandb: true })).toEqual({ status: "running", reason: null, warnings: [], stall: null });
   });
   it("wandb crashed wins and carries the log error", () => {
     const r = resolve({ wandb: wandb("crashed"), logError: "torch.OutOfMemoryError: CUDA out of memory" }, { wandb: true });
@@ -88,6 +88,17 @@ describe("resolveStatus", () => {
     );
     expect(r.status).toBe("running");
     expect(r.warnings).toEqual(["no wandb heartbeat for 60 min", "all GPUs idle (<5% utilization)"]);
+    expect(r.stall).toEqual({ source: "wandb", minutes: 60 });
+  });
+  it("reports a stall only for a live run", () => {
+    // A silent log of a run without wandb is a stall.
+    const live = resolve({ slurm: slurm("RUNNING"), logAgeSec: 45 * 60 }, { slurm: true });
+    expect(live).toMatchObject({ status: "running", stall: { source: "log", minutes: 45 }, warnings: ["log not written for 45 min"] });
+    expect(resolve({ slurm: slurm("RUNNING"), logAgeSec: 20 * 60 }, { slurm: true }).stall).toBeNull();
+    // The same old log under a queued job or an ended run is not.
+    expect(resolve({ slurm: slurm("PENDING"), logAgeSec: 45 * 60 }, { slurm: true }).stall).toBeNull();
+    expect(resolve({ exitMarker: 1, logAgeSec: 45 * 60 }).stall).toBeNull();
+    expect(resolve({ wandb: wandb("crashed", 10, "2026-09-27T10:00:00.000Z") }, { wandb: true }).stall).toBeNull();
   });
 });
 

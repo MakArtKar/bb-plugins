@@ -117,12 +117,55 @@ export const progressSchema = z.object({
 });
 export type Progress = z.infer<typeof progressSchema>;
 
+/**
+ * Events announced to the owning thread and Telegram. `crashed` and
+ * `finished` end an attempt; the others are health events of a live run.
+ */
+export const EVENTS = ["crashed", "finished", "stalled", "slow", "limit"] as const;
+export const eventKindSchema = z.enum(EVENTS);
+export type EventKind = z.infer<typeof eventKindSchema>;
+export const END_EVENTS: ReadonlySet<EventKind> = new Set(["crashed", "finished"]);
+
+/** One announced event of the current attempt. */
+export const eventSchema = z.object({
+  kind: eventKindSchema,
+  /** When it was last sent, and how many times (`stalled` repeats while it lasts). */
+  at: z.string(),
+  count: z.number().default(1),
+  /** The event in one line, as sent. */
+  text: z.string(),
+  /** Result per channel: "sent", "queued", the helper's answer, or "not sent: <why>". */
+  thread: z.string(),
+  telegram: z.string(),
+});
+export type RunEvent = z.infer<typeof eventSchema>;
+
+/** A step reading: [epoch ms, training step]. */
+const readingSchema = z.tuple([z.number(), z.number()]);
+
+/** Step-rate state of the current attempt, for the `slow` event (src/pace.ts). */
+export const paceSchema = z.object({
+  /** wandb history key the steps come from; another key starts over. */
+  stepKey: z.string(),
+  /** First reading of the attempt. */
+  first: readingSchema,
+  /** Readings taken outside a slow period, and how many of them saw the step advance. */
+  polls: z.number(),
+  advances: z.number(),
+  /** Recent readings, oldest first: the start of the recent window and what follows. */
+  recent: z.array(readingSchema),
+  /** The reading at which the current slow period began, and the typical rate (steps/s) it is compared with. */
+  slowFrom: readingSchema.nullable(),
+  typical: z.number().nullable(),
+});
+export type Pace = z.infer<typeof paceSchema>;
+
 export const runSchema = z.object({
   id: z.string(),
   name: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
-  /** BB thread whose agent registered the run. */
+  /** BB thread that owns the run and gets its event messages: the registering thread, or `--thread`. */
   threadId: z.string().nullable(),
   command: z.string().nullable(),
   /** SSH alias from ~/.ssh/config, or "local" for this machine. */
@@ -169,8 +212,19 @@ export const runSchema = z.object({
    * Cleared once a fresh check sees the run alive, or by `update --status`.
    */
   stale: z.boolean().default(false),
+  /** What the owning agent must do when the run finishes or crashes (`--on-finish`, `--on-crash`). */
+  onFinish: z.string().nullable().default(null),
+  onCrash: z.string().nullable().default(null),
+  /** false: no event messages to the owning thread for this run (`--no-thread-notify`). */
+  threadNotify: z.boolean().default(true),
+  /** Events announced for the current attempt, at most one entry per kind. */
+  events: z.array(eventSchema).default([]),
+  pace: paceSchema.nullable().default(null),
 });
 export type Run = z.infer<typeof runSchema>;
+
+/** Longest `--on-finish` / `--on-crash` text. */
+export const INSTRUCTION_MAX = 2000;
 
 const clip = <T extends string | null>(value: T, max: number): T =>
   (value !== null && value.length > max ? `${value.slice(0, max - 1)}…` : value) as T;
@@ -193,6 +247,15 @@ export function boundRun(r: Run): Run {
   r.warnings = r.warnings.slice(0, 10).map((warning) => clip(warning, 300));
   r.links = r.links.slice(-10).map((link) => ({ label: clip(link.label, 100), url: clip(link.url, 500) }));
   r.charts = r.charts ? r.charts.slice(0, 12).map((group) => names(group, 8)) : null;
+  r.onFinish = clip(r.onFinish, INSTRUCTION_MAX);
+  r.onCrash = clip(r.onCrash, INSTRUCTION_MAX);
+  r.events = r.events.slice(-EVENTS.length).map((event) => ({
+    ...event,
+    text: clip(event.text, 600),
+    thread: clip(event.thread, 300),
+    telegram: clip(event.telegram, 300),
+  }));
+  if (r.pace) r.pace.recent = r.pace.recent.slice(-64);
   const o = r.observed;
   o.logTail = clip(o.logTail, 300);
   o.logError = clip(o.logError, 300);

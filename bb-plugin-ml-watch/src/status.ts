@@ -2,7 +2,12 @@
 // rule is testable without SSH or wandb.
 import type { Observed, RunStatus } from "./model";
 
-export type Resolved = { status: RunStatus; reason: string | null; warnings: string[] };
+/** A live run that stopped reporting: no wandb heartbeat, or no log write, for `minutes`. */
+export type Stall = { source: "wandb" | "log"; minutes: number };
+export const stallText = (stall: Stall) =>
+  stall.source === "wandb" ? `no wandb heartbeat for ${stall.minutes} min` : `log not written for ${stall.minutes} min`;
+
+export type Resolved = { status: RunStatus; reason: string | null; warnings: string[]; stall: Stall | null };
 
 type Input = {
   observed: Observed;
@@ -24,7 +29,8 @@ const withError = (reason: string, error: string | null) => (error ? `${reason}:
 export function resolveStatus(input: Input): Resolved {
   const { observed: o, now } = input;
   const warnings: string[] = [];
-  const done = (status: RunStatus, reason: string | null): Resolved => ({ status, reason, warnings });
+  let stall: Stall | null = null;
+  const done = (status: RunStatus, reason: string | null): Resolved => ({ status, reason, warnings, stall });
 
   // 1. An explicit exit marker in the log is the most direct evidence.
   if (o.exitMarker !== null) {
@@ -76,11 +82,12 @@ export function resolveStatus(input: Input): Resolved {
   const stallMs = input.stallMinutes * 60_000;
   if (wb === "running" && o.wandb?.heartbeatAt) {
     const age = now - Date.parse(o.wandb.heartbeatAt);
-    if (age > stallMs) warnings.push(`no wandb heartbeat for ${Math.round(age / 60_000)} min`);
+    if (age > stallMs) stall = { source: "wandb", minutes: Math.round(age / 60_000) };
   }
-  if (!input.hasWandb && o.logAgeSec !== null && o.logAgeSec * 1000 > stallMs) {
-    warnings.push(`log not written for ${Math.round(o.logAgeSec / 60)} min`);
+  if (!stall && !input.hasWandb && o.logAgeSec !== null && o.logAgeSec * 1000 > stallMs) {
+    stall = { source: "log", minutes: Math.round(o.logAgeSec / 60) };
   }
+  if (stall) warnings.push(stallText(stall));
   const util = o.gpus.map((gpu) => gpu.utilization).filter((value): value is number => value !== null);
   // Only a recent reading counts: an old snapshot may predate training.
   const gpusFresh = o.gpusAt !== null && now - Date.parse(o.gpusAt) < 15 * 60_000;
