@@ -1,11 +1,14 @@
 // bb-plugin-gpu-monitor — the GPU page in the left sidebar.
 //
 // All data comes from server.ts over RPC; the server's "gpu-monitor-changed"
-// signal triggers a refetch after every host poll.
+// signal triggers a refetch after every host poll. Two views: the host cards,
+// and the node board with reservations and the wait queue ("Nodes").
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { Gpu, HostStatus, Job, Mount, NodeMounts, Proc, rpcContract, Snapshot } from "./server";
+import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import type { BoardView, Gpu, HostStatus, Job, Mount, NodeMounts, Proc, rpcContract, Snapshot } from "./server";
+import type { BoardNode } from "./src/board";
+import type { WaitEntry } from "./src/queue";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Icon } from "@/components/ui/icon";
@@ -768,21 +771,296 @@ function useAutoRefresh(snapshot: Snapshot | null, refresh: () => void) {
   return { enabled, toggle, minutes };
 }
 
+type View = "hosts" | "nodes";
+const VIEW_KEY = "bb-gpu-monitor:view";
+
+/** The page view, kept per browser: host cards, or the node board. */
+function useView() {
+  const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === "nodes" ? "nodes" : "hosts"));
+  const change = useCallback((next: View) => {
+    localStorage.setItem(VIEW_KEY, next);
+    setView(next);
+  }, []);
+  return { view, change };
+}
+
+/** The node board and wait queue; loaded only while the Nodes view is open. */
+function useBoard(enabled: boolean) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [board, setBoard] = useState<BoardView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    if (!enabled) return;
+    rpc.call("board").then(
+      (result) => {
+        setBoard(result);
+        setError(null);
+      },
+      (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
+    );
+  }, [rpc, enabled]);
+  useEffect(() => load(), [load]);
+  useRealtime("gpu-monitor-changed", load);
+  return { board, error };
+}
+
+const PILL = "rounded px-1.5 py-0.5 text-[11px] font-medium";
+const TONE = {
+  good: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+  info: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+  warn: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+  bad: "bg-red-500/15 text-red-600 dark:text-red-400",
+  muted: "bg-muted text-muted-foreground",
+};
+
+/** A thread by its title; opens the thread. */
+function ThreadName({ threadId, titles }: { threadId: string; titles: Record<string, string> }) {
+  const navigate = useBbNavigate();
+  return (
+    <button
+      type="button"
+      className="min-w-0 truncate text-left font-medium underline-offset-2 hover:underline"
+      title={`Open thread ${threadId}`}
+      onClick={() => navigate.toThread(threadId)}
+    >
+      {titles[threadId] ?? threadId}
+    </button>
+  );
+}
+
+/** Time of day today, short date and time otherwise. */
+function shortTime(date: Date, now: number): string {
+  return date.toDateString() === new Date(now).toDateString()
+    ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+/** Who has the node: the busy pill, the reservation with its thread, the processes. */
+function NodeUse({ node, titles, now }: { node: BoardNode; titles: Record<string, string>; now: number }) {
+  const [label, tone, hint]: [string, keyof typeof TONE, string] = node.free
+    ? ["free", "good", "Healthy, idle in two polls and not reserved"]
+    : node.busy === "idle"
+      ? [
+          "idle",
+          "muted",
+          node.reservation || node.stale || node.health !== "ok"
+            ? "No GPU process at the last read"
+            : "No GPU process; free once a second poll confirms it",
+        ]
+      : node.busy === "ours"
+        ? ["ours", "info", "GPU processes of the monitored account"]
+        : node.busy === "foreign"
+          ? ["foreign", "warn", "GPU use by other users"]
+          : ["unknown", "muted", "Occupancy could not be read"];
+  const reservation = node.reservation;
+  const expires = reservation ? new Date(reservation.expiresAt) : null;
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+        <span className={cn(PILL, TONE[tone])} title={hint}>
+          {label}
+        </span>
+        {reservation && expires ? (
+          <>
+            <span className="text-muted-foreground">reserved</span>
+            {reservation.threadId ? <ThreadName threadId={reservation.threadId} titles={titles} /> : <span>manually</span>}
+            <span className="whitespace-nowrap text-muted-foreground">
+              {expires.getTime() > now ? `until ${shortTime(expires, now)}` : "past its time"}
+            </span>
+          </>
+        ) : null}
+      </div>
+      {reservation?.note ? <div className="break-words text-muted-foreground">{reservation.note}</div> : null}
+      {node.occupant ? (
+        <div className="truncate font-mono text-[11px] text-muted-foreground" title={node.occupant}>
+          {node.occupant}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function NodeHolder({ node, now }: { node: BoardNode; now: number }) {
+  if (node.holder === null) return <span className="text-muted-foreground">no holder job</span>;
+  const ends = node.holderEndsAt === null ? null : new Date(node.holderEndsAt);
+  return (
+    <div className="min-w-0">
+      <div className="truncate" title={ends ? absolute(ends) : "The job reports no time limit"}>
+        <span className={cn(node.holderEndsSoon && "font-medium text-amber-600 dark:text-amber-400")}>
+          {ends ? (ends.getTime() > now ? relative(ends, now) : "ended") : "no end"}
+        </span>
+        {ends ? <span className="text-muted-foreground"> · {shortTime(ends, now)}</span> : null}
+      </div>
+      <div className="truncate text-muted-foreground" title={`Job ${node.holder.jobId} of ${node.alias}`}>
+        {node.holder.name} · {node.alias}
+      </div>
+    </div>
+  );
+}
+
+// One grid for the header and every row: five columns from `sm` up; on a
+// phone three, with the use and the holder on their own lines below.
+const NODE_GRID =
+  "grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-x-3 gap-y-1 px-3 py-2 sm:grid-cols-[6rem_4.5rem_5.5rem_minmax(0,1fr)_minmax(0,13rem)]";
+
+function NodeRow({ node, titles, now }: { node: BoardNode; titles: Record<string, string>; now: number }) {
+  const missing = node.gpusExpected !== null && node.gpusSeen < node.gpusExpected;
+  return (
+    <div role="row" className={cn(NODE_GRID, node.stale && "opacity-60")}>
+      <div role="cell" className="min-w-0">
+        <div className="truncate font-mono text-sm font-medium">{node.node}</div>
+        <div className="truncate text-[11px] text-muted-foreground">{node.cluster}</div>
+      </div>
+      <div role="cell" className="whitespace-nowrap text-right sm:text-left">
+        <span className={cn("font-mono tabular-nums", missing && "font-medium text-red-600 dark:text-red-400")}>
+          {node.gpusSeen}/{node.gpusExpected ?? "?"}
+        </span>
+        <div className="text-[11px] text-muted-foreground">{node.gpuModel?.split("-")[0] ?? "GPU"}</div>
+      </div>
+      <div role="cell" className="flex flex-col items-end gap-1 sm:items-start">
+        <span
+          className={cn(PILL, TONE[node.health === "ok" ? "good" : node.health === "degraded" ? "bad" : "muted"])}
+          title={node.healthReason ?? "Every allocated GPU is visible and nvidia-smi reports no error"}
+        >
+          {node.health}
+        </span>
+        {node.stale ? (
+          <span className={cn(PILL, TONE.warn)} title="The host is unreachable or was not polled lately">
+            stale
+          </span>
+        ) : null}
+      </div>
+      <div role="cell" className="col-span-3 min-w-0 sm:col-span-1">
+        <NodeUse node={node} titles={titles} now={now} />
+        {node.health !== "ok" && node.healthReason ? (
+          <div
+            className={cn(
+              "break-words text-[11px]",
+              node.health === "degraded" ? "text-red-600 dark:text-red-400" : "text-muted-foreground",
+            )}
+          >
+            {node.healthReason}
+          </div>
+        ) : null}
+      </div>
+      <div role="cell" className="col-span-3 min-w-0 sm:col-span-1">
+        <NodeHolder node={node} now={now} />
+      </div>
+    </div>
+  );
+}
+
+function waitWants(entry: WaitEntry): string {
+  return [
+    `${entry.gpus}+ GPU${entry.gpus === 1 ? "" : "s"}`,
+    entry.kind,
+    entry.hosts ? `on ${entry.hosts.join(", ")}` : null,
+    entry.minHours !== null ? `holder ${entry.minHours}+ h` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** The node board: one row per node of a holder job, and the wait queue below. */
+function NodesView({ board, error, now }: { board: BoardView | null; error: string | null; now: number }) {
+  if (board === null) {
+    return error ? (
+      <p role="alert" className="text-sm text-destructive">
+        {error}
+      </p>
+    ) : (
+      <p className="text-sm text-muted-foreground">Loading…</p>
+    );
+  }
+  const free = board.nodes.filter((node) => node.free).length;
+  const reserved = board.nodes.filter((node) => node.reservation !== null).length;
+  const stale = board.nodes.filter((node) => node.stale).length;
+  return (
+    <div className="space-y-3">
+      <section className="rounded-lg border border-border bg-card text-xs">
+        <div className="flex flex-wrap items-baseline gap-x-2 px-3 pb-1 pt-2.5">
+          <span className="text-sm font-medium">Nodes</span>
+          <span className="text-muted-foreground">
+            {board.nodes.length} in running jobs · {free} free · {reserved} reserved
+            {stale > 0 ? ` · ${stale} stale` : ""}
+          </span>
+        </div>
+        {board.nodes.length === 0 ? (
+          <p className="px-3 pb-3 text-sm text-muted-foreground">
+            No running job of a monitored account holds a node in the last snapshot.
+          </p>
+        ) : (
+          <div role="table" aria-label="GPU nodes" className="divide-y divide-border">
+            <div role="row" className={cn(NODE_GRID, "hidden py-1 text-muted-foreground sm:grid")}>
+              <div role="columnheader">Node</div>
+              <div role="columnheader">GPUs</div>
+              <div role="columnheader">Health</div>
+              <div role="columnheader">Use</div>
+              <div role="columnheader">Holder until</div>
+            </div>
+            {board.nodes.map((node) => (
+              <NodeRow key={`${node.alias}/${node.node}`} node={node} titles={board.threadTitles} now={now} />
+            ))}
+          </div>
+        )}
+      </section>
+      <section className="rounded-lg border border-border bg-card text-xs">
+        <div className="flex flex-wrap items-baseline gap-x-2 px-3 pb-1 pt-2.5">
+          <span className="text-sm font-medium">Wait queue</span>
+          <span className="text-muted-foreground">
+            {board.queue.length === 0
+              ? "nobody is waiting for a node"
+              : `${board.queue.length} thread${board.queue.length === 1 ? "" : "s"}, first come first served`}
+          </span>
+        </div>
+        {board.queue.length > 0 ? (
+          <div className="divide-y divide-border">
+            {board.queue.map((entry) => (
+              <div key={entry.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 py-2">
+                <span className="font-mono text-muted-foreground">{entry.id}</span>
+                <ThreadName threadId={entry.threadId} titles={board.threadTitles} />
+                <span>{waitWants(entry)}</span>
+                <span className="text-muted-foreground">since {relative(new Date(entry.createdAt), now)}</span>
+                {entry.note ? <span className="w-full break-words text-muted-foreground">{entry.note}</span> : null}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="pb-1.5" />
+        )}
+      </section>
+    </div>
+  );
+}
+
 function GpuPage() {
   const { snapshot, error, refresh, autoRefresh, refreshHost } = useSnapshot();
   const now = useNow(30_000);
   const { expanded, toggle } = useExpanded();
   const { filters, set } = useFilters();
+  const { view, change } = useView();
+  const nodes = useBoard(view === "nodes");
   const auto = useAutoRefresh(snapshot, autoRefresh);
   const visibleHosts = snapshot?.hosts.filter((host) => !hiddenByFilters(host, filters)) ?? [];
-  const hiddenHosts = (snapshot?.hosts.length ?? 0) - visibleHosts.length;
+  const hiddenHosts = view === "hosts" ? (snapshot?.hosts.length ?? 0) - visibleHosts.length : 0;
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto box-border w-full max-w-4xl space-y-2 px-4 pb-6 pt-3 md:px-5 md:pt-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <FilterBox label="Hide running" checked={filters.hideRunning} onChange={(on) => set("hideRunning", on)} />
-          <FilterBox label="Hide pending" checked={filters.hidePending} onChange={(on) => set("hidePending", on)} />
-          <FilterBox label="Hide no jobs" checked={filters.hideNoJobs} onChange={(on) => set("hideNoJobs", on)} />
+          <div role="group" aria-label="View" className="flex items-center gap-0.5">
+            {(["hosts", "nodes"] as const).map((name) => (
+              <Button key={name} variant="ghost" size="sm" aria-pressed={view === name} onClick={() => change(name)}>
+                {name === "hosts" ? "Hosts" : "Nodes"}
+              </Button>
+            ))}
+          </div>
+          {view === "hosts" ? (
+            <>
+              <FilterBox label="Hide running" checked={filters.hideRunning} onChange={(on) => set("hideRunning", on)} />
+              <FilterBox label="Hide pending" checked={filters.hidePending} onChange={(on) => set("hidePending", on)} />
+              <FilterBox label="Hide no jobs" checked={filters.hideNoJobs} onChange={(on) => set("hideNoJobs", on)} />
+            </>
+          ) : null}
           {auto.minutes > 0 ? (
             <FilterBox
               label={`Auto-refresh every ${auto.minutes} min`}
@@ -820,7 +1098,9 @@ function GpuPage() {
             {snapshot.notice}
           </p>
         ) : null}
-        {snapshot === null ? (
+        {view === "nodes" ? (
+          <NodesView board={nodes.board} error={nodes.error} now={now} />
+        ) : snapshot === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : snapshot.hosts.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
