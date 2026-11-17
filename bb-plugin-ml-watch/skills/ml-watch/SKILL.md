@@ -1,134 +1,145 @@
 ---
 name: ml-watch
-description: Register every ML training run you launch (Slurm job, remote or local process, wandb run) on the ML Watch dashboard with `bb ml-watch add`, and read run health (preparing, running, finished, crashed) with `bb ml-watch list/show`. Use right after starting any training or evaluation run, and when the user asks how their runs are doing.
+description: Register every ML training run you launch (Slurm job, remote or local process, wandb run) with `bb ml-watch add`; ML Watch then monitors it without an agent and messages your thread when it crashes, finishes, stalls or slows down. Use right after starting any training or evaluation run, when the user asks to monitor or watch a run («поставь мониторинг», «следи за раном», "check every N minutes") instead of creating an automation or a sleep loop, and when the user asks how their runs are doing (`bb ml-watch list/show`).
 ---
 
 # ML Watch
 
-The ML Watch plugin shows every registered run on the "ML runs" page: status,
-wandb link, GPUs with utilization and memory, the command, and train/val loss
-and primary-metric charts. A script-only monitor checks the runs; a crash
-sends one Telegram message. You spend no tokens on monitoring after you
-register the run.
+ML Watch shows every registered run on the "ML runs" page and checks it with
+scripts (wandb API every 2 min; one SSH probe per host every 5 min, only for
+what wandb cannot answer), so monitoring costs no tokens. It is silent while
+nothing happens. When a run crashes, finishes, stalls, slows down, or will not
+fit its Slurm time limit, it sends one message to the thread that registered
+the run and one to Telegram.
 
-## Rule: register every run you launch
+## Rules
 
-Right after the launch command returns, run `bb ml-watch add` once. Give as
-many of `--job`, `--pid`, `--log`, `--wandb` as you know; each one adds a
-health signal.
+1. Register every run right after its launch command returns: `bb ml-watch add`.
+2. Always pass `--on-finish "<next step>"`: the next pipeline step you agreed
+   with the user (evaluation, benchmark matrix, results table against the
+   baselines). The finish message brings this text to your thread, and you
+   continue the pipeline without waiting for the user.
+3. Do not create an automation, a sleep loop or a polling command for a
+   registered run, and do not poll it over ssh or wandb. End your turn; the
+   event message starts the next one. If the user asks for monitoring "every N
+   minutes", register the run and tell them that ML Watch reports the events.
 
 ```bash
 # Slurm batch job (login-node alias from ~/.ssh/config):
 bb ml-watch add --name ldlm-owt128-baseline --host dresden-alpha --job 1234567 \
   --log /data/horse/ws/<ws>/projects/<repo>/.logs/<run-id>.log \
   --cmd "python train.py task=joint ..." \
-  --charts "train/loss+val/loss,val/accuracy"
+  --charts "train/loss+val/loss,val/accuracy" \
+  --on-finish "Run the benchmark matrix on the last checkpoint and write the results table against the baselines." \
+  --on-crash "Read the log, fix the cause, resume from the last checkpoint."
 
 # Run inside a holder allocation (srun step, tmux, ssh): the holder job id
 # plus the training pid on the node:
-bb ml-watch add --name sweep-lr3e-4 --host dresden-capella --job 1234567 --pid 81234 --log <log>
+bb ml-watch add --name sweep-lr3e-4 --host dresden-capella --job 1234567 --pid 81234 --log <log> --on-finish "..."
 
 # Plain GPU machine, or this computer (--host local):
-bb ml-watch add --name smoke --host ya_gpu --pid 4242 --log /home/me/run.log
+bb ml-watch add --name smoke --host ya_gpu --pid 4242 --log /home/me/run.log --on-finish "..."
 ```
 
-- `--host` is an SSH alias (the login node for Slurm) or `local`. It is
-  required with `--job`, `--pid` and `--log`.
-- `--wandb` takes the run URL or `<entity>/<project>/<run-id>`. You can leave
-  it out when the log prints the wandb URL ("View run at https://wandb.ai/...");
-  the monitor picks it up.
-- `--charts`: comma separates charts, `+` overlays keys in one chart. Always
-  pass the train/val loss pair and the primary metric, e.g.
-  `"train/loss+val/loss,val/bleu"`. Without it, the dashboard charts the loss
-  keys it finds, pairing train and val variants.
-- `--total-steps N` sets the total training steps for the progress bar (%
-  and ETA). Without it the monitor looks in the wandb config and then in the
-  command (`max_steps=`, `--max-steps`, `training_iters=`, `max_iters=`, ...).
-  Pass it when the total is only in a config file.
-- The training step (progress, ETA, chart x axis) is read from the first
-  wandb history key found in: `trainer/global_step` (PyTorch Lightning),
-  `global_step`, `train/global_step`, `trainer/step`, `train/step`, `step`,
-  then wandb's `_step`. Lightning calls `wandb.log` without a step, so its
-  `_step` counts log calls, not training steps. Override with
-  `--step-key <key>` when the run logs its step under another name.
-- `--link label=https://...` adds other links (repeatable).
-- The command prints the run id. Registering the same Slurm job or wandb run
-  again updates the existing entry.
+Give as many of `--job`, `--pid`, `--log`, `--wandb` as you know; each one
+adds a health signal. The command prints the run id. Registering the same
+Slurm job or wandb run again updates the existing entry.
 
-### Make the end of the run visible
+- `--host`: an SSH alias (the login node for Slurm) or `local`. Required with
+  `--job`, `--pid` and `--log`.
+- `--wandb`: the run URL or `<entity>/<project>/<run-id>`. Leave it out when
+  the log prints the wandb URL; the monitor picks it up.
+- `--charts`: comma separates charts, `+` overlays keys. Always pass the
+  train/val loss pair and the primary metric, e.g. `"train/loss+val/loss,val/bleu"`.
+- `--total-steps N`: total training steps, for percent, ETA and the time-limit
+  event. Default: the wandb config, then the command (`max_steps=`,
+  `--max-steps`, `training_iters=`, ...). Pass it when the total is only in a
+  config file.
+- `--step-key <key>`: the wandb history key of the training step. Default:
+  `trainer/global_step` (Lightning), `global_step`, `train/global_step`,
+  `trainer/step`, `train/step`, `step`, then `_step`.
+- `--on-finish "<text>"`, `--on-crash "<text>"`: what you must do when the run
+  finishes or crashes; at most 2000 characters, an empty string clears it.
+- `--thread <thr_id>`: the thread that gets the event messages. Default: your
+  thread. `--no-thread-notify`: no thread messages for this run.
+- `--link label=https://...`: another link (repeatable).
 
 For runs that are not a whole Slurm job (tmux, nohup, srun steps in a holder,
-plain machines), write the exit code to the log so the monitor can tell
+plain machines), write the exit code to the log, so the monitor can tell
 "finished" from "crashed" without wandb:
 
 ```bash
 python train.py ... >>"$LOG" 2>&1; echo "MLWATCH_EXIT=$?" >>"$LOG"
 ```
 
+## Event messages
+
+A message that starts with `[ml-watch]` comes from the monitor, not from the
+user. Line 1 is the event. Line 2 is what to do: your `--on-finish` or
+`--on-crash` text, else a default.
+
+```
+[ml-watch] sweep-lr3e-4 (a1b2c3): crashed — exit code 1: RuntimeError: CUDA out of memory; step 40000/100000 (40%); node c12; dresden-capella job 1234567.
+Read the log, fix the cause, resume from the last checkpoint.
+```
+
+| Event | Sent when | Telegram |
+|---|---|---|
+| `crashed` | the status becomes `crashed` | yes |
+| `finished` | the status becomes `finished` | only with `notifyFinished` |
+| `stalled` | no wandb heartbeat or log write for 30 min; again every 2 h while it lasts, three notices at most | yes |
+| `slow` | for 30 min the step rate is 1.5x below the run's own typical rate (wandb runs only). A validation phase of about 30 min or more also looks like this | yes |
+| `will hit the time limit` | the ETA is longer than the Slurm time left, once the run has trained for 30 min | yes |
+
+Each event is sent once per attempt. `--status fixed` reopens an ended run, so
+its next end is announced again; a new `--pid`, `--log`, `--job` or `--wandb`
+also resets `stalled`, `slow` and the time limit. No message is sent for an
+archived run or to an archived thread. When you set a status by hand, your own
+thread gets no message.
+
 ## Statuses
 
-- `preparing` — queued in Slurm, or started but wandb has no metrics yet.
-- `running` — training produces metrics (or the job/process is alive when
-  there is no wandb).
-- `finished` — wandb finished, Slurm COMPLETED, or `MLWATCH_EXIT=0`.
-- `crashed` — wandb crashed/failed/killed, Slurm FAILED/TIMEOUT/OOM/CANCELLED/
-  NODE_FAIL, a non-zero `MLWATCH_EXIT`, or the process vanished with an error
-  in the log. The reason includes the last error line of the log.
-- `fixed` — set by hand after a crash was fixed and the run continued. The
-  monitor watches it like `running` and keeps `fixed` while it is alive; a
-  new crash turns it `crashed` again and notifies again, the end turns it
-  `finished`.
+`preparing` (queued, or no wandb metrics yet), `running`, `finished` (wandb
+finished, Slurm COMPLETED, or `MLWATCH_EXIT=0`), `crashed` (wandb
+crashed/failed/killed, Slurm FAILED/TIMEOUT/OOM/CANCELLED/NODE_FAIL, a non-zero
+`MLWATCH_EXIT`, or the process vanished with an error in the log; the reason
+includes the last error line), and `fixed`: set by hand after you fixed a
+crash and the run continued. `fixed` is watched like `running`.
 
-### After you fix and continue a crashed run
-
-Update the same entry; do not register a new one:
+After you fix and continue a crashed run, update the same entry; do not
+register a new one:
 
 ```bash
 bb ml-watch update <id> --pid <new-pid> [--log <new-log>] [--job <new-job>] [--wandb <new-run>] \
   --status fixed --reason "OOM: halved batch, resumed from step 40000"
 ```
 
-- A new `--pid`, `--log`, `--job` or `--wandb`, and any `--status`, drop the
-  old SSH/wandb results and re-check at once, so the old crash cannot come back.
-- In the same log file, exit markers and errors written before the update are
-  ignored.
-- A wandb run that still says `crashed` with a heartbeat from before the fix is
-  ignored until it heartbeats again (a resumed wandb run does).
-
-Warnings (no status change): no wandb heartbeat or log write for 30 min, all
-GPUs idle, ETA longer than the Slurm time left.
-
-`bb ml-watch show <id>` prints progress: percent, step/total, elapsed time,
-ETA at the current step rate (from wandb `_runtime`), and the Slurm time left.
+Old SSH and wandb results are dropped and the run is checked at once. In the
+same log file, exit markers and errors from before the update are ignored. A
+wandb run that still says `crashed` is ignored until it heartbeats again.
 
 ## Other commands
 
-- `bb ml-watch list [--all] [--json]` — all runs with status and reason (cached, no SSH).
-- `bb ml-watch show <id> [--json]` — one run: links, command, GPUs, log tail, errors.
-- `bb ml-watch check [<id>...]` — check now instead of waiting for the next poll.
-  Explicit ids are checked even when archived or ended.
-- `bb ml-watch update <id> --wandb <url> | --charts ... | --status crashed --reason "..."` —
-  add fields later or set the status by hand (a hand-set crash also notifies).
-- `bb ml-watch archive <id>` / `unarchive <id>` / `remove <id>` — hide, show
-  again, or delete a run. On the dashboard, "Show archived" lists archived
-  runs with an Unarchive button.
-- `bb ml-watch test-notify` — send a test Telegram message.
-
-## How the monitor checks (why it is cheap)
-
-- wandb runs: one HTTPS request per run every 2 min (state, heartbeat, node,
-  GPUs from wandb system metrics, metric history). No SSH.
-- SSH (`probe.sh`, one multiplexed connection per host, every 5 min) only for
-  what wandb cannot answer: queued Slurm jobs, runs without wandb, and the log
-  error of a crash. It shares GPU Monitor's SSH masters and its ZIH policy: no
-  connection while the Mac sleeps or is offline, a penalty refusal pauses the
-  server for 10 min, other failures back off.
-- Do not poll runs yourself with ssh or wandb; read `bb ml-watch show`.
+- `bb ml-watch list [--all] [--json]`: all runs with status and reason (cached, no SSH).
+- `bb ml-watch show <id> [--json]`: one run: progress (percent, step/total,
+  ETA, Slurm time left), links, GPUs, log tail, errors, warnings that are not
+  events (all GPUs idle), and the events sent.
+- `bb ml-watch check [<id>...]`: check now (explicit ids also when archived or
+  ended). Use it after a change, not in a loop.
+- `bb ml-watch update <id> --wandb <url> | --on-finish "..." | --status crashed --reason "..."`:
+  add or change fields, or set the status by hand.
+- `bb ml-watch archive <id>` / `unarchive <id>` / `remove <id>`: hide, show
+  again, or delete a run.
+- `bb ml-watch test-notify --dry-run [--run <id>] [--event crashed|finished|stalled|slow|limit] [--thread <thr_id>]`:
+  print the thread message and the Telegram text; nothing is sent.
+  `test-notify --thread <thr_id>` sends a test line to a thread;
+  `test-notify` alone sends a test Telegram message.
 
 ## Settings
 
-`bb plugin config ml-watch set <key> <value>`: `pollSeconds` (120),
-`sshPollSeconds` (300), `stallMinutes` (30), `nodeGpuProbe` (true),
-`notifyFinished` (false), `telegramHelper` (default
-`$AGENTS_HOME/clis/send-telegram/send_telegram/cli.py`), `wandbApiUrl`,
-`wandbAppUrl`, `wandbApiKey` (default: `WANDB_API_KEY`, then `~/.netrc`).
+`bb plugin config ml-watch set <key> <value>`: `notifyThread` (true),
+`notifyFinished` (false: finished runs go to the thread, not to Telegram),
+`stallMinutes` (30), `slowFactor` (1.5), `slowMinutes` (30; set it above the
+longest validation phase), `pollSeconds` (120), `sshPollSeconds` (300),
+`nodeGpuProbe` (true), `telegramHelper`, `wandbApiUrl`, `wandbAppUrl`,
+`wandbApiKey` (default: `WANDB_API_KEY`, then `~/.netrc`).
