@@ -8,6 +8,10 @@
 // There is no background polling: hosts are polled only when the user presses
 // Refresh (or runs `bb gpu-monitor refresh`). Unattended polling from a laptop
 // that sleeps and wakes kept tripping ZIH sshd PerSourcePenalties.
+//
+// The node board (src/board.ts) is derived from each snapshot. After every
+// poll the plugin drops ended node reservations, gives free nodes to the wait
+// queue and raises alerts (src/reservations.ts, src/queue.ts, src/alerts.ts).
 import { spawn, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir, networkInterfaces } from "node:os";
@@ -15,6 +19,30 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { emptyAlertState, evaluateAlerts, pauseDownClocks, type AlertState } from "./src/alerts";
+import {
+  boardNodeSchema,
+  buildBoard,
+  describeHolderThread,
+  formatBoard,
+  idleStreaks,
+  kindMatches,
+  nodeStates,
+  type BoardNode,
+} from "./src/board";
+import { numberOption, parseArgs } from "./src/cli";
+import { NODE_QUERY, parseGpuApps, parseSmi } from "./src/noderead";
+import {
+  assignNodes,
+  describeWait,
+  GRACE_MINUTES,
+  handoffMessage,
+  MAX_FAILURES,
+  RETRY_MINUTES,
+  waitEntrySchema,
+  type WaitEntry,
+} from "./src/queue";
+import { prune, release, reserve, type Reservation } from "./src/reservations";
 
 const gpuSchema = z.object({
   node: z.string(),
@@ -95,6 +123,35 @@ const nodeMountsSchema = z.object({
 });
 export type NodeMounts = z.infer<typeof nodeMountsSchema>;
 
+/** One GPU compute process on a node, of any user (`GPUAPP` lines of procs.py). */
+const gpuAppSchema = z.object({
+  pid: z.number(),
+  /** Login name of the owner; "?" when the node hides other users' processes. */
+  user: z.string(),
+  /** Owned by the account that the alias logs in as. */
+  mine: z.boolean(),
+  gpuMiB: z.number(),
+  /** Slurm job from the process cgroup; null when unreadable. */
+  jobId: z.string().nullable(),
+  command: z.string(),
+});
+export type GpuApp = z.infer<typeof gpuAppSchema>;
+
+/** What the last poll learned on one compute node, for the node board. */
+const nodeReadSchema = z.object({
+  node: z.string(),
+  jobIds: z.array(z.string()),
+  /** Why nvidia-smi did not run there (ssh failure, pause); null when it ran. */
+  error: z.string().nullable(),
+  /** nvidia-smi's error text or GPU rows with error values; null when clean. */
+  gpuError: z.string().nullable(),
+  /** GPU compute processes of every user; null when the list was not read. */
+  gpuApps: z.array(gpuAppSchema).nullable(),
+  /** Why the process list was not read; null when it was, or when the node gave nothing at all. */
+  gpuAppsError: z.string().nullable(),
+});
+export type NodeRead = z.infer<typeof nodeReadSchema>;
+
 const hostSchema = z.object({
   alias: z.string(),
   kind: z.enum(["cluster", "machine", "unknown"]),
@@ -106,6 +163,8 @@ const hostSchema = z.object({
   gpus: z.array(gpuSchema),
   /** Workspace filesystem report: the login node first, then job nodes. */
   mounts: z.array(nodeMountsSchema),
+  /** GPU health and GPU processes per compute node of the running jobs. */
+  nodeReads: z.array(nodeReadSchema),
   /** True while the host is paused and the data comes from an earlier poll. */
   stale: z.boolean(),
   /** When a paused host is polled again (penalty block or backoff). */
@@ -137,7 +196,17 @@ const snapshotSchema = z.object({
 });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 
+/** The node board with the wait queue, for the Nodes view of the page. */
+const boardViewSchema = z.object({
+  nodes: z.array(boardNodeSchema),
+  queue: z.array(waitEntrySchema),
+  /** Titles of the threads named by reservations and queue entries, by thread id. */
+  threadTitles: z.record(z.string(), z.string()),
+});
+export type BoardView = z.infer<typeof boardViewSchema>;
+
 export const rpcContract = defineRpcContract({
+  board: { input: z.null(), output: boardViewSchema },
   snapshot: { input: z.null(), output: snapshotSchema },
   refresh: { input: z.null(), output: snapshotSchema },
   /** The open page's timer: like refresh, but tripped servers stay off. */
@@ -246,9 +315,6 @@ function parseProcs(node: string, stdout: string): Array<Proc & { job: string }>
     }));
 }
 
-const NODE_QUERY =
-  "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits";
-
 function runSsh(args: string[], stdin: string, timeoutMs: number) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
     const child = spawn("ssh", args, { stdio: ["pipe", "pipe", "pipe"] });
@@ -274,6 +340,9 @@ function runSsh(args: string[], stdin: string, timeoutMs: number) {
       clearTimeout(timer);
       resolve({ code, stdout, stderr });
     });
+    // A child that exits before it reads stdin (ssh -G, a refused connection)
+    // closes the pipe; without a listener that EPIPE is an uncaught exception.
+    child.stdin.on("error", () => {});
     child.stdin.end(stdin);
   });
 }
@@ -311,6 +380,13 @@ const lastLines = (text: string) => {
 const clock = (ms: number) => {
   const date = new Date(ms);
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+};
+
+/** Local date and time for CLI text: `2026-11-17 14:05`. */
+const stamp = (iso: string) => {
+  const date = new Date(iso);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock(date.getTime())}`;
 };
 
 const penaltyMessage = (until: number) =>
@@ -431,7 +507,7 @@ const time = (value: string | undefined) =>
 /** A host status as stored; `backgroundOff` is derived when a snapshot is served. */
 type StoredStatus = Omit<HostStatus, "backgroundOff">;
 
-type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts" | "stale" | "retryAt" | "backgroundOff"> & { nodesByJob: Record<string, string[]> };
+type Parsed = Omit<HostStatus, "checkedAt" | "durationMs" | "mounts" | "nodeReads" | "stale" | "retryAt" | "backgroundOff"> & { nodesByJob: Record<string, string[]> };
 
 function parseGpuCsv(node: string, stdout: string): Gpu[] {
   return stdout
@@ -561,6 +637,38 @@ export default async function plugin(bb: BbPluginApi) {
       description: "Hosts with a `# gpu-monitor` comment in their Host block are monitored.",
       default: "~/.ssh/config",
     },
+    alerts: {
+      type: "boolean",
+      label: "Alerts",
+      description:
+        "Send a Telegram message when a node of a holder job becomes degraded (the thread that reserved it is told too), when a holder job ends soon with running GPU processes, and when a host stays unreachable or comes back.",
+      default: true,
+    },
+    holderWarnHours: {
+      type: "number",
+      label: "Holder end warning (hours)",
+      description: "Flag a holder job on the node board, and alert when GPU processes still run in it, this long before it ends.",
+      default: 6,
+    },
+    downAlertMinutes: {
+      type: "number",
+      label: "Unreachable host alert (minutes)",
+      description: "Alert when a host has been unreachable for this long.",
+      default: 20,
+    },
+    alertCooldownHours: {
+      type: "number",
+      label: "Alert cooldown (hours)",
+      description: "Least time between two alerts for the same node, holder job or host.",
+      default: 6,
+    },
+    idleConfirmMinutes: {
+      type: "number",
+      label: "Idle confirmation (minutes)",
+      description:
+        "A node is free only when two polls at least this far apart both found it idle, so a pipeline between two stages is not handed out. 0: free at the first idle poll.",
+      default: 4,
+    },
   });
 
   // Path installs run server.ts from the package root; built bundles run from dist/.
@@ -575,6 +683,7 @@ export default async function plugin(bb: BbPluginApi) {
   // Snapshots saved by older versions lack newer fields; fill them in.
   const upgrade = (status: StoredStatus): StoredStatus => ({
     ...status,
+    nodeReads: status.nodeReads ?? [],
     jobs: status.jobs.map((job) => ({
       ...job,
       script: job.script ?? null,
@@ -593,10 +702,21 @@ export default async function plugin(bb: BbPluginApi) {
   const readBackground = (value: number) => (value > 0 ? Math.max(5, Math.round(value)) : 0);
   let backgroundMinutes = readBackground((await settings.get()).backgroundMinutes);
   let backgroundOnlyOnAC = (await settings.get()).backgroundOnlyOnAC;
+  /** Node board thresholds; a negative or non-numeric value falls back to the default. */
+  const atLeastZero = (value: number, fallback: number) => (Number.isFinite(value) && value >= 0 ? value : fallback);
+  const readBoardSettings = (value: Awaited<ReturnType<typeof settings.get>>) => ({
+    alerts: value.alerts,
+    holderWarnHours: atLeastZero(value.holderWarnHours, 6),
+    downAlertMinutes: atLeastZero(value.downAlertMinutes, 20),
+    alertCooldownHours: atLeastZero(value.alertCooldownHours, 6),
+    idleConfirmMinutes: atLeastZero(value.idleConfirmMinutes, 4),
+  });
+  let boardSettings = readBoardSettings(await settings.get());
   settings.onChange?.((next) => {
     autoRefreshMinutes = readAutoRefresh(next.autoRefreshMinutes);
     backgroundMinutes = readBackground(next.backgroundMinutes);
     backgroundOnlyOnAC = next.backgroundOnlyOnAC;
+    boardSettings = readBoardSettings(next);
     bb.realtime.publish(CHANGED, {});
   });
   let refreshing: Promise<void> | null = null;
@@ -638,6 +758,7 @@ export default async function plugin(bb: BbPluginApi) {
           jobs: [],
           gpus: [],
           mounts: [],
+          nodeReads: [],
           stale: false,
           retryAt: null,
         },
@@ -683,10 +804,15 @@ export default async function plugin(bb: BbPluginApi) {
   const HEARTBEAT_MS = 5_000;
   // DarkWake maintenance wakes last 5-30 s: stay idle well past that.
   const WAKE_SETTLE_MS = 60_000;
+  /** Which alerts went out (src/alerts.ts); declared here because a wake adjusts it. */
+  let alertState: AlertState = (await bb.storage.kv.get<AlertState>("alertState")) ?? emptyAlertState();
   let lastBeat = Date.now();
   let lastWake = 0;
   function noteWake(now: number, sleptMs: number) {
     lastWake = now;
+    // Time asleep is not time a host was seen unreachable.
+    alertState = pauseDownClocks(alertState, sleptMs);
+    void bb.storage.kv.set("alertState", alertState).catch(() => {});
     // Backoff gates came from failures caused by the sleep; penalty gates are
     // real sshd blocks and stay.
     for (const [key, gate] of gates) if (gate.kind === "backoff") gates.delete(key);
@@ -748,6 +874,7 @@ export default async function plugin(bb: BbPluginApi) {
       jobs: previous?.jobs ?? [],
       gpus: previous?.gpus ?? [],
       mounts: previous?.mounts ?? [],
+      nodeReads: previous?.nodeReads ?? [],
       error: gate.message,
       stale: true,
       retryAt: new Date(gate.until).toISOString(),
@@ -810,7 +937,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /** One send per event, no retries (see the telegram-notification skill). */
-  function sendTelegram(message: string): Promise<void> {
+  function sendTelegram(message: string, what = "job start notification"): Promise<void> {
     return new Promise((resolve) => {
       const child = spawn("python3", [TELEGRAM_CLI, "send", "--message", message], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -822,8 +949,8 @@ export default async function plugin(bb: BbPluginApi) {
       const done = (code: number | null) => {
         clearTimeout(timer);
         const text = out.trim();
-        if (code === 0 && /Notification sent/.test(text)) bb.log.info("telegram: job start notification sent");
-        else bb.log.warn(`telegram: notification not sent (${text || `exit ${code}`})`);
+        if (code === 0 && /Notification sent/.test(text)) bb.log.info(`telegram: ${what} sent`);
+        else bb.log.warn(`telegram: ${what} not sent (${text || `exit ${code}`})`);
         resolve();
       };
       child.on("error", (error) => {
@@ -924,6 +1051,7 @@ export default async function plugin(bb: BbPluginApi) {
         reachable: false,
         error: gate.message,
         mounts: [],
+        nodeReads: [],
         checkedAt: new Date().toISOString(),
         durationMs: Date.now() - started,
         stale: false,
@@ -944,11 +1072,13 @@ export default async function plugin(bb: BbPluginApi) {
       login.mounts.length > 0
         ? [{ node: login.node ?? "login", role: "login", jobIds: [], mounts: login.mounts, error: null }]
         : [];
-    mounts.push(...(await readNodes(target, parsed.jobs, nodesByJob, paths)));
+    const nodes = await readNodes(target, parsed.jobs, nodesByJob, paths);
+    mounts.push(...nodes.map((node) => node.mounts));
     const previous = statuses.get(alias);
     statuses.set(alias, {
       ...parsed,
       mounts,
+      nodeReads: nodes.map((node) => node.read),
       kind: parsed.kind === "unknown" ? (previous?.kind ?? "unknown") : parsed.kind,
       checkedAt: new Date().toISOString(),
       durationMs: Date.now() - started,
@@ -965,7 +1095,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   /**
    * One ssh per compute node of the running jobs, in parallel: nvidia-smi
-   * for the job GPUs and the workspace mount check. Returns the mount report.
+   * for the job GPUs and the workspace mount check. Returns the mount report
+   * and, for the node board, GPU health and the GPU processes of every user.
    * The hops ride the alias' master; a refusal here comes from the compute
    * node (source: the login node), so the pause is keyed by the node name.
    */
@@ -974,7 +1105,7 @@ export default async function plugin(bb: BbPluginApi) {
     jobs: Job[],
     nodesByJob: Record<string, string[]>,
     paths: string[],
-  ): Promise<NodeMounts[]> {
+  ): Promise<Array<{ mounts: NodeMounts; read: NodeRead }>> {
     const jobsByNode = new Map<string, Job[]>();
     for (const job of jobs) {
       for (const node of nodesByJob[job.id] ?? []) jobsByNode.set(node, [...(jobsByNode.get(node) ?? []), job]);
@@ -991,7 +1122,7 @@ GPUMON_PY
     const errors = new Map<Job, string[]>();
     let gatesChanged = false;
     const reports = await Promise.all(
-      [...jobsByNode].map(async ([node, nodeJobs]): Promise<NodeMounts> => {
+      [...jobsByNode].map(async ([node, nodeJobs]): Promise<{ mounts: NodeMounts; read: NodeRead }> => {
         const base = { node, role: "compute" as const, jobIds: nodeJobs.map((job) => job.id) };
         const key = `node:${target.hostName}:${node}`;
         const paused = openGate(key);
@@ -1024,8 +1155,12 @@ GPUMON_PY
         } else if (out && out.stdout.includes("MNT\t")) {
           failures.delete(key);
         }
+        const smi = out && !failure ? parseSmi(out.stdout) : { ran: false, error: null };
         const gpus = out && !failure ? parseGpuCsv(node, out.stdout) : [];
-        if (out && !failure && gpus.length === 0) failure = lastLines(out.stderr) || "no GPUs reported";
+        // No GPU rows: nvidia-smi says why when it ran; otherwise the hop failed.
+        if (out && !failure && gpus.length === 0) {
+          failure = smi.ran ? (smi.error ?? "no GPUs reported") : lastLines(out.stderr) || "no GPUs reported";
+        }
         for (const job of nodeJobs) {
           // A shared node reports every GPU it can see; keep them on the first job only.
           if (job === nodeJobs[0]) job.gpus.push(...gpus);
@@ -1038,7 +1173,16 @@ GPUMON_PY
             nodeJobs.find((job) => job.id === jobId)?.processes.push(proc);
           }
         }
-        return { ...base, mounts, error: mounts.length === 0 ? failure ?? "no mount report" : null };
+        const apps = out && smi.ran ? parseGpuApps(out.stdout) : { apps: null, error: null };
+        const read: NodeRead = {
+          node,
+          jobIds: base.jobIds,
+          error: smi.ran ? null : (failure ?? "nvidia-smi did not run"),
+          gpuError: smi.error,
+          gpuApps: apps.apps,
+          gpuAppsError: apps.error,
+        };
+        return { mounts: { ...base, mounts, error: mounts.length === 0 ? failure ?? "no mount report" : null }, read };
       }),
     );
     if (gatesChanged) await saveGates();
@@ -1069,7 +1213,7 @@ GPUMON_PY
     const target = await resolveTarget(alias, configArgs);
     if (typeof target !== "string") return target;
     statuses.set(alias, {
-      ...(statuses.get(alias) ?? { kind: "unknown", checkedAt: null, durationMs: null, jobs: [], gpus: [], mounts: [] }),
+      ...(statuses.get(alias) ?? { kind: "unknown", checkedAt: null, durationMs: null, jobs: [], gpus: [], mounts: [], nodeReads: [] }),
       alias,
       reachable: false,
       error: target,
@@ -1079,11 +1223,172 @@ GPUMON_PY
     return null;
   }
 
+  /**
+   * The node board (src/board.ts) is derived from the snapshot on demand. What
+   * is stored: reservations, the wait queue, the start of each node's idle
+   * streak, and which alerts went out. After every poll, `boardCycle` drops
+   * dead reservations, hands free nodes to the queue and raises alerts.
+   */
+  const kvSet = (key: string, value: unknown) =>
+    bb.storage.kv.set(key, value).catch((error: unknown) => bb.log.warn(`could not save ${key}: ${String(error)}`));
+  let reservations: Reservation[] = (await bb.storage.kv.get<Reservation[]>("reservations")) ?? [];
+  const waitQueue = (await bb.storage.kv.get<{ seq: number; entries: WaitEntry[] }>("queue")) ?? { seq: 0, entries: [] };
+  // An entry whose hand-off was on its way when the plugin stopped may have
+  // been told already: drop it rather than tell the thread twice.
+  waitQueue.entries = waitQueue.entries.filter((entry) => !entry.offered);
+  let idleSince: Record<string, string> = (await bb.storage.kv.get<Record<string, string>>("idleSince")) ?? {};
+  /** Node data older than two background intervals is stale; stale nodes are never free. */
+  const staleMs = () => Math.max(20, backgroundMinutes * 2 + 2) * 60_000;
+  /** What reservations need to know about each node name. */
+  const statesOf = (nodes: BoardNode[], now: number) => nodeStates(snapshot().hosts, nodes, { now, staleMs: staleMs() });
+  const board = (now = Date.now()) =>
+    buildBoard(snapshot().hosts, {
+      now,
+      holderWarnHours: boardSettings.holderWarnHours,
+      staleMs: staleMs(),
+      idleConfirmMs: boardSettings.idleConfirmMinutes * 60_000,
+      idleSince,
+      reservations,
+    });
+  const saveReservations = async () => {
+    await kvSet("reservations", reservations);
+    bb.realtime.publish(CHANGED, {});
+  };
+  const saveQueue = async () => {
+    await kvSet("queue", waitQueue);
+    bb.realtime.publish(CHANGED, {});
+  };
+
+  /** Start a turn in the thread, or queue the message when it is running. */
+  const tellThread = async (threadId: string, text: string) => {
+    await bb.sdk.threads.send({ threadId, mode: "auto", input: [{ type: "text", text, mentions: [] }] });
+  };
+  /** The thread, or null when it does not exist or cannot be read. */
+  const findThread = async (threadId: string) => {
+    try {
+      return await bb.sdk.threads.get({ threadId });
+    } catch {
+      return null;
+    }
+  };
+
+  /** Thread titles for reservations and queue entries; a thread that cannot be read has none. */
+  const titleCache = new Map<string, { title: string | null; at: number }>();
+  async function threadTitles(ids: Array<string | null | undefined>): Promise<Record<string, string>> {
+    const titles: Record<string, string> = {};
+    await Promise.all(
+      [...new Set(ids)].map(async (id) => {
+        if (!id) return;
+        let cached = titleCache.get(id);
+        if (!cached || Date.now() - cached.at > 60_000) {
+          const thread = await findThread(id);
+          cached = { title: thread?.title ?? thread?.titleFallback ?? null, at: Date.now() };
+          titleCache.set(id, cached);
+        }
+        if (cached.title) titles[id] = cached.title;
+      }),
+    );
+    return titles;
+  }
+
+  /**
+   * Alerts (src/alerts.ts). The state moves on even with alerts turned off,
+   * so turning them on later does not replay what already happened.
+   */
+  async function runAlerts(now: number) {
+    const result = evaluateAlerts({
+      hosts: snapshot().hosts,
+      nodes: board(now),
+      state: alertState,
+      now,
+      downAlertMs: boardSettings.downAlertMinutes * 60_000,
+      cooldownMs: boardSettings.alertCooldownHours * 3600_000,
+    });
+    const changed = JSON.stringify(result.state) !== JSON.stringify(alertState);
+    alertState = result.state;
+    if (changed) await kvSet("alertState", alertState);
+    if (!boardSettings.alerts) return;
+    for (const message of result.telegram) await sendTelegram(message, "alert");
+    for (const { threadId, text } of result.threads) {
+      await tellThread(threadId, text).catch((error: unknown) =>
+        bb.log.warn(`could not tell ${threadId} about its degraded node: ${String(error)}`),
+      );
+    }
+  }
+
+  async function runBoardCycle() {
+    const now = Date.now();
+    let nodes = board(now);
+    idleSince = idleStreaks(nodes);
+    await kvSet("idleSince", idleSince);
+    const { kept, dropped } = prune(reservations, statesOf(nodes, now), now);
+    if (dropped.length > 0) {
+      reservations = kept;
+      await saveReservations();
+      bb.log.info(`reservations ended: ${dropped.map((entry) => `${entry.node} (${entry.threadId ?? "manual"})`).join(", ")}`);
+    }
+    // Built again after the awaits above: a `reserve` may have come in between.
+    nodes = board(now);
+    for (const { entry, node } of assignNodes(waitQueue.entries, nodes, now)) {
+      // An earlier hand-off of this loop awaited: `unwait` may have removed the entry.
+      const queued = waitQueue.entries.find((waiting) => waiting.id === entry.id);
+      if (!queued) continue;
+      const result = reserve(
+        reservations,
+        { node: node.node, threadId: entry.threadId, note: entry.note, hours: GRACE_MINUTES / 60, source: "queue", now },
+        statesOf(nodes, now),
+      );
+      if (!result.ok) continue;
+      // The entry stays in the queue, marked, while the message is on its way,
+      // so `wait` and `unwait` still see it. Stored first: after a reload in
+      // between, the marked entry is dropped rather than told twice.
+      reservations = result.list;
+      queued.offered = node.node;
+      await saveReservations();
+      await saveQueue();
+      let failure: string | null = null;
+      try {
+        await tellThread(entry.threadId, handoffMessage(node, entry));
+      } catch (error) {
+        failure = String(error);
+      }
+      if (failure === null) {
+        waitQueue.entries = waitQueue.entries.filter((waiting) => waiting.id !== entry.id);
+        bb.log.info(`queue: ${node.node} reserved for ${entry.threadId} (${entry.id})`);
+      } else {
+        // The thread was not told: give the node back and try again later.
+        reservations = reservations.filter(
+          (held) => !(held.node === node.node && held.threadId === entry.threadId && held.source === "queue"),
+        );
+        queued.offered = null;
+        queued.failures += 1;
+        queued.retryAt = new Date(Date.now() + RETRY_MINUTES * 60_000).toISOString();
+        const gaveUp = queued.failures >= MAX_FAILURES;
+        if (gaveUp) waitQueue.entries = waitQueue.entries.filter((waiting) => waiting.id !== entry.id);
+        bb.log.warn(
+          `queue: could not message ${entry.threadId} (${entry.id}): ${failure}${gaveUp ? ` — entry dropped after ${MAX_FAILURES} attempts` : ""}`,
+        );
+      }
+      await saveReservations();
+      await saveQueue();
+    }
+    await runAlerts(now);
+    bb.realtime.publish(CHANGED, {});
+  }
+  /** Board work runs one at a time: a poll's cycle, or the alert timer between polls. */
+  let boardWork: Promise<void> = Promise.resolve();
+  const queueBoardWork = (work: () => Promise<void>) => {
+    boardWork = boardWork.then(work).catch((error: unknown) => bb.log.error(`node board: ${String(error)}`));
+    return boardWork;
+  };
+  const boardCycle = () => queueBoardWork(runBoardCycle);
+
   async function saveSnapshot() {
     await bb.storage.kv
       .set("snapshot", { order, statuses: order.flatMap((alias) => statuses.get(alias) ?? []), lastRefreshAt })
       .catch((error: unknown) => bb.log.warn(`could not save snapshot: ${String(error)}`));
     bb.realtime.publish(CHANGED, {});
+    await boardCycle();
   }
 
   /**
@@ -1268,6 +1573,10 @@ GPUMON_PY
       while (!signal.aborted) {
         await pause(30_000);
         if (signal.aborted) return;
+        // A host passes the "unreachable for N minutes" mark between polls,
+        // also when its server dropped out of background polling. Not right
+        // after a sleep: the clocks are corrected first (noteWake).
+        if (!settling()) void queueBoardWork(() => runAlerts(Date.now()));
         const waiting = backgroundWaiting();
         if (waiting !== backgroundWaitingNow) {
           backgroundWaitingNow = waiting;
@@ -1291,6 +1600,11 @@ GPUMON_PY
   });
 
   bb.rpc.register(rpcContract, {
+    board: async () => {
+      const nodes = board();
+      const threadIds = [...nodes.map((node) => node.reservation?.threadId), ...waitQueue.entries.map((entry) => entry.threadId)];
+      return { nodes, queue: waitQueue.entries, threadTitles: await threadTitles(threadIds) };
+    },
     snapshot: () => snapshot(),
     refresh: async () => {
       void refresh("manual");
@@ -1387,9 +1701,36 @@ GPUMON_PY
     return lines.join("\n");
   }
 
+  /** Node board commands; error messages repeat their usage lines. */
+  const boardCommands = [
+    {
+      name: "nodes",
+      summary: "Print the node board: health, who uses each node, reservations, holder end (no SSH)",
+      usage: "bb gpu-monitor nodes [--free] [--kind a100|h100] [--json]",
+    },
+    {
+      name: "reserve",
+      summary: "Reserve a node for a thread before launching on it; fails when another thread holds it",
+      usage: 'bb gpu-monitor reserve <node> [--thread <thr_id>] [--note "..."] [--hours N]',
+    },
+    {
+      name: "release",
+      summary: "Release a node reservation when the work on it is done",
+      usage: "bb gpu-monitor release <node> [--force]",
+    },
+    { name: "reservations", summary: "List node reservations", usage: "bb gpu-monitor reservations [--json]" },
+    {
+      name: "wait",
+      summary: "Queue for a free node; the thread gets one message when a node is reserved for it",
+      usage:
+        'bb gpu-monitor wait --gpus N [--kind a100|h100] [--hosts alias,alias] [--min-hours N] [--note "what to start"] [--thread <thr_id>]',
+    },
+    { name: "queue", summary: "List threads waiting for a node", usage: "bb gpu-monitor queue [--json]" },
+    { name: "unwait", summary: "Leave the wait queue", usage: "bb gpu-monitor unwait <id> [--force]" },
+  ];
   bb.cli.register({
     name: "gpu-monitor",
-    summary: "Show GPU host status collected over SSH",
+    summary: "GPU host status, the node board, node reservations and the wait queue",
     commands: [
       { name: "status", summary: "Print the latest snapshot", usage: "bb gpu-monitor status [--json]" },
       {
@@ -1413,15 +1754,242 @@ GPUMON_PY
         summary: "Lift paused servers (penalty or backoff) before their retry time",
         usage: "bb gpu-monitor resume [<HostName>|<alias>...]",
       },
+      ...boardCommands,
     ],
-    async run(argv) {
+    async run(argv, ctx) {
       const json = argv.includes("--json");
       const [command] = argv.filter((arg) => arg !== "--json");
       const print = (snap: Snapshot) => ({
         exitCode: 0,
         stdout: json ? JSON.stringify(snap) : formatText(snap),
       });
+      const fail = (message: string) => ({ exitCode: 1, stderr: message });
+      const usage = (name: string) => boardCommands.find((entry) => entry.name === name)?.usage ?? "";
+      const rest = command === undefined ? [] : argv.slice(argv.indexOf(command) + 1);
       switch (command) {
+        case "nodes": {
+          const args = parseArgs(rest, { free: "flag", kind: "value", json: "flag" });
+          if (typeof args === "string" || args.positionals.length > 0) {
+            return fail(`${typeof args === "string" ? args : "unexpected argument"}\nUsage: ${usage("nodes")}`);
+          }
+          const now = Date.now();
+          const all = board(now);
+          const kind = args.values.kind ?? null;
+          const nodes = all.filter((node) => kindMatches(node, kind) && (!args.flags.has("free") || node.free));
+          if (json) return { exitCode: 0, stdout: JSON.stringify({ nodes, lastRefreshAt }) };
+          if (all.length === 0) {
+            return {
+              exitCode: 0,
+              stdout: "No nodes on the board: the last snapshot has no running job (see `bb gpu-monitor status`).",
+            };
+          }
+          const head = `${nodes.length} node(s)${args.flags.has("free") ? "" : `, ${nodes.filter((node) => node.free).length} free`}${kind ? ` of kind ${kind}` : ""}. Last refresh: ${lastRefreshAt ?? "never"}.`;
+          if (nodes.length === 0) {
+            return {
+              exitCode: 0,
+              stdout: `No ${args.flags.has("free") ? "free " : ""}node${kind ? ` of kind ${kind}` : ""}. To get one when it frees up: \`${usage("wait")}\`, then end your turn.`,
+            };
+          }
+          const titles = await threadTitles(nodes.map((node) => node.reservation?.threadId));
+          const stale = nodes.every((node) => node.stale)
+            ? "\nAll of this is stale (hosts unreachable or not polled lately): no node is free until a poll succeeds; see `bb gpu-monitor status`."
+            : "";
+          return { exitCode: 0, stdout: `${head}\n${formatBoard(nodes, titles, now)}${stale}` };
+        }
+        case "reserve": {
+          const args = parseArgs(rest, { thread: "value", note: "value", hours: "value", json: "flag" });
+          if (typeof args === "string" || args.positionals.length !== 1) {
+            return fail(`${typeof args === "string" ? args : "name one node"}\nUsage: ${usage("reserve")}`);
+          }
+          const hours = numberOption(args, "hours", { fallback: 12, min: 0.1, max: 336 });
+          if (typeof hours === "string") return fail(hours);
+          const threadId = args.values.thread ?? ctx.threadId ?? null;
+          if (threadId !== null && !/^thr_\w+$/.test(threadId)) return fail(`--thread must be a thread id like thr_abc123, not "${threadId}"`);
+          if (args.values.thread && !(await findThread(args.values.thread))) {
+            return fail(`Thread ${args.values.thread} not found.`);
+          }
+          const node = args.positionals[0]!;
+          if (!/^[\w.-]{1,64}$/.test(node)) return fail(`"${node}" is not a node name (see \`bb gpu-monitor nodes\`)`);
+          const now = Date.now();
+          const nodes = board(now);
+          const result = reserve(
+            reservations,
+            { node, threadId, note: (args.values.note ?? "").slice(0, 500), hours: hours ?? 12, source: "cli", now },
+            statesOf(nodes, now),
+          );
+          if (!result.ok) {
+            const holder = result.holder;
+            const titles = await threadTitles([holder.threadId]);
+            return fail(
+              `${node} is reserved by ${describeHolderThread(holder, titles)} since ${stamp(holder.since)}, until ${stamp(holder.expiresAt)}${holder.note ? ` (${holder.note})` : ""}. Not reserved for you. Take another node (\`bb gpu-monitor nodes --free\`) or queue for one (\`bb gpu-monitor wait\`).`,
+            );
+          }
+          reservations = result.list;
+          await saveReservations();
+          const seen = nodes.filter((entry) => entry.node === node);
+          const warnings = [
+            seen.length === 0 ? `${node} is not on the node board (no running job of a monitored account holds it)` : null,
+            ...seen.map((entry) =>
+              entry.health === "degraded"
+                ? `${node} is DEGRADED (${entry.healthReason})`
+                : entry.busy === "foreign"
+                  ? `${node} is in use (${entry.occupant})`
+                  : entry.busy === "ours" && !result.renewed
+                    ? `${node} already runs GPU processes of the holder account (${entry.occupant}); keep the reservation only if they are yours`
+                    : entry.stale
+                    ? `the data for ${node} is stale; refresh before you rely on it (\`bb gpu-monitor refresh ${entry.alias}\`)`
+                    : null,
+            ),
+          ].filter(Boolean);
+          if (json) return { exitCode: 0, stdout: JSON.stringify({ reservation: result.reservation, warnings }) };
+          return {
+            exitCode: 0,
+            stdout: [
+              `${result.renewed ? "Renewed: " : "Reserved "}${node} for ${threadId ?? "you (no thread)"} until ${stamp(result.reservation.expiresAt)}. Release it when you are done: \`bb gpu-monitor release ${node}\`.`,
+              ...warnings.map((warning) => `Warning: ${warning}.`),
+            ].join("\n"),
+          };
+        }
+        case "release": {
+          const args = parseArgs(rest, { thread: "value", force: "flag", json: "flag" });
+          if (typeof args === "string" || args.positionals.length !== 1) {
+            return fail(`${typeof args === "string" ? args : "name one node"}\nUsage: ${usage("release")}`);
+          }
+          const node = args.positionals[0]!;
+          const result = release(reservations, node, {
+            threadId: args.values.thread ?? ctx.threadId ?? null,
+            force: args.flags.has("force"),
+          });
+          if (!result.ok) {
+            if (result.holder === null) return { exitCode: 0, stdout: `${node} is not reserved.` };
+            const titles = await threadTitles([result.holder.threadId]);
+            return fail(
+              `${node} is reserved by ${describeHolderThread(result.holder, titles)} since ${stamp(result.holder.since)}; not released. Add --force only when that thread no longer uses the node.`,
+            );
+          }
+          reservations = result.list;
+          await saveReservations();
+          return { exitCode: 0, stdout: json ? JSON.stringify({ released: result.released }) : `Released ${node}.` };
+        }
+        case "reservations": {
+          const titles = await threadTitles(reservations.map((entry) => entry.threadId));
+          if (json) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                reservations: reservations.map((entry) => ({ ...entry, threadTitle: titles[entry.threadId ?? ""] ?? null })),
+              }),
+            };
+          }
+          const now = Date.now();
+          return {
+            exitCode: 0,
+            stdout:
+              reservations
+                .map(
+                  (entry) =>
+                    `${entry.node}  ${describeHolderThread(entry, titles)}  since ${stamp(entry.since)}  until ${stamp(entry.expiresAt)}${
+                      Date.parse(entry.expiresAt) <= now
+                        ? " (past its time; kept while its processes run or the node cannot be read)"
+                        : ""
+                    }${entry.source === "queue" ? "  from the wait queue" : ""}${entry.note ? `  ${entry.note}` : ""}`,
+                )
+                .join("\n") || "No reservations.",
+          };
+        }
+        case "wait": {
+          const args = parseArgs(rest, {
+            gpus: "value",
+            kind: "value",
+            hosts: "value",
+            "min-hours": "value",
+            note: "value",
+            thread: "value",
+            json: "flag",
+          });
+          if (typeof args === "string" || args.positionals.length > 0) {
+            return fail(`${typeof args === "string" ? args : "unexpected argument"}\nUsage: ${usage("wait")}`);
+          }
+          const gpus = numberOption(args, "gpus", { fallback: null, min: 1, max: 64, integer: true });
+          if (typeof gpus === "string") return fail(gpus);
+          if (gpus === null) return fail(`--gpus is required\nUsage: ${usage("wait")}`);
+          const minHours = numberOption(args, "min-hours", { fallback: null, min: 0, max: 336 });
+          if (typeof minHours === "string") return fail(minHours);
+          const hosts = args.values.hosts === undefined ? null : args.values.hosts.split(",").map((alias) => alias.trim()).filter(Boolean);
+          const unknown = hosts?.filter((alias) => !order.includes(alias)) ?? [];
+          if (hosts?.length === 0 || unknown.length > 0) {
+            return fail(`--hosts takes monitored SSH aliases (${order.join(", ") || "none yet"})${unknown.length > 0 ? `; unknown: ${unknown.join(", ")}` : ""}`);
+          }
+          const threadId = args.values.thread ?? ctx.threadId;
+          if (!threadId) return fail("No thread to message: run this inside a bb thread or pass --thread <thr_id>.");
+          if (args.values.thread && !(await findThread(threadId))) return fail(`Thread ${threadId} not found.`);
+          const kind = args.values.kind?.trim() || null;
+          const note = (args.values.note ?? "").slice(0, 500);
+          const same = (entry: WaitEntry) =>
+            entry.threadId === threadId &&
+            entry.gpus === gpus &&
+            entry.kind === kind &&
+            entry.minHours === minHours &&
+            JSON.stringify(entry.hosts) === JSON.stringify(hosts);
+          let entry = waitQueue.entries.find(same);
+          const repeated = entry !== undefined;
+          if (entry) {
+            if (note) entry.note = note;
+          } else {
+            waitQueue.seq += 1;
+            entry = {
+              id: `w${waitQueue.seq}`,
+              threadId,
+              gpus,
+              kind,
+              hosts,
+              minHours,
+              note,
+              createdAt: new Date().toISOString(),
+              failures: 0,
+              retryAt: null,
+              offered: null,
+            };
+            waitQueue.entries.push(entry);
+          }
+          await saveQueue();
+          const position = waitQueue.entries.indexOf(entry) + 1;
+          if (json) return { exitCode: 0, stdout: JSON.stringify({ entry, position, repeated }) };
+          return {
+            exitCode: 0,
+            stdout: `${repeated ? "Already waiting" : "Waiting"} as ${entry.id} (position ${position} of ${waitQueue.entries.length}) for ${describeWait(entry)}. Thread ${threadId} gets one message when a node is reserved for it. End your turn now and do not poll. Cancel: \`bb gpu-monitor unwait ${entry.id}\`.`,
+          };
+        }
+        case "queue": {
+          if (json) return { exitCode: 0, stdout: JSON.stringify({ queue: waitQueue.entries }) };
+          const titles = await threadTitles(waitQueue.entries.map((entry) => entry.threadId));
+          return {
+            exitCode: 0,
+            stdout:
+              waitQueue.entries
+                .map(
+                  (entry) =>
+                    `${entry.id}  thread ${entry.threadId}${titles[entry.threadId] ? ` "${titles[entry.threadId]}"` : ""}  ${describeWait(entry)}  since ${stamp(entry.createdAt)}${entry.note ? `  ${entry.note}` : ""}`,
+                )
+                .join("\n") || "Nobody is waiting.",
+          };
+        }
+        case "unwait": {
+          const args = parseArgs(rest, { thread: "value", force: "flag", json: "flag" });
+          if (typeof args === "string" || args.positionals.length !== 1) {
+            return fail(`${typeof args === "string" ? args : "name one queue entry"}\nUsage: ${usage("unwait")}`);
+          }
+          const id = args.positionals[0]!;
+          const entry = waitQueue.entries.find((waiting) => waiting.id === id);
+          if (!entry) return fail(`No queue entry ${id} (see \`bb gpu-monitor queue\`).`);
+          const caller = args.values.thread ?? ctx.threadId ?? null;
+          if (!args.flags.has("force") && caller !== null && caller !== entry.threadId) {
+            return fail(`${id} belongs to thread ${entry.threadId}; not removed. Add --force to remove it anyway.`);
+          }
+          waitQueue.entries = waitQueue.entries.filter((waiting) => waiting.id !== id);
+          await saveQueue();
+          return { exitCode: 0, stdout: json ? JSON.stringify({ removed: entry }) : `Removed ${id} from the queue.` };
+        }
         case undefined:
         case "status":
           return print(snapshot());
@@ -1478,7 +2046,8 @@ GPUMON_PY
       }
       return {
         exitCode: 1,
-        stderr: "Usage: bb gpu-monitor [status|refresh|background-run|hosts|resume] [--json]",
+        stderr:
+          "Usage: bb gpu-monitor [status|refresh|background-run|hosts|resume|nodes|reserve|release|reservations|wait|queue|unwait] [--json]",
       };
     },
   });
