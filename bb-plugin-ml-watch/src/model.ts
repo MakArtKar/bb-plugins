@@ -162,9 +162,59 @@ export const runSchema = z.object({
   /** Take `logBaseline` from the log size at the next probe. */
   logBaselinePending: z.boolean().default(false),
   progress: progressSchema.nullable().default(null),
+  /**
+   * Moved from the 0.1.0 KV store while not ended. That store stopped saving
+   * once it was full, so this state can be days old and its end may have been
+   * announced already: the first end found is recorded without a notification.
+   * Cleared once a fresh check sees the run alive, or by `update --status`.
+   */
+  stale: z.boolean().default(false),
 });
 export type Run = z.infer<typeof runSchema>;
 
+const clip = <T extends string | null>(value: T, max: number): T =>
+  (value !== null && value.length > max ? `${value.slice(0, max - 1)}…` : value) as T;
+/** Names of metrics and chart keys are used as given, so a too long one is dropped, not cut. */
+const names = (values: string[], count: number) => values.filter((value) => value.length <= 200).slice(0, count);
+
+/**
+ * Cap, in place, every field that a log, a command line or wandb can make
+ * arbitrarily long, so the size of one stored run has a fixed upper bound
+ * (under 200 KB for the worst input) whatever a probe returns. Real runs
+ * take a few KB and are far below every cap.
+ */
+export function boundRun(r: Run): Run {
+  r.name = clip(r.name, 200);
+  r.command = clip(r.command, 4000);
+  r.logPath = clip(r.logPath, 1000);
+  r.statusReason = clip(r.statusReason, 1000);
+  r.fixReason = clip(r.fixReason, 1000);
+  r.notifyResult = clip(r.notifyResult, 500);
+  r.warnings = r.warnings.slice(0, 10).map((warning) => clip(warning, 300));
+  r.links = r.links.slice(-10).map((link) => ({ label: clip(link.label, 100), url: clip(link.url, 500) }));
+  r.charts = r.charts ? r.charts.slice(0, 12).map((group) => names(group, 8)) : null;
+  const o = r.observed;
+  o.logTail = clip(o.logTail, 300);
+  o.logError = clip(o.logError, 300);
+  o.sshError = clip(o.sshError, 400);
+  o.wandbError = clip(o.wandbError, 400);
+  // The node probe reads at most 16 nodes; 128 covers 8 GPUs on each.
+  o.gpus = o.gpus.slice(0, 128).map((gpu) => ({ ...gpu, node: clip(gpu.node, 64), name: clip(gpu.name, 64) }));
+  if (o.slurm) {
+    o.slurm.state = clip(o.slurm.state, 100);
+    o.slurm.reason = clip(o.slurm.reason, 300);
+    o.slurm.nodes = o.slurm.nodes.slice(0, 64).map((node) => clip(node, 64));
+  }
+  if (o.wandb) {
+    o.wandb.displayName = clip(o.wandb.displayName, 200);
+    o.wandb.host = clip(o.wandb.host, 200);
+    o.wandb.gpuName = clip(o.wandb.gpuName, 100);
+    o.wandb.command = clip(o.wandb.command, 4000);
+    // Only read right after a poll, to pick the default charts from the full list.
+    o.wandb.metricKeys = names(o.wandb.metricKeys, 100);
+  }
+  return r;
+}
 
 /** One chart: overlaid series, each a list of [step, value]. */
 export const chartSchema = z.object({

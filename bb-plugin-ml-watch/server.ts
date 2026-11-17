@@ -33,6 +33,7 @@ import { nodeCommand, parseNode, parseProbe, probeScript, type ProbeResult } fro
 import { blockedReason, lastLines, PENALTY, PENALTY_MS, resolveTarget, runOnHost, runOnNode } from "./src/ssh";
 import { computeProgress, limitWarning } from "./src/progress";
 import { resolveStatus } from "./src/status";
+import { openStore } from "./src/store";
 import { autoCharts, createWandbClient, findApiKey, type WandbClient } from "./src/wandb";
 
 export type { Chart, Gpu, History, Progress, Run, RunStatus } from "./src/model";
@@ -115,11 +116,10 @@ export default async function plugin(bb: BbPluginApi) {
   const probe = await asset("probe.sh");
 
   // --- storage -------------------------------------------------------------
-  const loaded = (await bb.storage.kv.get<unknown[]>("runs")) ?? [];
-  const runs: Run[] = loaded.flatMap((raw) => {
-    const parsed = runSchema.safeParse(raw);
-    return parsed.success ? [parsed.data] : [];
-  });
+  // Runs and chart history: one database row each (src/store.ts). KV keeps
+  // only small state (the last cycle time, SSH gates).
+  const store = await openStore(bb.storage, (message) => bb.log.info(message));
+  const runs: Run[] = store.loadRuns();
   let lastCycleAt: string | null = (await bb.storage.kv.get<string>("lastCycleAt")) ?? null;
   let notice: string | null = null;
   /** Last SSH probe and last wandb chart fetch per run (memory only). */
@@ -135,10 +135,10 @@ export default async function plugin(bb: BbPluginApi) {
         .slice(0, runs.length - 200);
       for (const r of drop) {
         runs.splice(runs.indexOf(r), 1);
-        await bb.storage.kv.delete(`history:${r.id}`);
+        store.deleteHistory(r.id);
       }
     }
-    await bb.storage.kv.set("runs", runs);
+    store.saveRuns(runs);
     bb.realtime.publish(CHANGED, {});
   }
 
@@ -184,7 +184,7 @@ export default async function plugin(bb: BbPluginApi) {
         const groups = r.charts ?? autoCharts(observation.metricKeys);
         const charts = await client.fetchCharts(r.wandb, groups, observation.stepKey);
         const history: History = { fetchedAt: nowIso(), charts };
-        await bb.storage.kv.set(`history:${r.id}`, history);
+        store.setHistory(r.id, history);
         chartsStep.set(r.id, step);
       }
     } catch (error) {
@@ -267,7 +267,7 @@ export default async function plugin(bb: BbPluginApi) {
         o.gpusAt = null;
       }
       chartsStep.delete(r.id);
-      void bb.storage.kv.delete(`history:${r.id}`);
+      store.deleteHistory(r.id);
     }
     if (what.process || what.logChanged || what.job) {
       o.sshError = null;
@@ -367,6 +367,16 @@ export default async function plugin(bb: BbPluginApi) {
   async function notify(r: Run) {
     const s = await settings.get();
     const message = r.status === "crashed" ? crashMessage(r) : s.notifyFinished && r.status === "finished" ? finishMessage(r) : null;
+    if (r.stale) {
+      // The end of a run whose stored state was out of date: it may be days old.
+      r.stale = false;
+      if (message && !r.notifiedAt) {
+        r.notifiedAt = nowIso();
+        r.notifyResult = "not sent: the run ended while its stored state was out of date";
+        bb.log.info(`not notified ${r.id} (${r.status}): stale state from the old store`);
+      }
+      return;
+    }
     if (!message || r.notifiedAt) return;
     r.notifiedAt = nowIso();
     r.notifyResult = await sendTelegram(helperPath(s.telegramHelper), message);
@@ -380,6 +390,8 @@ export default async function plugin(bb: BbPluginApi) {
       bb.realtime.publish(CHANGED, {});
       const s = await settings.get();
       const now = Date.now();
+      /** A probe that answered in this cycle, without an error. */
+      const checkedNow = (at: string | null, error: string | null) => at !== null && error === null && Date.parse(at) >= now;
       const active = runs.filter(
         // Explicit ids include archived and finished runs.
         (r) => (ids ? ids.includes(r.id) : !r.archived && (!TERMINAL.has(r.status) || (r.status === "crashed" && !r.notifiedAt))),
@@ -402,7 +414,8 @@ export default async function plugin(bb: BbPluginApi) {
           !r.wandb ||
           r.observed.wandbError !== null ||
           r.status === "preparing" ||
-          ((wb === "crashed" || wb === "failed" || wb === "killed") && !r.notifiedAt);
+          // The log error line of a crash, for its notification; a stale end sends none.
+          ((wb === "crashed" || wb === "failed" || wb === "killed") && !r.notifiedAt && !r.stale);
         const due = force || now - (lastSsh.get(r.id) ?? 0) >= s.sshPollSeconds * 1000;
         return needed && due;
       });
@@ -450,6 +463,9 @@ export default async function plugin(bb: BbPluginApi) {
         r.warnings = TERMINAL.has(r.status) ? [] : overLimit ? [...resolved.warnings, overLimit] : resolved.warnings;
         r.updatedAt = nowIso();
         if (TERMINAL.has(r.status)) await notify(r);
+        else if (r.stale && (checkedNow(r.observed.wandbCheckedAt, r.observed.wandbError) || checkedNow(r.observed.sshCheckedAt, r.observed.sshError))) {
+          r.stale = false; // seen alive: its end is news again
+        }
       }
       lastCycleAt = nowIso();
       await bb.storage.kv.set("lastCycleAt", lastCycleAt);
@@ -576,6 +592,7 @@ export default async function plugin(bb: BbPluginApi) {
       notifyResult: null,
       archived: false,
       observed: emptyObserved(),
+      stale: false,
     };
     applyFields(probeRun, f);
     // Re-registering the same wandb run or Slurm job updates it instead.
@@ -597,11 +614,7 @@ export default async function plugin(bb: BbPluginApi) {
   // --- RPC -----------------------------------------------------------------
   bb.rpc.register(rpcContract, {
     snapshot: () => snapshot(),
-    history: async ({ id }) => {
-      const raw = await bb.storage.kv.get<unknown>(`history:${id}`);
-      const parsed = historySchema.safeParse(raw);
-      return parsed.success ? parsed.data : null;
-    },
+    history: async ({ id }) => store.history(id),
     refresh: async ({ id }) => {
       void checkNow(id ? [id] : runs.filter((r) => !r.archived && !TERMINAL.has(r.status)).map((r) => r.id), true);
       return snapshot();
@@ -619,7 +632,7 @@ export default async function plugin(bb: BbPluginApi) {
       const r = find(id);
       if (r) {
         runs.splice(runs.indexOf(r), 1);
-        await bb.storage.kv.delete(`history:${r.id}`);
+        store.deleteHistory(r.id);
         await save();
       }
       return snapshot();
@@ -747,6 +760,7 @@ export default async function plugin(bb: BbPluginApi) {
             if (options.status) {
               const reason = options.reason ?? "set by hand";
               setStatus(r, options.status, reason);
+              r.stale = false;
               // Earlier observations describe the old attempt.
               resetObservations(r, { process: true, job: true });
               r.observeSince = nowIso();
@@ -825,7 +839,7 @@ export default async function plugin(bb: BbPluginApi) {
           async run({ positionals }) {
             const r = mustFind(positionals.id);
             runs.splice(runs.indexOf(r), 1);
-            await bb.storage.kv.delete(`history:${r.id}`);
+            store.deleteHistory(r.id);
             await save();
             return { exitCode: 0, stdout: `Removed ${r.id}` };
           },

@@ -15,5 +15,9 @@ script-only health monitor for them.
   line). SSH follows GPU Monitor's ZIH-safe policy and shares its masters.
 - On a crash, one Telegram message through
   `$AGENTS_HOME/clis/send-telegram` (telegram-notification skill format).
+- Storage: one row per run and per chart history in the plugin's SQLite
+  database (`src/store.ts`). The single KV value `runs` of the first version
+  is moved there on start; it had hit the 256 KB KV limit. Each stored run is
+  capped (`boundRun` in `src/model.ts`).
 
 Development: `npm install`, `npx vitest run`, `bb plugin build`, `bb plugin install .`.
