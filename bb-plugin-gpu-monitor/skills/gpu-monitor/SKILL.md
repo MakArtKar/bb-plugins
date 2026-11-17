@@ -1,9 +1,70 @@
 ---
 name: gpu-monitor
-description: Read GPU host and Slurm job status collected by the GPU Monitor plugin (availability, job ETAs, per-GPU utilization). Use when the user asks about GPU usage, running or pending cluster jobs, or whether a GPU machine is up; also for adding or removing monitored hosts.
+description: Read GPU host, Slurm job and node status collected by the GPU Monitor plugin, and take cluster nodes through it - the node board (`bb gpu-monitor nodes`) replaces `squeue` and `nvidia-smi` over ssh, `reserve` a node before you launch on it, `release` it after, `wait` when none is free. Use before you launch or move a run on a cluster node, when the user asks about GPU usage, running or pending cluster jobs, free nodes, or whether a GPU machine is up; also for adding or removing monitored hosts.
 ---
 
 # GPU Monitor
+
+## Nodes: find one, reserve it, wait for one
+
+Holder jobs of the monitored accounts keep nodes allocated, and several
+threads share them. The plugin is the one place that knows which node is
+free. Do not run `squeue` or `nvidia-smi` over ssh to find out; read the board.
+
+1. `bb gpu-monitor nodes --free [--kind a100|h100]` lists the nodes you may
+   take. Without `--free` it lists every node: GPUs seen/allocated, health,
+   who uses it, reservation, holder job and its time left. `--json` gives the
+   fields (`health`, `busy`, `free`, `holderEndsAt`, `processes`, ...).
+2. `bb gpu-monitor reserve <node> [--hours N] [--note "what runs"]` before you
+   launch. Exit code 1: another thread holds the node (the message names it
+   and since when); take another node. Default 12 h; run it again to extend.
+3. Launch through the ssh alias printed as `on <alias>` (the holder account).
+4. `bb gpu-monitor release <node>` when the run has ended or moved away.
+
+No free node: queue for one, then end your turn. Do not poll and do not sleep.
+
+```
+bb gpu-monitor wait --gpus 8 [--kind a100|h100] [--hosts alias,alias] [--min-hours N] --note "what to start"
+```
+
+When a node frees up, the plugin reserves it for your thread for 30 min and
+sends the thread one message:
+
+```
+[gpu-monitor] <node> (<gpus>, holder <job> on <alias>, <time> left) is free and reserved for you for 30 min. <note>
+```
+
+Launch then, and run `bb gpu-monitor reserve <node> --hours N` to keep the
+node longer. `bb gpu-monitor queue` lists the waiting threads;
+`bb gpu-monitor unwait <id>` leaves the queue.
+
+What the board says:
+
+- health `ok`; `degraded` (fewer GPUs visible than allocated, or nvidia-smi
+  reports errors or hangs): do not launch there, and move a run that is on
+  it; `unknown` (the node could not be read).
+- busy `idle`; `ours` (GPU processes of the holder account); `foreign` (other
+  users, or GPU load or memory without a visible process); `unknown`.
+- `FREE`: fresh data, health ok, idle in two polls at least
+  `idleConfirmMinutes` (4) apart, not reserved. Only these are handed out.
+- `STALE`: the host is unreachable or was not polled lately; a stale node is
+  never free. Look at `bb gpu-monitor status`: when the host is `PAUSED` or
+  shows `background off`, tell the user the reason; otherwise
+  `bb gpu-monitor refresh <alias>` reads it again.
+- `ENDS SOON`: the holder job ends within `holderWarnHours` (6).
+
+Rules:
+
+- A reservation ends after `--hours`. Past that it is kept while the node
+  still runs GPU processes of the holder account, or cannot be read; the
+  first poll that reads the node without them drops it.
+  `bb gpu-monitor reservations` lists them.
+- `release` and `unwait` act on your own entries. `--force` overrides; use it
+  only when the other thread is gone. Outside a thread they act on any.
+- `--thread <thr_id>` acts for another thread; the default is your thread.
+- The plugin never cancels or submits jobs.
+
+## Polling
 
 The plugin polls the monitored hosts over SSH only on request: the Refresh
 button on the GPUs page (all hosts), the refresh button on one host card,
@@ -31,6 +92,12 @@ information, and refresh only when the user wants current data.
 - `bb gpu-monitor resume [<HostName>...]` — lift paused servers before their
   retry time. Use it only after the cause is gone (see below).
 - Add `--json` for the full structured snapshot.
+- Node board (see above; none of them opens an SSH connection):
+  `nodes [--free] [--kind K] [--json]`,
+  `reserve <node> [--thread T] [--note "..."] [--hours N]`,
+  `release <node> [--force]`, `reservations [--json]`,
+  `wait --gpus N [--kind K] [--hosts a,b] [--min-hours N] [--note "..."] [--thread T]`,
+  `queue [--json]`, `unwait <id> [--force]`.
 
 ## Add or remove a host
 
@@ -97,6 +164,23 @@ nothing, so neither announces jobs. `bb gpu-monitor notify-test` sends one sampl
 message marked TEST. Turn it off with
 `bb plugin config gpu-monitor set notifyJobStarts false`.
 
+## Alerts
+
+With the setting `alerts` on (default), the plugin sends one Telegram message
+per event, and at most one per `alertCooldownHours` (6) for the same node,
+job or host:
+
+- A node of a holder job became `degraded`: the message names the node, the
+  holder job, the alias and what was seen. The thread that reserved the node
+  gets a `[gpu-monitor]` message too. Nothing is cancelled.
+- A holder job ends within `holderWarnHours` (6) while GPU processes still
+  run on its nodes.
+- A host stayed unreachable for `downAlertMinutes` (20), with the reason the
+  monitor has; one more message when it answers again. Hosts that are
+  already down when alerts first run are not announced; their recovery is.
+
+Queue hand-off messages are not alerts; `alerts` does not turn them off.
+
 ## What runs in a job
 
 For every running job the status shows:
@@ -134,5 +218,10 @@ polling on battery.
 interval (minimum 2; 0 removes the option).
 `bb plugin config gpu-monitor set mountPaths /data/horse,/data/cat,/data/quokka`
 — filesystems to check.
+`bb plugin config gpu-monitor set alerts false` — no alerts.
+`holderWarnHours` (6), `downAlertMinutes` (20), `alertCooldownHours` (6) —
+alert thresholds, set the same way.
+`idleConfirmMinutes` (4) — a node is free only after two idle polls this far
+apart; 0 frees it at the first idle poll.
 
 `bb plugin config gpu-monitor set sshConfigPath ~/.ssh/config` — config to scan.

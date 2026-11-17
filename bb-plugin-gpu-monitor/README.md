@@ -34,3 +34,70 @@ SSH connections are multiplexed per alias and per compute node and kept for
 polled one after another. A `PerSourcePenalties` refusal from ZIH sshd pauses
 that server for 10 min; other failures back off exponentially. See
 `skills/gpu-monitor/SKILL.md`.
+
+## Node board
+
+The "Nodes" view of the page and `bb gpu-monitor nodes` show one list of the
+nodes held by running jobs of every monitored account, built from the same
+polls (no extra SSH connections):
+
+- GPUs seen and allocated, per-GPU utilization and memory, and the GPU
+  processes of every user with their owner.
+- `health`: `ok`, `degraded` (fewer GPUs visible than allocated, nvidia-smi
+  error text or error values, or no answer from nvidia-smi within 20 s on
+  the node), `unknown` (the node was not read).
+- `busy`: `idle`, `ours` (GPU processes of the account that holds the node),
+  `foreign` (other users, or GPU load or more than 2.5 GB of GPU memory
+  without a visible process), `unknown` (no process list; always so on plain
+  machines, where processes are not read).
+- The holder job, when it ends (`holderEndsAt`), and a flag when that is
+  within `holderWarnHours` (6).
+- `free`: data younger than about two background intervals, health `ok`,
+  idle in two polls at least `idleConfirmMinutes` (4) apart, not reserved.
+
+Agents take nodes through the plugin instead of asking the cluster:
+
+| Command | What it does |
+|---|---|
+| `bb gpu-monitor nodes [--free] [--kind a100\|h100] [--json]` | Print the board. |
+| `bb gpu-monitor reserve <node> [--thread <thr_id>] [--note "..."] [--hours N]` | Reserve a node for a thread (default: the calling thread, 12 h). Exit code 1 with the holder and the start time when another thread holds it. |
+| `bb gpu-monitor release <node> [--force]` | Give the node back. |
+| `bb gpu-monitor reservations [--json]` | List reservations. |
+| `bb gpu-monitor wait --gpus N [--kind ...] [--hosts alias,alias] [--min-hours N] [--note "..."] [--thread <thr_id>]` | Queue for a node. |
+| `bb gpu-monitor queue [--json]`, `bb gpu-monitor unwait <id>` | List the queue, leave it. |
+
+A reservation ends after its hours. Past that it is kept while the node still
+runs GPU processes of the holder account (the node cannot tell threads
+apart), and while the node cannot be read; the first poll that reads the
+node without such processes, or finds that no job holds it any more, drops
+it. After every poll the plugin gives each free node to the first waiting
+thread it fits: it reserves the node for 30 min, sends that thread one
+message
+(`[gpu-monitor] <node> (...) is free and reserved for you for 30 min. <note>`)
+and removes the entry. A message that cannot be delivered is tried again
+after 5 min, three times in all.
+
+## Alerts
+
+With the setting `alerts` on, the plugin sends one Telegram message per event
+through `~/.agents/clis/send-telegram`, at most one per `alertCooldownHours`
+(6) for the same node, job or host:
+
+- a node of a holder job became degraded (the thread that reserved it gets a
+  message too; nothing is cancelled);
+- a holder job ends within `holderWarnHours` while GPU processes run on its
+  nodes;
+- a host stayed unreachable for `downAlertMinutes` (20), and once more when
+  it answers again. Hosts that are already down when alerts first run are
+  taken as known.
+
+## Development
+
+```sh
+npm install
+npx vitest run       # unit tests; ssh, Telegram and the bb SDK are faked
+bb plugin build .
+```
+
+The node board logic is in `src/` (`board.ts`, `reservations.ts`, `queue.ts`,
+`alerts.ts`, `noderead.ts`); `server.ts` polls, stores and wires it.
