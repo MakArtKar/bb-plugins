@@ -15,6 +15,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-health](bb-plugin-health) | Health page with dashboards and goals for sleep, bedtime, weight and nutrition, filled in through a diary thread. |
 | [bb-plugin-chat-math](bb-plugin-chat-math) | Renders inline LaTeX (`$...$`) in thread messages with KaTeX. |
 | [bb-plugin-pdf-viewer](bb-plugin-pdf-viewer) | Opens PDF files with pages that scroll on phones and tablets. Replaces the built-in PDF preview. |
+| [bb-plugin-clean-answers](bb-plugin-clean-answers) | Shows the agent's answers rewritten in plainer language by a cheap Claude model. A checkbox in the thread header switches between the rewrite and the original. |
 
 ## Install
 

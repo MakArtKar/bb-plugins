@@ -1,0 +1,4 @@
+/* The original message stays in the DOM for React; its rewrite follows it. */
+[data-bb-clean-answers-hidden] {
+  display: none !important;
+}
