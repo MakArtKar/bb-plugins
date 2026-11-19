@@ -23,6 +23,11 @@ cat >/dev/null
 target="\${@: -2:1}"
 if [ "$last" = "bash -s" ]; then file="$FAKE_SSH_DIR/$target.collect"; else file="$FAKE_SSH_DIR/node-$target.out"; fi
 echo "$target" >>"$FAKE_SSH_DIR/calls.log"
+# An account with a <alias>.denied file: the server refuses its key.
+if [ "$last" = "bash -s" ] && [ -f "$FAKE_SSH_DIR/$target.denied" ]; then
+  echo "$target@login: Permission denied (publickey,gssapi-keyex,gssapi-with-mic)." >&2
+  exit 255
+fi
 # A node with an exec-<node> directory runs the real node command here, with
 # the nvidia-smi of that directory first on PATH.
 if [ "$last" != "bash -s" ] && [ -d "$FAKE_SSH_DIR/exec-$target" ]; then
@@ -312,6 +317,34 @@ describe("node board", () => {
     expect(view.nodes.find((entry) => entry.node === "i8037")!.reservation).toMatchObject({ threadId: "thr_a", note: "dflash" });
     expect(view.queue).toHaveLength(1);
     expect(view.threadTitles).toEqual({ thr_a: "Title of thr_a", thr_b: "Title of thr_b" });
+  });
+});
+
+describe("account problems", () => {
+  it("pauses only the account whose key the server refuses; the other account on that server keeps being polled", async () => {
+    const t = setup();
+    // alpha-egor comes first in the config and shares the server with alpha-ivan.
+    writeFileSync(join(t.dir, "alpha-egor.denied"), "");
+    await plugin(t.bb);
+    await t.cli(["refresh"]);
+    let status = (await t.cli(["status"])).stdout;
+    expect(status).toMatch(/alpha-egor \[unknown\] PAUSED — login as alpha-egor refused: the server does not accept this account's key/);
+    expect(status).toContain("run `bb gpu-monitor resume alpha-egor`");
+    expect(status).toMatch(/alpha-ivan \[cluster\] up/);
+
+    // The next refresh leaves the refused account alone and polls the other one.
+    await t.cli(["refresh"]);
+    const calls = readFileSync(join(t.dir, "calls.log"), "utf8").trim().split("\n");
+    expect(calls.filter((call) => call === "alpha-egor")).toHaveLength(1);
+    expect(calls.filter((call) => call === "alpha-ivan")).toHaveLength(2);
+    expect((await t.cli(["status"])).stdout).toMatch(/alpha-ivan \[cluster\] up/);
+
+    // The key is fixed: resume lifts the pause.
+    rmSync(join(t.dir, "alpha-egor.denied"));
+    await t.cli(["resume", "alpha-egor"]);
+    await t.cli(["refresh"]);
+    status = (await t.cli(["status"])).stdout;
+    expect(status).toMatch(/alpha-egor \[cluster\] up/);
   });
 });
 

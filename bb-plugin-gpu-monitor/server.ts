@@ -357,13 +357,23 @@ const isAuthHang = (stderr: string) =>
   !/Authenticated to \S+ \((via proxy|\[)/.test(stderr) &&
   /timed out/.test(stderr);
 
+/**
+ * The server refused every key of this account: sshd's final
+ * `user@host: Permission denied (publickey,...)`. An account problem (key
+ * removed from authorized_keys, account locked or expired): the other
+ * accounts on the same server still log in.
+ */
+const isKeyRefused = (stderr: string) =>
+  /Permission denied \((?:publickey|gssapi|keyboard-interactive|password|hostbased)|Too many authentication failures/.test(stderr) &&
+  !/Authenticated to \S+ \((via proxy|\[)/.test(stderr);
+
 /** sshd PerSourcePenalties refusal: `kex_exchange_identification: banner line 0: Not allowed at this time`. */
 const PENALTY = /Not allowed at this time/i;
 /** OpenSSH lifts a PerSourcePenalties block after at most 10 minutes. */
 const PENALTY_MS = 10 * 60_000;
 
 // ssh's generic trailer hides the real cause on the line above it.
-const NOISE = [/^debug\d?:/, /^Connection closed by UNKNOWN port/, /^Connection to UNKNOWN port \d+ timed out/, /^Pseudo-terminal will not be allocated/, /^Warning: Permanently added/];
+const NOISE = [/^debug\d?:/, /^Connection closed by UNKNOWN port/, /^Connection to UNKNOWN port \d+ timed out/, /^Pseudo-terminal will not be allocated/, /^Warning: Permanently added/, /^No Kerberos credentials available/];
 
 const lastLines = (text: string) => {
   const lines = text.trim().split("\n").map((line) => line.trim()).filter(Boolean);
@@ -1014,10 +1024,19 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.info(`poll ${alias} interrupted by sleep or missing network; not counted`);
       return "local";
     }
-    const authHung = noOutput && isAuthHang(result.stderr);
-    if (authHung) {
-      // Each hung login is an abandoned connection that ZIH sshd charges to
-      // the shared source address, so back off this account for a long time.
+    // A login that hangs at the key check, or a key the server refuses, is a
+    // problem of this account only: pause the alias, not the server, so the
+    // other accounts on the same server keep being polled. Each hung or
+    // refused login also counts against the shared source address in ZIH
+    // sshd, so back off this account for a long time.
+    const accountProblem = !noOutput
+      ? null
+      : isAuthHang(result.stderr)
+        ? "hang"
+        : isKeyRefused(result.stderr)
+          ? "refused"
+          : null;
+    if (accountProblem) {
       const key = `alias:${alias}`;
       const count = (failures.get(key) ?? 0) + 1;
       failures.set(key, count);
@@ -1026,11 +1045,16 @@ export default async function plugin(bb: BbPluginApi) {
       const gate: Gate = {
         until,
         kind: "auth",
-        message: `login as ${user} hangs after the key is offered (ZIH cannot read this account's home or authorized_keys; other accounts are not affected) — paused until ${clock(until)}`,
+        message:
+          accountProblem === "hang"
+            ? `login as ${user} hangs after the key is offered (ZIH cannot read this account's home or authorized_keys; other accounts are not affected) — paused until ${clock(until)}`
+            : `login as ${user} refused: the server does not accept this account's key (Permission denied; other accounts are not affected). After the key is fixed, run \`bb gpu-monitor resume ${alias}\` — paused until ${clock(until)}`,
       };
       gates.set(key, gate);
       await saveGates();
-      bb.log.warn(`${alias}: login hangs at key check; paused until ${clock(until)}`);
+      bb.log.warn(
+        `${alias}: ${accountProblem === "hang" ? "login hangs at key check" : "key refused"}; paused until ${clock(until)}`,
+      );
       markPaused(alias, gate);
       return "auth";
     }
@@ -1061,7 +1085,9 @@ export default async function plugin(bb: BbPluginApi) {
       return "failed";
     }
     const aliasKey = `alias:${alias}`;
-    if (failures.delete(hostName) || failures.delete(aliasKey) || gates.has(hostName) || gates.has(aliasKey)) {
+    // Both counters go: `||` would skip the alias counter after a server one.
+    const hadFailures = [failures.delete(hostName), failures.delete(aliasKey)].some(Boolean);
+    if (hadFailures || gates.has(hostName) || gates.has(aliasKey)) {
       gates.delete(hostName);
       gates.delete(aliasKey);
       await saveGates();

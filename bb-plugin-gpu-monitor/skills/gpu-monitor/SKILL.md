@@ -144,6 +144,10 @@ reaches ZIH from the same address. The plugin therefore:
 - when a login hangs after the key offer (the account's home or
   authorized_keys is unreadable at ZIH), pauses only that alias: 30 min,
   doubling up to 4 h. Other accounts on the same server keep working.
+- when the server refuses the account's key (`Permission denied
+  (publickey,...)`: key removed, account locked or expired), pauses only
+  that alias the same way. After the key is fixed, run
+  `bb gpu-monitor resume <alias>`; a plain refresh keeps the pause.
 - when a login on a compute node hangs the same way (typically a hung
   `/home` on that node), skips that node for 30 min, doubling up to 4 h. Its
   abandoned logins would be charged to the login node's address, which all

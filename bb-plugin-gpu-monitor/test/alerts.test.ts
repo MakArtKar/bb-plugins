@@ -207,7 +207,11 @@ describe("unreachable host alert", () => {
     expect(classifyDownReason("connection timed out at step: Connecting to login2")).toBe("VPN/DNS");
     expect(classifyDownReason("login as x hangs after the key is offered (ZIH cannot read this account's home)")).toBe("login hang");
     expect(classifyDownReason('Authenticated to login2 ([172.24.68.47]:22) using "publickey".')).toBe("closed after login");
-    expect(classifyDownReason("Permission denied (publickey).")).toBe("other");
+    expect(classifyDownReason("u@login2: Permission denied (publickey,gssapi-keyex).")).toBe("key refused");
+    expect(classifyDownReason("login as u refused: the server does not accept this account's key (Permission denied)")).toBe(
+      "key refused",
+    );
+    expect(classifyDownReason("bash: /x: Permission denied")).toBe("other");
     expect(classifyDownReason(null)).toBe("other");
   });
 });

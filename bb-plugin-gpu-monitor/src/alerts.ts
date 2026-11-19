@@ -51,6 +51,7 @@ export function classifyDownReason(error: string | null): string {
   if (/maintenance|wartung/i.test(text)) return "maintenance";
   if (/^squeue:|slurmctld|Slurm controller/i.test(text)) return "hung controller";
   if (/hangs after the key is offered/i.test(text)) return "login hang";
+  if (/does not accept this account's key|Permission denied \(publickey/i.test(text)) return "key refused";
   if (/Authenticated to \S+/.test(text)) return "closed after login";
   if (
     /Could not resolve hostname|Name or service not known|name resolution|Network is unreachable|No route to host|timed out|Connection refused/i.test(
