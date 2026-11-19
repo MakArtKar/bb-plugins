@@ -1,6 +1,10 @@
 # GPU Monitor: processes of the caller's Slurm jobs on this node, as trees per
 # job step. Prints: PROC job step depth count pid age_s gpu_MiB descendants cwd cmd
-import os, re, subprocess, time
+# For the node board it also prints every GPU compute process on the GPUs this
+# session sees, of any user: GPUAPP pid owner mine gpu_MiB job cmd, and then
+# "GPUAPPS ok" when nvidia-smi listed them, or "GPUAPPS error <why>" (without
+# "ok" the list is not trusted).
+import os, pwd, re, subprocess, time
 uid, me = os.getuid(), os.getpid()
 hz = os.sysconf("SC_CLK_TCK")
 uptime = float(open("/proc/uptime").read().split()[0])
@@ -68,16 +72,41 @@ for d in os.listdir("/proc"):
         cwd = "?"
     procs[pid] = dict(job=job, step=step, ppid=st[0], age=max(0, int(uptime - st[1] / hz)), comm=comm,
                       cmd=re.sub(r"\s+", " ", cmd)[:400], cwd=cwd, kids=[])
-gpu = {}
+gpu, apps_error = {}, ""
 try:
-    out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                         capture_output=True, text=True, timeout=20).stdout
-    for line in out.splitlines():
+    # stdout/stderr pipes and universal_newlines: also valid on Python 3.6.
+    res = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
+    for line in res.stdout.splitlines():
         p, _, mem = line.partition(",")
         if p.strip().isdigit():
-            gpu[int(p)] = gpu.get(int(p), 0) + int(float(mem.strip() or 0))
-except Exception:
-    pass
+            try:
+                used = int(float(mem.strip() or 0))
+            except ValueError:  # "[N/A]": the process is there, its memory is not reported
+                used = 0
+            gpu[int(p)] = gpu.get(int(p), 0) + used
+    if res.returncode != 0:
+        apps_error = "nvidia-smi exit code %d %s" % (res.returncode, " ".join((res.stderr or res.stdout).split())[:120])
+except Exception as e:
+    apps_error = "%s: %s" % (type(e).__name__, " ".join(str(e).split())[:120])
+# A process that the node hides from us (hidepid) or that just exited has owner "?".
+for pid in sorted(gpu):
+    owner, mine, job, cmd = "?", 0, "-", ""
+    try:
+        owner_uid = os.stat(f"/proc/{pid}").st_uid
+        mine = int(owner_uid == uid)
+        try:
+            owner = pwd.getpwuid(owner_uid).pw_name
+        except Exception:
+            owner = str(owner_uid)
+        m = re.search(r"job_(\d+)", read(f"/proc/{pid}/cgroup") or "")
+        job = m.group(1) if m else "-"
+        raw = read(f"/proc/{pid}/cmdline", True) or b""
+        cmd = re.sub(r"\s+", " ", raw.replace(b"\0", b" ").decode("utf-8", "replace")).strip()[:200]
+    except Exception:
+        pass
+    print("GPUAPP", pid, owner, mine, gpu[pid], job, cmd, sep="\t")
+print("GPUAPPS", "error" if apps_error else "ok", apps_error.strip(), sep="\t")
 roots = []
 for pid, p in procs.items():
     parent = procs.get(p["ppid"])

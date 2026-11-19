@@ -23,8 +23,24 @@ gpu_lines() { # $1 = jobid label; reads nvidia-smi CSV on stdin
 
 if command -v squeue >/dev/null 2>&1; then
   echo "MODE	cluster"
-  jobs=$(squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b|%o|%Z" 2>&1) || {
-    echo "ERR	-	squeue: $jobs"; exit 0; }
+  # A hung slurmctld makes squeue wait without end; report it before the
+  # plugin's 90 s ssh timeout hides the cause.
+  jobs=$(timeout 40 squeue --me -h -o "%i|%T|%j|%P|%D|%N|%M|%l|%L|%S|%e|%r|%b|%o|%Z" 2>&1); rc=$?
+  if [ "$rc" = 124 ]; then
+    # sacct asks slurmdbd, which often still answers: list the jobs from it
+    # so the node GPUs can still be read. Same fields as the squeue format.
+    jobs=$(timeout 20 sacct -X -n -P -s R,PD -o JobID,State,JobName,Partition,NNodes,NodeList,Elapsed,Timelimit,Start,End,Reason,AllocTRES,WorkDir 2>/dev/null |
+      awk -F'|' -v OFS='|' '{
+        if ($6 == "None assigned") $6 = ""
+        g = ""; if (match($12, /gres\/gpu=[0-9]+/)) { n = substr($12, RSTART + 9, RLENGTH - 9); g = "gres/gpu:" (($5 > 0) ? int(n / $5) : n) }
+        print $1, $2, $3, $4, $5, $6, $7, $8, "", $9, $10, $11, g, "", $13 }')
+    if [ -z "$jobs" ]; then
+      echo "ERR	-	squeue: no answer from the Slurm controller in 40 s (slurmctld is down or overloaded)"; exit 0
+    fi
+    echo "ERR	-	squeue: no answer from the Slurm controller in 40 s (slurmctld is down or overloaded) — jobs listed from sacct"
+  elif [ "$rc" != 0 ]; then
+    echo "ERR	-	squeue: $jobs"; exit 0
+  fi
   [ -z "$jobs" ] && exit 0
   echo "$jobs" | tr '|' '\t' | sed 's/^/JOB\t/'
   # Node GPUs are read by the plugin over `ssh -J <login> <node>`: that
