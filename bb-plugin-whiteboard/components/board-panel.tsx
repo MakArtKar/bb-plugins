@@ -55,18 +55,26 @@ export function BoardPanel({ threadId, params }: PluginThreadPanelProps) {
 
   const current = selected && boards?.includes(selected) ? selected : (boards?.[0] ?? null);
 
+  // window.prompt() does nothing in Electron, so the name is typed inline.
+  const [newName, setNewName] = useState<string | null>(null);
+
   const create = async () => {
-    if (!workspace) return;
-    const name = window.prompt("Board name", "board");
-    if (!name) return;
-    const relative = `boards/${slug(name)}.excalidraw`;
+    if (!workspace || newName === null) return;
+    const relative = `boards/${slug(newName)}.excalidraw`;
+    if (boards?.includes(relative)) {
+      setNewName(null);
+      setSelected(relative);
+      return;
+    }
     const location: BoardLocation = { hostId: workspace.hostId, path: `${workspace.path}/${relative}`, rootPath: workspace.path };
     try {
-      await writeBoard(sdk, location, EMPTY_BOARD, null);
+      const saved = await writeBoard(sdk, location, EMPTY_BOARD, null);
+      if (saved.outcome === "conflict") throw new Error(`${relative} already exists.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       return;
     }
+    setNewName(null);
     setSelected(relative);
     await refresh();
   };
@@ -90,9 +98,37 @@ export function BoardPanel({ threadId, params }: PluginThreadPanelProps) {
             </option>
           ))}
         </select>
-        <button type="button" className="rounded border px-2 py-1 hover:bg-accent" onClick={() => void create()} disabled={!workspace}>
-          New board
-        </button>
+        {newName === null ? (
+          <button type="button" className="rounded border px-2 py-1 hover:bg-accent" onClick={() => setNewName("board")} disabled={!workspace}>
+            New board
+          </button>
+        ) : (
+          <form
+            className="flex items-center gap-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void create();
+            }}
+          >
+            <input
+              autoFocus
+              className="w-32 rounded border bg-background px-1.5 py-1"
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+              onFocus={(event) => event.target.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setNewName(null);
+              }}
+              placeholder="Board name"
+            />
+            <button type="submit" className="rounded border px-2 py-1 hover:bg-accent" disabled={!newName.trim()}>
+              Create
+            </button>
+            <button type="button" className="rounded px-1.5 py-1 text-muted-foreground hover:bg-accent" onClick={() => setNewName(null)}>
+              ✕
+            </button>
+          </form>
+        )}
       </div>
       {error ? <p className="p-3 text-sm text-destructive">{error}</p> : null}
       <div className="min-h-0 flex-1">
