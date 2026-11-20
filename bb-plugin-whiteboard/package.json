@@ -1,0 +1,36 @@
+{
+  "name": "bb-plugin-whiteboard",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.46",
+    "bbPluginSdk": ">=0.6.37"
+  },
+  "bb": {
+    "name": "Whiteboard",
+    "description": "Opens .excalidraw files as editable Excalidraw whiteboards and adds a Whiteboard tab to the thread right panel. Boards are plain files in the workspace, so agents can write them too.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.37",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "postinstall": "node scripts/excalidraw-css.mjs",
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit"
+  }
+}
