@@ -190,10 +190,12 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
             elements: initial.elements as never,
             appState: { ...initial.appState, collaborators: undefined } as never,
             files: initial.files as never,
-            scrollToContent: true,
           }}
           excalidrawAPI={(instance) => {
+            const first = api.current === null;
             api.current = instance as unknown as Api;
+            // Fit the whole board into the panel once it is mounted.
+            if (first) setTimeout(() => api.current?.scrollToContent(undefined, { fitToContent: true }), 50);
           }}
           onChange={onChange as never}
           theme={dark ? "dark" : "light"}
