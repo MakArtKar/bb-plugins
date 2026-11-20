@@ -26,9 +26,10 @@ latest change), and **Revert** (drop all changes, with a confirmation).
   conversation, so it knows why it wrote the reply. Its agent-only context
   holds the current text of the reply (Markdown), the selected fragment, and
   the rules: change only what the user asks, fix only the parts the change
-  makes wrong, no file changes. The fork starts at the reply
-  (`sourceSeqEnd`), or at the thread's end when the provider cannot fork
-  there.
+  makes wrong, no file changes. The user's remark goes with the fork request,
+  so the first turn starts together with the fork. The fork starts at the
+  reply (`sourceSeqEnd`), or at the thread's end when the provider cannot fork
+  there. It uses the thread's provider and model.
 - Only these forks get the agent tool `modify_message_in_place`
   (`bb.agents.configure`). It takes a list of `find`/`replace` edits. Each
   `find` must occur exactly once in the current text (runs of whitespace may
@@ -48,14 +49,6 @@ latest change), and **Revert** (drop all changes, with a confirmation).
   are edits the agent was not told about.
 - Closing the window archives the fork (after its turn ends). An hourly sweep
   archives forks of windows that were never closed.
-
-## Settings
-
-`bb plugin config modify-inplace set <key> <value>`:
-
-| Key | Default | Meaning |
-|---|---|---|
-| `model` | empty | Model for the chat's first turn; empty uses the thread's model. Must be a model of the thread's provider. |
 
 ## Limits
 

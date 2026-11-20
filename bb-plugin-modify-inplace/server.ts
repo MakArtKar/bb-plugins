@@ -129,15 +129,6 @@ interface VersionRow {
 }
 
 export default async function plugin(bb: BbPluginApi) {
-  const settings = bb.settings.define({
-    model: {
-      type: "string",
-      label: "Model for edit chats (empty: the thread's model)",
-      default: "",
-      experimental_schema: z.string().trim().max(100),
-    },
-  });
-
   const db = bb.storage.database();
   bb.storage.migrate(db, [
     `CREATE TABLE sessions (
@@ -263,11 +254,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     async start({ threadId: thread, rowId: rawRow, sourceSeqEnd, selectedText, remark }) {
       const row = keyOf(rawRow);
-      const [found, info, { model }] = await Promise.all([
-        findMessage(thread, row),
-        bb.sdk.threads.get({ threadId: thread }),
-        settings.get(),
-      ]);
+      const [found, info] = await Promise.all([findMessage(thread, row), bb.sdk.threads.get({ threadId: thread })]);
       if (!found) throw new Error("This reply was not found in the thread.");
       if (info.status === "active" && found.turnId !== null && found.turnId === found.latestTurnId) {
         throw new Error("The agent is still writing this reply. Try again when the turn ends.");
@@ -282,6 +269,10 @@ export default async function plugin(bb: BbPluginApi) {
         visibility: "hidden" as const,
         title: "Modify inplace",
         agentContextSeed: [{ type: "text" as const, text: seed, mentions: [], visibility: "agent-only" as const }],
+        // The remark goes with the fork, so its first turn starts with the
+        // thread. A send right after the fork lands while the session is still
+        // being set up, and bb 0.46 leaves such a message queued for good.
+        input: [{ type: "text" as const, text: remark, mentions: [] }],
         pluginMetadata: { sourceThreadId: thread, rowId: row },
       };
       let fork: { id: string };
@@ -292,12 +283,6 @@ export default async function plugin(bb: BbPluginApi) {
         fork = await bb.sdk.threads.fork(request);
       }
       putSession.run(fork.id, thread, row, Date.now());
-      await bb.sdk.threads.send({
-        threadId: fork.id,
-        mode: "auto",
-        input: [{ type: "text", text: remark, mentions: [] }],
-        ...(model ? { model } : {}),
-      });
       return { forkId: fork.id };
     },
 
@@ -351,8 +336,13 @@ export default async function plugin(bb: BbPluginApi) {
         .max(30),
       summary: z.string().trim().min(1).max(300).describe("One short sentence in the user's language: what changed."),
     }),
-    async execute({ edits, summary }, { threadId: fork }) {
-      const session = sessionOf(fork);
+    async execute({ edits, summary }, { threadId: fork, signal }) {
+      let session = sessionOf(fork);
+      // The fork's first turn starts before start() records the session.
+      for (let attempt = 0; !session && attempt < 20 && !signal.aborted; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        session = sessionOf(fork);
+      }
       if (!session) {
         return { content: [{ type: "text", text: "This tool works only in a Modify inplace chat." }], isError: true };
       }
