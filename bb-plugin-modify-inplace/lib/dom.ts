@@ -44,6 +44,21 @@ export function rowKeyOf(element: Element): { threadId: string; rowId: string } 
   return row ? assistantRowKey(row.getAttribute("data-timeline-row-id") ?? "") : null;
 }
 
+/**
+ * Whether `container` already follows `markdown`, past containers of other
+ * plugins (clean-answers, modify-inplace) that bind the same message the same
+ * way. Each plugin insisting that its container be the very next sibling
+ * would make them swap places forever, each move waking the other's
+ * MutationObserver, which freezes the page.
+ */
+function followsMarkdown(markdown: Element, container: Element): boolean {
+  for (let sibling = markdown.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+    if (sibling === container) return true;
+    if (!sibling.hasAttribute("data-bb-plugin")) return false;
+  }
+  return false;
+}
+
 export class MessageBinder {
   /**
    * One container per edited message, kept while the message is off screen:
@@ -92,7 +107,7 @@ export class MessageBinder {
       entry.row = row;
       // Hide before the move, so the original and the edited text never show together.
       this.apply(key.rowId, entry);
-      if (markdown.nextElementSibling !== entry.container) markdown.after(entry.container);
+      if (!followsMarkdown(markdown, entry.container)) markdown.after(entry.container);
     }
     for (const [rowId, entry] of this.entries) {
       if (present.has(rowId)) continue;
