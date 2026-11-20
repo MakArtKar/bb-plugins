@@ -294,7 +294,7 @@ export default async function plugin(bb: BbPluginApi) {
       putSession.run(fork.id, thread, row, Date.now());
       await bb.sdk.threads.send({
         threadId: fork.id,
-        mode: "start",
+        mode: "auto",
         input: [{ type: "text", text: remark, mentions: [] }],
         ...(model ? { model } : {}),
       });
@@ -409,7 +409,9 @@ export default async function plugin(bb: BbPluginApi) {
         },
       ];
     },
-    resolve(itemId) {
+    resolve(rawId) {
+      // The host may pass the namespaced wire id "<provider>:<item>".
+      const itemId = rawId.startsWith(`${MENTION_PROVIDER}:`) ? rawId.slice(MENTION_PROVIDER.length + 1) : rawId;
       try {
         const pending = pendingChanges(itemId);
         const note = buildAgentNote(pending.map(({ change }) => change));

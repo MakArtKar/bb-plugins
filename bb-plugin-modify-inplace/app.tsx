@@ -43,6 +43,8 @@ import "./app.css";
 
 const WINDOW_WIDTH = 440;
 const WINDOW_HEIGHT = 540;
+/** About the height of the window before the chat starts: quote, field, buttons. */
+const COMPOSE_HEIGHT = 300;
 const MARGIN = 8;
 
 function errorText(error: unknown): string {
@@ -316,21 +318,24 @@ function addPill(composer: PluginComposerApi | null, threadId: string, pluginId:
   }
 }
 
-type Placement = { left: number; top: number } | { left: number; bottom: number };
+interface Position {
+  left: number;
+  top: number;
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), Math.max(min, max));
 }
 
-/** Below the selection when the full chat fits there, else above it (growing upward). */
-function place(anchor: Anchor | null, width: number, height: number): Placement {
+/** Below the selection when the window fits there, else above it, else as low as it fits. */
+function place(anchor: Anchor | null, width: number, height: number): Position {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  if (!anchor) return { left: vw - width - 24, bottom: 24 };
+  if (!anchor) return { left: vw - width - 24, top: Math.max(MARGIN, vh - height - 24) };
   const left = clamp(anchor.left, MARGIN, vw - width - MARGIN);
   if (anchor.bottom + MARGIN + height <= vh - MARGIN) return { left, top: anchor.bottom + MARGIN };
-  if (anchor.top - MARGIN - height >= MARGIN) return { left, bottom: vh - anchor.top + MARGIN };
-  return { left, bottom: MARGIN };
+  if (anchor.top - MARGIN - height >= MARGIN) return { left, top: anchor.top - MARGIN - height };
+  return { left, top: Math.max(MARGIN, vh - height - MARGIN) };
 }
 
 function Quote({ text, whole }: { text: string; whole: boolean }) {
@@ -354,7 +359,8 @@ function EditChat({ request }: { request: EditRequest }) {
   const [error, setError] = useState<string | null>(null);
   const width = Math.min(WINDOW_WIDTH, window.innerWidth - 2 * MARGIN);
   const height = Math.min(WINDOW_HEIGHT, window.innerHeight - 2 * MARGIN);
-  const [placement, setPlacement] = useState<Placement>(() => place(request.anchor, width, height));
+  /** Where the user dragged the window; until then it follows the selection. */
+  const [dragged, setDragged] = useState<Position | null>(null);
   const windowRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
   const forkRef = useRef<string | null>(null);
@@ -407,9 +413,8 @@ function EditChat({ request }: { request: EditRequest }) {
   };
   const moveDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!drag.current) return;
-    const rect = windowRef.current?.getBoundingClientRect();
-    const h = rect?.height ?? height;
-    setPlacement({
+    const h = windowRef.current?.getBoundingClientRect().height ?? height;
+    setDragged({
       left: clamp(event.clientX - drag.current.dx, MARGIN, window.innerWidth - width - MARGIN),
       top: clamp(event.clientY - drag.current.dy, MARGIN, window.innerHeight - h - MARGIN),
     });
@@ -418,9 +423,14 @@ function EditChat({ request }: { request: EditRequest }) {
     drag.current = null;
   };
 
+  // The chat is taller than the first form: keep the whole window on screen.
+  const phaseHeight = forkId ? height : COMPOSE_HEIGHT;
+  const position = dragged
+    ? { left: dragged.left, top: clamp(dragged.top, MARGIN, window.innerHeight - phaseHeight - MARGIN) }
+    : place(request.anchor, width, phaseHeight);
   const style = compact
     ? { left: MARGIN, right: MARGIN, bottom: MARGIN, height: forkId ? "70vh" : undefined }
-    : { ...placement, width, height: forkId ? height : undefined };
+    : { ...position, width, height: forkId ? height : undefined };
   const fromThisChat = item !== undefined && item.forkId === forkId && forkId !== null;
 
   return (
