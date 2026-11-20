@@ -70,6 +70,10 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
   const pending = useRef<{ elements: readonly Element[]; appState: unknown; files: unknown } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busy = useRef(false);
+  /** Live elements in the last accepted scene; an empty scene after that is a reset, not an edit. */
+  const liveCount = useRef(0);
+  const fitted = useRef(false);
+  const unmounting = useRef(false);
 
   // Replaces the scene with the file's content, without saving it back.
   const applyRemote = useCallback((text: string, nextSha: string) => {
@@ -81,7 +85,9 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
     const elements = restoreElements(board.elements as never, null);
     target.addFiles(Object.values(board.files));
     target.updateScene({ elements });
-    savedVersion.current = sceneVersion(target.getSceneElementsIncludingDeleted());
+    const scene = target.getSceneElementsIncludingDeleted();
+    savedVersion.current = sceneVersion(scene);
+    liveCount.current = Math.max(liveCount.current, scene.length);
     if (wasEmpty) target.scrollToContent(undefined, { fitToContent: true });
   }, []);
 
@@ -91,11 +97,19 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
     setLoadError(null);
     sha.current = null;
     savedVersion.current = null;
+    liveCount.current = 0;
+    fitted.current = false;
     readBoard(sdk, location)
       .then((snapshot) => {
         if (cancelled) return;
         sha.current = snapshot.sha256;
-        setInitial(parseBoard(snapshot.text));
+        const board = parseBoard(snapshot.text);
+        // The scene Excalidraw builds from initialData has these versions, so
+        // opening a board does not write it back.
+        const restored = restoreElements(board.elements as never, null) as unknown as Element[];
+        savedVersion.current = sceneVersion(restored);
+        liveCount.current = restored.length;
+        setInitial(board);
       })
       .catch((error: unknown) => {
         if (!cancelled) setLoadError(message(error));
@@ -136,11 +150,17 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
 
   const onChange = useCallback(
     (elements: readonly Element[], appState: unknown, files: unknown) => {
-      const version = sceneVersion(elements);
-      if (savedVersion.current === null) {
-        savedVersion.current = version;
-        return;
+      // Excalidraw empties the scene while it unmounts or resets; deleting by
+      // hand keeps the elements with isDeleted, so a truly empty list is never
+      // an edit. Saving it would wipe the file.
+      if (unmounting.current || (elements.length === 0 && liveCount.current > 0)) return;
+      const live = elements.filter((element) => !element.isDeleted).length;
+      if (!fitted.current && live > 0) {
+        fitted.current = true;
+        requestAnimationFrame(() => api.current?.scrollToContent(undefined, { fitToContent: true }));
       }
+      liveCount.current = Math.max(liveCount.current, elements.length);
+      const version = sceneVersion(elements);
       if (version === savedVersion.current) return;
       savedVersion.current = version;
       pending.current = { elements, appState, files };
@@ -170,7 +190,8 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
   // Save what is left when the tab closes.
   useEffect(
     () => () => {
-      if (timer.current) {
+      unmounting.current = true;
+      if (timer.current && pending.current && pending.current.elements.length > 0) {
         clearTimeout(timer.current);
         void flush();
       }
@@ -192,10 +213,7 @@ export function BoardEditor({ location }: { location: BoardLocation }) {
             files: initial.files as never,
           }}
           excalidrawAPI={(instance) => {
-            const first = api.current === null;
             api.current = instance as unknown as Api;
-            // Fit the whole board into the panel once it is mounted.
-            if (first) setTimeout(() => api.current?.scrollToContent(undefined, { fitToContent: true }), 50);
           }}
           onChange={onChange as never}
           theme={dark ? "dark" : "light"}
