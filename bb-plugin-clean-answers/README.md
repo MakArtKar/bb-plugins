@@ -26,6 +26,10 @@ How it works:
   SQLite database, keyed by message. A changed message, model, skill, or
   extra instructions rewrites the message again.
 - Messages of a turn that is still running wait until the thread goes idle.
+- A message edited in place with bb-plugin-modify-inplace is rewritten from
+  its edited text, which the server reads from that plugin (RPC
+  `edited_texts`). After each edit that plugin calls `source_changed`, and the
+  message is rewritten again.
 - Answers shorter than `minChars` characters are left as they are.
 - React owns the message DOM, so the plugin adds a container after each
   message's Markdown and hides the original with an attribute

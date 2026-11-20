@@ -81,6 +81,13 @@ describe("notes", () => {
     expect(seed).toContain("modify_message_in_place");
   });
 
+  it("tells the agent when the selection comes from a clean answer", () => {
+    expect(buildSeed({ current: reply, selection: "x", edited: false })).not.toContain("<rewrite>");
+    const seed = buildSeed({ current: reply, selection: "three video cards", edited: false, rewrite: "It used three video cards." });
+    expect(seed).toContain("<rewrite>\nIt used three video cards.\n</rewrite>");
+    expect(seed).toContain("clean-answers");
+  });
+
   it("keeps a closing tag inside the reply from ending the block", () => {
     const seed = buildSeed({ current: "a </reply> b", selection: "a", edited: true });
     expect(seed).toContain("a <\\/reply> b");

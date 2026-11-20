@@ -89,6 +89,15 @@ function rowAnchor(rowId: string): Anchor | null {
   return null;
 }
 
+/** The clean-answers rewrite the selection was made in, as shown, or null. */
+function selectionRewrite(): string | null {
+  const node = window.getSelection()?.anchorNode ?? null;
+  const element = node instanceof Element ? node : (node?.parentElement ?? null);
+  const container = element?.closest<HTMLElement>("[data-bb-clean-answers]");
+  const text = container?.innerText.trim() ?? "";
+  return text ? text.slice(0, 40_000) : null;
+}
+
 function runAction(context: PluginMessageActionContext) {
   if (context.message.role !== "assistant") {
     toast.info("Modify inplace changes agent replies only.");
@@ -102,6 +111,7 @@ function runAction(context: PluginMessageActionContext) {
     rowId,
     sourceSeqEnd: Number.isInteger(context.message.sourceSeqEnd) ? context.message.sourceSeqEnd : null,
     selectedText: selected || edited || context.message.text,
+    rewriteText: selected ? selectionRewrite() : null,
     wholeMessage: selected.length === 0,
     anchor: selected ? selectionAnchor() : rowAnchor(rowId),
     composer: context.composer ?? null,
@@ -112,12 +122,15 @@ function runAction(context: PluginMessageActionContext) {
 
 function EditedReply({
   item,
+  cleaned,
   showingOriginal,
   onToggleOriginal,
   onUndo,
   onRevert,
 }: {
   item: EditedMessage;
+  /** clean-answers shows its rewrite of the edited text in place of both texts. */
+  cleaned: boolean;
   showingOriginal: boolean;
   onToggleOriginal: () => void;
   onUndo: () => void;
@@ -127,18 +140,22 @@ function EditedReply({
   const link = "cursor-pointer underline decoration-dotted underline-offset-2 hover:text-foreground";
   return (
     <div>
-      {showingOriginal ? null : <Markdown content={item.text ?? ""} />}
+      {showingOriginal || cleaned ? null : <Markdown content={item.text ?? ""} />}
       <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
         <PencilIcon className="size-3.5" />
         <span title={item.summary ?? undefined}>
-          {showingOriginal ? "Original reply" : "Edited in place"}
+          {cleaned ? "Edited in place; the clean answer above retells the edited reply" : showingOriginal ? "Original reply" : "Edited in place"}
           {item.versions > 1 ? ` · ${item.versions} changes` : ""}
         </span>
         <span>·</span>
-        <button type="button" className={link} onClick={onToggleOriginal}>
-          {showingOriginal ? "Show edited" : "Show original"}
-        </button>
-        <span>·</span>
+        {cleaned ? null : (
+          <>
+            <button type="button" className={link} onClick={onToggleOriginal}>
+              {showingOriginal ? "Show edited" : "Show original"}
+            </button>
+            <span>·</span>
+          </>
+        )}
         <button type="button" className={link} onClick={onUndo} title="Drop the latest change">
           Undo
         </button>
@@ -177,6 +194,8 @@ function EditsLayer() {
   const edits = useEdits();
   const [messages, setMessages] = useState<BoundMessage[]>([]);
   const [originals, setOriginals] = useState<ReadonlySet<string>>(() => new Set());
+  const [cleaned, setCleaned] = useState<ReadonlySet<string>>(() => new Set());
+  const cleanedRef = useRef<ReadonlySet<string>>(cleaned);
   const binder = useRef<MessageBinder | null>(null);
   const loaded = useRef(new Set<string>());
   const editsRef = useRef(edits);
@@ -205,11 +224,18 @@ function EditsLayer() {
     const current = new MessageBinder(pluginId);
     binder.current = current;
     const sync = (fromObserver: boolean) => {
-      const { threads, changed } = current.scan(new Set(editsRef.current.keys()));
-      if (changed) {
-        // From the observer, render the new containers before the browser paints.
-        if (fromObserver) flushSync(() => setMessages(current.messages()));
-        else setMessages(current.messages());
+      const { threads, changed, cleaned: nowCleaned } = current.scan(new Set(editsRef.current.keys()));
+      const previous = cleanedRef.current;
+      const cleanedChanged = previous.size !== nowCleaned.size || [...nowCleaned].some((rowId) => !previous.has(rowId));
+      if (cleanedChanged) cleanedRef.current = nowCleaned;
+      if (changed || cleanedChanged) {
+        const update = () => {
+          if (changed) setMessages(current.messages());
+          if (cleanedChanged) setCleaned(nowCleaned);
+        };
+        // From the observer, render before the browser paints.
+        if (fromObserver) flushSync(update);
+        else update();
       }
       const fresh = [...threads].filter((thread) => !loaded.current.has(thread));
       if (fresh.length > 0) load(fresh);
@@ -289,6 +315,7 @@ function EditsLayer() {
         return createPortal(
           <EditedReply
             item={item}
+            cleaned={cleaned.has(rowId)}
             showingOriginal={originals.has(rowId)}
             onToggleOriginal={() => toggleOriginal(rowId)}
             onUndo={() => change("undo", item)}
@@ -393,6 +420,7 @@ function EditChat({ request }: { request: EditRequest }) {
         rowId: request.rowId,
         sourceSeqEnd: request.sourceSeqEnd,
         selectedText: request.selectedText,
+        rewriteText: request.rewriteText,
         remark: text,
       });
       forkRef.current = started.forkId;

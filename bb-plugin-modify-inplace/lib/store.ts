@@ -39,6 +39,8 @@ export interface EditRequest {
   /** The highlighted text, or the whole message from the action bar. */
   selectedText: string;
   wholeMessage: boolean;
+  /** The clean-answers rewrite the selection was made in, as shown, or null. */
+  rewriteText: string | null;
   anchor: Anchor | null;
   /** The composer of the message's thread, for the pill that tells its agent. */
   composer: PluginComposerApi | null;

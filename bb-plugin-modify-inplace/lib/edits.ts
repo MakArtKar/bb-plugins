@@ -125,7 +125,20 @@ function fenced(tag: string, text: string): string {
 }
 
 /** The agent-only context the edit chat's fork starts with. */
-export function buildSeed(input: { current: string; selection: string; edited: boolean }): string {
+export function buildSeed(input: {
+  current: string;
+  selection: string;
+  edited: boolean;
+  /** The plain-language rewrite (clean-answers) the user selected in, if any. */
+  rewrite?: string | null;
+}): string {
+  const rewrite = input.rewrite
+    ? [
+        "The user reads this reply through the clean-answers plugin, which shows a plain-language rewrite of it instead of the reply. The selected fragment is from that rewrite, so find the part of the reply it retells and change the reply; the rewrite is made again from the changed reply. The rewrite as shown:",
+        fenced("rewrite", input.rewrite),
+        "",
+      ]
+    : [];
   return [
     "[Modify inplace] The user selected a fragment of one of your earlier replies in this thread and wants that reply changed in place. Do not write a new answer to the conversation. Change the reply itself with the `modify_message_in_place` tool.",
     "",
@@ -137,6 +150,7 @@ export function buildSeed(input: { current: string; selection: string; edited: b
     "The fragment the user selected, as rendered on screen (Markdown syntax is stripped):",
     fenced("selection", input.selection),
     "",
+    ...rewrite,
     "The user's next message says what to change. Rules:",
     "- Change only what the user asks for. Keep every other part of the reply exactly as it is: wording, formatting, language, and structure.",
     "- If the change makes another part of the reply wrong or inconsistent, fix that part too, and only that part.",

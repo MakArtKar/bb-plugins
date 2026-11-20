@@ -47,6 +47,13 @@ latest change), and **Revert** (drop all changes, with a confirmation).
   thread's agent continues from the edited text. Remove the pill if the agent
   does not need to know. You can also add it from the `@` menu while there
   are edits the agent was not told about.
+- With clean answers on, the clean answer retells the edited text: after each
+  change, Undo, or Revert this plugin asks clean-answers (RPC
+  `source_changed`) to rewrite the reply again, and clean-answers reads the
+  edited text from this plugin (RPC `edited_texts`). While the clean answer
+  shows, only the "Edited in place" line with Undo and Revert shows under it.
+  A fragment selected in a clean answer goes to the agent with the clean
+  answer, so it finds the part of the reply that the fragment retells.
 - Closing the window archives the fork (after its turn ends). An hourly sweep
   archives forks of windows that were never closed.
 
@@ -58,8 +65,6 @@ latest change), and **Revert** (drop all changes, with a confirmation).
   thread's full context. In a long thread with a large model, expect several
   seconds to a minute before the first edit.
 - The same reply open in two panes shows the edited text in one of them.
-- With clean-answers on, a reply shows both the clean answer and the edited
-  text.
 
 ## Build
 

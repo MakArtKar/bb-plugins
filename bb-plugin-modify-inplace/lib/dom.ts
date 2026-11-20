@@ -12,6 +12,8 @@ import { assistantRowKey } from "./edits";
 export const CONTAINER_ATTR = "data-bb-modify-inplace";
 /** Hides an original message while its edited text is shown. */
 export const HIDDEN_ATTR = "data-bb-modify-inplace-hidden";
+/** clean-answers hides an original with this while its rewrite shows in its place. */
+export const CLEAN_HIDDEN_ATTR = "data-bb-clean-answers-hidden";
 /** Marks the edit chat window; its own timeline is not bound. */
 export const WINDOW_ATTR = "data-bb-modify-inplace-window";
 
@@ -75,9 +77,11 @@ export class MessageBinder {
    * Binds every message in `edited` that is on screen. Returns the threads
    * seen on the page and whether containers were created or dropped.
    */
-  scan(edited: ReadonlySet<string>): { threads: Set<string>; changed: boolean } {
+  scan(edited: ReadonlySet<string>): { threads: Set<string>; changed: boolean; cleaned: Set<string> } {
     let changed = false;
     const threads = new Set<string>();
+    /** Edited messages that clean-answers shows as its rewrite of the edited text. */
+    const cleaned = new Set<string>();
     const present = new Set<string>();
     for (const row of document.querySelectorAll(ROW_SELECTOR)) {
       if (row.closest(`[${WINDOW_ATTR}]`)) continue;
@@ -89,6 +93,7 @@ export class MessageBinder {
       const markdown = originalMarkdown(row);
       if (!markdown) continue;
       present.add(key.rowId);
+      if (markdown.hasAttribute(CLEAN_HIDDEN_ATTR)) cleaned.add(key.rowId);
 
       let entry = this.entries.get(key.rowId);
       if (!entry) {
@@ -120,7 +125,7 @@ export class MessageBinder {
         changed = true;
       }
     }
-    return { threads, changed };
+    return { threads, changed, cleaned };
   }
 
   messages(): BoundMessage[] {
@@ -169,6 +174,13 @@ export function observeMessages(onChange: () => void): () => void {
     });
     if (outside) onChange();
   });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    // clean-answers showing or dropping its rewrite of an edited message.
+    attributes: true,
+    attributeFilter: [CLEAN_HIDDEN_ATTR],
+  });
   return () => observer.disconnect();
 }

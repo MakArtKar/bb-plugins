@@ -32,6 +32,8 @@ export const rpcContract = defineRpcContract({
       rowId,
       sourceSeqEnd: z.number().int().nonnegative().nullable(),
       selectedText: z.string().trim().min(1).max(20_000),
+      /** The clean-answers rewrite the selection was made in, as shown. */
+      rewriteText: z.string().max(40_000).nullable().default(null),
       remark: z.string().trim().min(1).max(20_000),
     }),
     output: z.object({ forkId: z.string() }),
@@ -42,6 +44,11 @@ export const rpcContract = defineRpcContract({
     output: z.object({ ok: z.boolean() }),
   },
   /** Every edited message of a thread. */
+  /** Current edited texts of the given messages; clean-answers rewrites these instead of the originals. */
+  edited_texts: {
+    input: z.object({ threadId, rowIds: z.array(rowId).max(200) }),
+    output: z.object({ items: z.array(z.object({ rowId: z.string(), text: z.string() })) }),
+  },
   thread_edits: {
     input: z.object({ threadId }),
     output: z.object({ items: z.array(editedSchema) }),
@@ -65,6 +72,7 @@ const STALE_MS = 6 * 60 * 60 * 1000;
 /** The full reply goes back to the agent after an edit up to this length. */
 const ECHO_LIMIT = 20_000;
 const TOOL_NAME = "modify_message_in_place";
+const CLEAN_ANSWERS = "clean-answers";
 
 interface TimelineRow {
   id: string;
@@ -214,6 +222,15 @@ export default async function plugin(bb: BbPluginApi) {
   function publish(state: EditedMessage) {
     const payload: UpdatePayload = { kind: "message", message: state };
     bb.realtime.publish(UPDATES_CHANNEL, payload);
+    // clean-answers rewrites the edited text: ask it to rewrite this message again.
+    bb.sdk.plugins
+      .callRpc({
+        pluginId: CLEAN_ANSWERS,
+        method: "source_changed",
+        input: { threadId: state.threadId, rowId: state.rowId },
+        outputSchema: z.unknown(),
+      })
+      .catch((cause: unknown) => bb.log.debug(`clean-answers not told about ${state.rowId}: ${message(cause)}`));
   }
 
   /** Finds one assistant message in the thread timeline, newest pages first. */
@@ -252,7 +269,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(rpcContract, {
-    async start({ threadId: thread, rowId: rawRow, sourceSeqEnd, selectedText, remark }) {
+    async start({ threadId: thread, rowId: rawRow, sourceSeqEnd, selectedText, rewriteText, remark }) {
       const row = keyOf(rawRow);
       const [found, info] = await Promise.all([findMessage(thread, row), bb.sdk.threads.get({ threadId: thread })]);
       if (!found) throw new Error("This reply was not found in the thread.");
@@ -261,7 +278,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       putMessage.run(thread, row, found.text);
       const current = currentText(thread, row) ?? found.text;
-      const seed = buildSeed({ current, selection: selectedText, edited: current !== found.text });
+      const seed = buildSeed({ current, selection: selectedText, edited: current !== found.text, rewrite: rewriteText });
 
       const request = {
         sourceThreadId: thread,
@@ -292,6 +309,15 @@ export default async function plugin(bb: BbPluginApi) {
       closeSession.run(Date.now(), forkId);
       if (session.archivedAt === null) await archive(forkId);
       return { ok: true };
+    },
+
+    edited_texts({ threadId: thread, rowIds }) {
+      const items: { rowId: string; text: string }[] = [];
+      for (const raw of rowIds) {
+        const latest = latestVersion.get(thread, keyOf(raw)) as VersionRow | undefined;
+        if (latest) items.push({ rowId: raw, text: latest.text });
+      }
+      return { items };
     },
 
     thread_edits({ threadId: thread }) {
