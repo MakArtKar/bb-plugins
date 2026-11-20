@@ -16,6 +16,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-chat-math](bb-plugin-chat-math) | Renders inline LaTeX (`$...$`) in thread messages with KaTeX. |
 | [bb-plugin-pdf-viewer](bb-plugin-pdf-viewer) | Opens PDF files with pages that scroll on phones and tablets. Replaces the built-in PDF preview. |
 | [bb-plugin-clean-answers](bb-plugin-clean-answers) | Shows the agent's answers rewritten in plainer language by a cheap Claude model. A checkbox in the thread header switches between the rewrite and the original. |
+| [bb-plugin-whiteboard](bb-plugin-whiteboard) | Opens `.excalidraw` files as editable Excalidraw whiteboards and adds a Whiteboard tab to the thread right panel. Boards are plain files, so agents can draw on them too. |
 
 ## Install
 
