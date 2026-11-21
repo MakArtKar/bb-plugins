@@ -38,10 +38,15 @@ export const rpcContract = defineRpcContract({
     }),
     output: z.object({ forkId: z.string() }),
   },
-  /** The edit chat window closed: archive its fork once it is idle. */
-  close: {
+  /** The user archived the edit chat: archive its fork now, or once its turn ends. */
+  archive: {
     input: z.object({ forkId: threadId }),
-    output: z.object({ ok: z.boolean() }),
+    output: z.object({ archived: z.boolean() }),
+  },
+  /** Whether an edit chat was archived, for a side panel tab opened earlier. */
+  session: {
+    input: z.object({ forkId: threadId }),
+    output: z.object({ known: z.boolean(), archived: z.boolean() }),
   },
   /** Every edited message of a thread. */
   /** Current edited texts of the given messages; clean-answers rewrites these instead of the originals. */
@@ -67,8 +72,6 @@ export const rpcContract = defineRpcContract({
 
 /** Timeline pages to read back when looking for a message. */
 const MAX_PAGES = 40;
-/** Edit chats left open longer than this are archived by the sweep. */
-const STALE_MS = 6 * 60 * 60 * 1000;
 /** The full reply goes back to the agent after an edit up to this length. */
 const ECHO_LIMIT = 20_000;
 const TOOL_NAME = "modify_message_in_place";
@@ -175,9 +178,7 @@ export default async function plugin(bb: BbPluginApi) {
   const putSession = db.prepare(`INSERT INTO sessions (fork_id, thread_id, row_id, created_at) VALUES (?, ?, ?, ?)`);
   const closeSession = db.prepare(`UPDATE sessions SET closed_at = ? WHERE fork_id = ? AND closed_at IS NULL`);
   const markArchived = db.prepare(`UPDATE sessions SET archived_at = ? WHERE fork_id = ?`);
-  const sweepable = db.prepare(
-    `SELECT fork_id AS forkId FROM sessions WHERE archived_at IS NULL AND (closed_at IS NOT NULL OR created_at < ?)`,
-  );
+  const sweepable = db.prepare(`SELECT fork_id AS forkId FROM sessions WHERE archived_at IS NULL AND closed_at IS NOT NULL`);
   const getMessage = db.prepare(`SELECT original, reported FROM messages WHERE thread_id = ? AND row_id = ?`);
   const putMessage = db.prepare(`INSERT OR IGNORE INTO messages (thread_id, row_id, original) VALUES (?, ?, ?)`);
   const setReported = db.prepare(`UPDATE messages SET reported = ? WHERE thread_id = ? AND row_id = ?`);
@@ -303,12 +304,17 @@ export default async function plugin(bb: BbPluginApi) {
       return { forkId: fork.id };
     },
 
-    async close({ forkId }) {
+    async archive({ forkId }) {
       const session = sessionOf(forkId);
-      if (!session) return { ok: false };
+      if (!session) return { archived: false };
       closeSession.run(Date.now(), forkId);
-      if (session.archivedAt === null) await archive(forkId);
-      return { ok: true };
+      if (session.archivedAt !== null) return { archived: true };
+      return { archived: await archive(forkId) };
+    },
+
+    session({ forkId }) {
+      const session = sessionOf(forkId);
+      return { known: session !== undefined, archived: session !== undefined && session.closedAt !== null };
     },
 
     edited_texts({ threadId: thread, rowIds }) {
@@ -377,7 +383,11 @@ export default async function plugin(bb: BbPluginApi) {
         return { content: [{ type: "text", text: "The reply is no longer known to the plugin." }], isError: true };
       }
       const result = applyEdits(current, edits);
-      if (!result.ok) return { content: [{ type: "text", text: result.error }], isError: true };
+      if (!result.ok) {
+        // Another edit chat may have changed the reply meanwhile: show its text now.
+        const now = current.length <= ECHO_LIMIT ? `\n\nThe reply's current text:\n<reply>\n${current}\n</reply>` : "";
+        return { content: [{ type: "text", text: `${result.error}${now}` }], isError: true };
+      }
       putVersion.run(session.threadId, session.rowId, fork, result.text, JSON.stringify(edits), summary, Date.now());
       publish(stateOf(session.threadId, session.rowId));
       const echo =
@@ -440,7 +450,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  // A closed chat whose agent was still answering is archived once it is idle.
+  // An archived chat whose agent was still answering is archived once it is idle.
   const archiveIfClosed = async (fork: string) => {
     const session = sessionOf(fork);
     if (session && session.closedAt !== null && session.archivedAt === null) await archive(fork);
@@ -451,9 +461,9 @@ export default async function plugin(bb: BbPluginApi) {
     for (const statement of deleteThread) statement.run(thread.id);
   });
 
-  // Chats closed while the plugin was down, or windows that were never closed.
+  // Chats archived by the user while the plugin was down or the thread busy.
   bb.background.schedule("archive-edit-chats", "17 * * * *", async () => {
-    const rows = sweepable.all(Date.now() - STALE_MS) as { forkId: string }[];
+    const rows = sweepable.all() as { forkId: string }[];
     for (const { forkId } of rows) await archive(forkId);
   });
 }

@@ -29,10 +29,12 @@ export interface Anchor {
   bottom: number;
 }
 
-/** One open edit chat. */
+/** One open edit chat window. */
 export interface EditRequest {
-  /** Changes for every open, so reopening on the same message starts fresh. */
+  /** Unique per window. */
   key: number;
+  /** Stacking order: the window raised last has the highest. */
+  z: number;
   threadId: string;
   rowId: string;
   sourceSeqEnd: number | null;
@@ -44,21 +46,45 @@ export interface EditRequest {
   anchor: Anchor | null;
   /** The composer of the message's thread, for the pill that tells its agent. */
   composer: PluginComposerApi | null;
+  /** Opens one of this plugin's panel tabs in the thread's side panel; false when declined. */
+  openPanel: ((options: { actionId: string; title?: string; params?: PanelParams }) => boolean) | null;
 }
 
-const requestStore = createStore<EditRequest | null>(null);
+/** What a side panel tab of an edit chat needs; persisted with the tab. */
+export interface PanelParams {
+  [key: string]: string | boolean;
+  forkId: string;
+  threadId: string;
+  rowId: string;
+  selectedText: string;
+  wholeMessage: boolean;
+}
+
+/** Open windows, oldest first. */
+const windowsStore = createStore<readonly EditRequest[]>([]);
 let nextKey = 1;
+let nextZ = 1;
 
-export function openEditor(request: Omit<EditRequest, "key">) {
-  requestStore.set({ ...request, key: nextKey++ });
+export function openEditor(request: Omit<EditRequest, "key" | "z">) {
+  windowsStore.set([...windowsStore.get(), { ...request, key: nextKey++, z: nextZ++ }]);
 }
 
-export function closeEditor() {
-  requestStore.set(null);
+export function closeEditor(key: number) {
+  windowsStore.set(windowsStore.get().filter((request) => request.key !== key));
 }
 
-export function useEditRequest(): EditRequest | null {
-  return useSyncExternalStore(requestStore.subscribe, requestStore.get, requestStore.get);
+/** Draws the window on top of the others; the DOM order stays, so nothing remounts or loses its scroll. */
+export function raiseEditor(key: number) {
+  const windows = windowsStore.get();
+  const top = Math.max(0, ...windows.map((request) => request.z));
+  const target = windows.find((request) => request.key === key);
+  if (!target || (target.z === top && windows.filter((request) => request.z === top).length === 1)) return;
+  const z = nextZ++;
+  windowsStore.set(windows.map((request) => (request.key === key ? { ...request, z } : request)));
+}
+
+export function useEditWindows(): readonly EditRequest[] {
+  return useSyncExternalStore(windowsStore.subscribe, windowsStore.get, windowsStore.get);
 }
 
 /** Edited messages by row id, for every thread seen on the page. */

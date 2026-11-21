@@ -1,12 +1,13 @@
 // bb-plugin-modify-inplace — "Modify inplace" in the text-selection menu of
 // agent replies (and in each reply's action bar).
 //
-// It opens a small chat window next to the selection. The first message
-// starts a hidden fork of the thread (server.ts); the window then shows that
-// fork's chat. Each edit the agent applies replaces the reply on screen: the
+// It opens a small chat window next to the selection; several can be open
+// at once. The first message starts a hidden fork of the thread (server.ts);
+// the window then shows that fork's chat, which can move to the thread's
+// right panel and is archived only by its Archive button. Each edit the agent applies replaces the reply on screen: the
 // edits layer below renders the edited Markdown in place of the original,
 // with Show original, Undo and Revert under it.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { toast } from "sonner";
 import {
@@ -15,11 +16,13 @@ import {
   experimental_usePluginId,
   Markdown,
   ThreadChat,
+  useComposer,
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
   type PluginComposerApi,
   type PluginMessageActionContext,
+  type PluginThreadPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { Button } from "@/components/ui/button";
@@ -34,10 +37,12 @@ import {
   editsNow,
   mergeEdits,
   openEditor,
-  useEditRequest,
+  raiseEditor,
+  useEditWindows,
   useEdits,
   type Anchor,
   type EditRequest,
+  type PanelParams,
 } from "@/lib/store";
 import "./app.css";
 
@@ -115,6 +120,7 @@ function runAction(context: PluginMessageActionContext) {
     wholeMessage: selected.length === 0,
     anchor: selected ? selectionAnchor() : rowAnchor(rowId),
     composer: context.composer ?? null,
+    openPanel: (options) => context.openPanel(options),
   });
 }
 
@@ -331,6 +337,56 @@ function EditsLayer() {
 
 // ------------------------------------------------------- the chat window
 
+/** The side panel tab an edit chat moves into. */
+const PANEL_ACTION = "modify-inplace";
+/** Forks whose first edit already put the pill into the thread's composer. */
+const pilled = new Set<string>();
+
+function ArchiveIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <rect x="3" y="4" width="18" height="4" rx="1" />
+      <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" />
+    </svg>
+  );
+}
+
+function SidebarIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16M8 10l2 2-2 2" />
+    </svg>
+  );
+}
+
+function HeaderButton({
+  label,
+  title,
+  icon,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  title: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex h-7 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
 /** Puts the pill that tells the thread's agent about the edits into its composer, once. */
 function addPill(composer: PluginComposerApi | null, threadId: string, pluginId: string) {
   if (!composer) return;
@@ -343,6 +399,17 @@ function addPill(composer: PluginComposerApi | null, threadId: string, pluginId:
   } catch (error) {
     console.warn("[modify-inplace] could not add the pill", error);
   }
+}
+
+/** After the first edit from the chat `forkId`, the pill goes into the thread's composer. */
+function usePillOnFirstEdit(forkId: string | null, threadId: string, rowId: string, composer: PluginComposerApi | null) {
+  const pluginId = experimental_usePluginId();
+  const latestFork = useEdits().get(rowId)?.forkId ?? null;
+  useEffect(() => {
+    if (!forkId || latestFork !== forkId || pilled.has(forkId)) return;
+    pilled.add(forkId);
+    addPill(composer, threadId, pluginId);
+  }, [forkId, latestFork, composer, threadId, pluginId]);
 }
 
 interface Position {
@@ -374,12 +441,88 @@ function Quote({ text, whole }: { text: string; whole: boolean }) {
   );
 }
 
-function EditChat({ request }: { request: EditRequest }) {
+/** The chat with the forked agent and the latest change it made; shared by the window and the side panel. */
+function ChatBody({
+  forkId,
+  threadId,
+  rowId,
+  selectedText,
+  wholeMessage,
+}: {
+  forkId: string;
+  threadId: string;
+  rowId: string;
+  selectedText: string;
+  wholeMessage: boolean;
+}) {
   const rpc = useRpc<typeof rpcContract>();
-  const pluginId = experimental_usePluginId();
+  const item = useEdits().get(rowId);
+  const fromThisChat = item !== undefined && item.forkId === forkId;
+  return (
+    <>
+      <ThreadChat
+        threadId={forkId}
+        variant="compact"
+        layout="contained"
+        focusRequest={1}
+        className="min-h-0 flex-1"
+        leadingContent={
+          <div className="px-1 pt-2">
+            <Quote text={selectedText} whole={wholeMessage} />
+          </div>
+        }
+      />
+      <div className="flex min-h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 py-1 text-xs text-muted-foreground">
+        {fromThisChat ? (
+          <>
+            <span className="min-w-0 flex-1 truncate" title={item.summary ?? undefined}>
+              Changed: {item.summary ?? "the reply"}
+            </span>
+            <button
+              type="button"
+              className="shrink-0 cursor-pointer underline decoration-dotted underline-offset-2 hover:text-foreground"
+              onClick={() =>
+                rpc.call("undo", { threadId, rowId }).then(
+                  (state) => mergeEdits([state]),
+                  (cause: unknown) => toast.error(`Could not undo: ${errorText(cause)}`),
+                )
+              }
+            >
+              Undo
+            </button>
+          </>
+        ) : (
+          <span className="flex-1">The reply changes on screen when the agent applies an edit.</span>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** Archives the fork of an edit chat; resolves true when the chat is archived or will be once its turn ends. */
+function useArchive(forkId: string | null) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [archiving, setArchiving] = useState(false);
+  const archive = useCallback(async () => {
+    if (!forkId) return true;
+    setArchiving(true);
+    try {
+      await rpc.call("archive", { forkId });
+      return true;
+    } catch (cause) {
+      toast.error(`Could not archive the chat: ${errorText(cause)}`);
+      return false;
+    } finally {
+      setArchiving(false);
+    }
+  }, [rpc, forkId]);
+  return { archive, archiving };
+}
+
+function FloatingChat({ request, zIndex }: { request: EditRequest; zIndex: number }) {
+  const rpc = useRpc<typeof rpcContract>();
   const scope = usePortalScopeProps();
   const compact = useIsCompactViewport();
-  const item = useEdits().get(request.rowId);
   const [forkId, setForkId] = useState<string | null>(null);
   const [remark, setRemark] = useState("");
   const [sending, setSending] = useState(false);
@@ -390,24 +533,10 @@ function EditChat({ request }: { request: EditRequest }) {
   const [dragged, setDragged] = useState<Position | null>(null);
   const windowRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
-  const forkRef = useRef<string | null>(null);
-  const pillAdded = useRef(false);
+  const { archive, archiving } = useArchive(forkId);
+  const close = () => closeEditor(request.key);
 
-  // The fork is archived when the window closes or another one replaces it.
-  useEffect(
-    () => () => {
-      const fork = forkRef.current;
-      if (fork) rpc.call("close", { forkId: fork }).catch((cause: unknown) => console.warn("[modify-inplace] close failed", cause));
-    },
-    [rpc],
-  );
-
-  // The first edit from this chat puts the pill into the thread's composer.
-  useEffect(() => {
-    if (!forkId || pillAdded.current || item?.forkId !== forkId) return;
-    pillAdded.current = true;
-    addPill(request.composer, request.threadId, pluginId);
-  }, [forkId, item?.forkId, request.composer, request.threadId, pluginId]);
+  usePillOnFirstEdit(forkId, request.threadId, request.rowId, request.composer);
 
   const send = async () => {
     const text = remark.trim();
@@ -423,13 +552,30 @@ function EditChat({ request }: { request: EditRequest }) {
         rewriteText: request.rewriteText,
         remark: text,
       });
-      forkRef.current = started.forkId;
       setForkId(started.forkId);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
       setSending(false);
     }
+  };
+
+  const archiveAndClose = async () => {
+    if (await archive()) close();
+  };
+
+  const moveToSidebar = () => {
+    if (!forkId) return;
+    const params: PanelParams = {
+      forkId,
+      threadId: request.threadId,
+      rowId: request.rowId,
+      selectedText: request.selectedText.slice(0, 4_000),
+      wholeMessage: request.wholeMessage,
+    };
+    const opened = request.openPanel?.({ actionId: PANEL_ACTION, title: "Modify inplace", params }) ?? false;
+    if (opened) close();
+    else toast.error("This view has no side panel. Open the thread to move the chat there.");
   };
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -457,9 +603,8 @@ function EditChat({ request }: { request: EditRequest }) {
     ? { left: dragged.left, top: clamp(dragged.top, MARGIN, window.innerHeight - phaseHeight - MARGIN) }
     : place(request.anchor, width, phaseHeight);
   const style = compact
-    ? { left: MARGIN, right: MARGIN, bottom: MARGIN, height: forkId ? "70vh" : undefined }
-    : { ...position, width, height: forkId ? height : undefined };
-  const fromThisChat = item !== undefined && item.forkId === forkId && forkId !== null;
+    ? { zIndex, left: MARGIN, right: MARGIN, bottom: MARGIN, height: forkId ? "70vh" : undefined }
+    : { zIndex, ...position, width, height: forkId ? height : undefined };
 
   return (
     <div
@@ -468,67 +613,56 @@ function EditChat({ request }: { request: EditRequest }) {
       ref={windowRef}
       role="dialog"
       aria-label="Modify inplace"
-      className="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-border bg-background text-foreground shadow-xl"
+      className="fixed flex flex-col overflow-hidden rounded-lg border border-border bg-background text-foreground shadow-xl"
       style={style}
+      onPointerDownCapture={() => raiseEditor(request.key)}
     >
       <div
-        className={`flex h-9 shrink-0 select-none items-center gap-2 border-b border-border pl-3 pr-1 text-sm ${compact ? "" : "cursor-move"}`}
+        className={`flex h-9 shrink-0 select-none items-center gap-1 border-b border-border pl-3 pr-1 text-sm ${compact ? "" : "cursor-move"}`}
         onPointerDown={startDrag}
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
       >
         <PencilIcon className="size-4 text-muted-foreground" />
-        <span className="font-medium">Modify inplace</span>
+        <span className="ml-1 font-medium">Modify inplace</span>
         <span className="flex-1" />
-        <button
-          type="button"
-          aria-label="Close"
-          title="Close"
-          className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
-          onClick={closeEditor}
-        >
-          <CloseIcon className="size-4" />
-        </button>
+        {forkId ? (
+          <>
+            <HeaderButton
+              label="To sidebar"
+              title="Move this chat to the thread's right panel"
+              icon={<SidebarIcon className="size-4" />}
+              onClick={moveToSidebar}
+            />
+            <HeaderButton
+              label={archiving ? "Archiving…" : "Archive"}
+              title="End this chat and archive it; the edits stay"
+              icon={<ArchiveIcon className="size-4" />}
+              disabled={archiving}
+              onClick={() => void archiveAndClose()}
+            />
+          </>
+        ) : (
+          <button
+            type="button"
+            aria-label="Cancel"
+            title="Cancel"
+            className="flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            onClick={close}
+          >
+            <CloseIcon className="size-4" />
+          </button>
+        )}
       </div>
       {forkId ? (
-        <>
-          <ThreadChat
-            threadId={forkId}
-            variant="compact"
-            layout="contained"
-            focusRequest={1}
-            className="min-h-0 flex-1"
-            leadingContent={
-              <div className="px-1 pt-2">
-                <Quote text={request.selectedText} whole={request.wholeMessage} />
-              </div>
-            }
-          />
-          <div className="flex min-h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 py-1 text-xs text-muted-foreground">
-            {fromThisChat ? (
-              <>
-                <span className="min-w-0 flex-1 truncate" title={item.summary ?? undefined}>
-                  Changed: {item.summary ?? "the reply"}
-                </span>
-                <button
-                  type="button"
-                  className="shrink-0 cursor-pointer underline decoration-dotted underline-offset-2 hover:text-foreground"
-                  onClick={() =>
-                    rpc.call("undo", { threadId: request.threadId, rowId: request.rowId }).then(
-                      (state) => mergeEdits([state]),
-                      (cause: unknown) => toast.error(`Could not undo: ${errorText(cause)}`),
-                    )
-                  }
-                >
-                  Undo
-                </button>
-              </>
-            ) : (
-              <span className="flex-1">The reply changes on screen when the agent applies an edit.</span>
-            )}
-          </div>
-        </>
+        <ChatBody
+          forkId={forkId}
+          threadId={request.threadId}
+          rowId={request.rowId}
+          selectedText={request.selectedText}
+          wholeMessage={request.wholeMessage}
+        />
       ) : (
         <div className="flex flex-col gap-2 p-3">
           <Quote text={request.selectedText} whole={request.wholeMessage} />
@@ -541,7 +675,7 @@ function EditChat({ request }: { request: EditRequest }) {
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
-                closeEditor();
+                close();
               } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void send();
@@ -553,7 +687,7 @@ function EditChat({ request }: { request: EditRequest }) {
           {error ? <div className="text-xs text-destructive">{error}</div> : null}
           <div className="flex items-center gap-2">
             <span className="mr-auto text-xs text-muted-foreground">The agent changes this reply; no new message.</span>
-            <Button variant="ghost" size="sm" onClick={closeEditor}>
+            <Button variant="ghost" size="sm" onClick={close}>
               Cancel
             </Button>
             <Button size="sm" disabled={!remark.trim() || sending} onClick={() => void send()}>
@@ -566,16 +700,104 @@ function EditChat({ request }: { request: EditRequest }) {
   );
 }
 
-function EditWindow() {
-  const request = useEditRequest();
-  return request ? <EditChat key={request.key} request={request} /> : null;
+/** Every open window; each one is a separate chat, so edits can run in parallel. */
+function EditWindows() {
+  const windows = useEditWindows();
+  // Below host dialogs and menus (z-50), so they still open over the windows.
+  const ranks = [...windows].sort((a, b) => a.z - b.z).map((request) => request.key);
+  return (
+    <>
+      {windows.map((request) => (
+        <FloatingChat key={request.key} request={request} zIndex={40 + Math.min(9, ranks.indexOf(request.key))} />
+      ))}
+    </>
+  );
+}
+
+// ---------------------------------------------------------- the side panel
+
+/** Panel tab params are persisted and untrusted: check them. */
+function parsePanelParams(params: unknown): PanelParams | null {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+  const value = params as Record<string, unknown>;
+  const strings = ["forkId", "threadId", "rowId", "selectedText"] as const;
+  if (strings.some((key) => typeof value[key] !== "string" || !value[key])) return null;
+  return {
+    forkId: value.forkId as string,
+    threadId: value.threadId as string,
+    rowId: value.rowId as string,
+    selectedText: value.selectedText as string,
+    wholeMessage: value.wholeMessage === true,
+  };
+}
+
+/** An edit chat moved into the thread's right panel. */
+function EditPanel({ params }: PluginThreadPanelProps) {
+  const rpc = useRpc<typeof rpcContract>();
+  const composer = useComposer();
+  const chat = parsePanelParams(params);
+  const forkId = chat?.forkId ?? null;
+  const [archived, setArchived] = useState<boolean | null>(null);
+  const { archive, archiving } = useArchive(forkId);
+
+  usePillOnFirstEdit(forkId, chat?.threadId ?? "", chat?.rowId ?? "", composer);
+
+  useEffect(() => {
+    if (!forkId) return;
+    let live = true;
+    rpc.call("session", { forkId }).then(
+      (state) => live && setArchived(state.archived || !state.known),
+      () => live && setArchived(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [rpc, forkId]);
+
+  if (!chat) {
+    return <div className="p-3 text-sm text-muted-foreground">This tab lost its edit chat.</div>;
+  }
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pl-3 pr-1 text-sm">
+        <PencilIcon className="size-4 text-muted-foreground" />
+        <span className="ml-1 font-medium">Modify inplace</span>
+        <span className="flex-1" />
+        {archived === false ? (
+          <HeaderButton
+            label={archiving ? "Archiving…" : "Archive"}
+            title="End this chat and archive it; the edits stay"
+            icon={<ArchiveIcon className="size-4" />}
+            disabled={archiving}
+            onClick={() => void archive().then((done) => done && setArchived(true))}
+          />
+        ) : null}
+      </div>
+      {archived ? (
+        <>
+          <div className="shrink-0 border-b border-border bg-surface-recessed px-3 py-1.5 text-xs text-muted-foreground">
+            This chat is archived; its edits stay. You can close this tab.
+          </div>
+          <ThreadChat threadId={chat.forkId} variant="timeline" layout="contained" className="min-h-0 flex-1" />
+        </>
+      ) : (
+        <ChatBody
+          forkId={chat.forkId}
+          threadId={chat.threadId}
+          rowId={chat.rowId}
+          selectedText={chat.selectedText}
+          wholeMessage={chat.wholeMessage}
+        />
+      )}
+    </div>
+  );
 }
 
 function Overlay() {
   return (
     <>
       <EditsLayer />
-      <EditWindow />
+      <EditWindows />
     </>
   );
 }
@@ -583,4 +805,13 @@ function Overlay() {
 export default definePluginApp((app) => {
   app.slots.messageAction({ id: "modify-inplace", title: "Modify inplace", run: runAction });
   app.slots.experimental_appOverlay({ id: "modify-inplace", component: Overlay });
+  app.slots.threadPanelAction({
+    id: PANEL_ACTION,
+    title: "Modify inplace",
+    component: EditPanel,
+    layout: "flush",
+    run() {
+      toast.info("Select text in an agent reply and choose Modify inplace in the menu.");
+    },
+  });
 });

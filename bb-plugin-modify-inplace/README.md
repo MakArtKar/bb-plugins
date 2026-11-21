@@ -13,7 +13,16 @@ to the selection:
 2. The window becomes a chat with the thread's agent. When the agent applies an
    edit, the reply changes on screen at once. Ask for more changes in the same
    chat; each one applies to the edited text.
-3. Close the window when done. **Undo** in the window drops the latest change.
+3. **Undo** at the bottom drops the latest change. **To sidebar** moves the
+   chat into a tab of the thread's right panel; the tab stays after a reload.
+   **Archive** ends the chat and archives its hidden thread; the edits stay.
+   Before the first message, the cross or Escape only closes the window.
+
+Several chats can be open at once, each in its own window or panel tab, for
+the same reply or different ones. The window clicked last is on top. Two chats
+can change the same reply: each edit applies to the text as it is at that
+moment, and when an edit no longer matches, the agent gets the current text
+and tries again.
 
 Under an edited reply: **Show original** / **Show edited**, **Undo** (drop the
 latest change), and **Revert** (drop all changes, with a confirmation).
@@ -54,8 +63,9 @@ latest change), and **Revert** (drop all changes, with a confirmation).
   shows, only the "Edited in place" line with Undo and Revert shows under it.
   A fragment selected in a clean answer goes to the agent with the clean
   answer, so it finds the part of the reply that the fragment retells.
-- Closing the window archives the fork (after its turn ends). An hourly sweep
-  archives forks of windows that were never closed.
+- Archive archives the fork at once, or when its turn ends. Nothing else
+  archives it. A floating window is gone after a page reload, but its fork
+  stays (hidden); move a chat to the sidebar to keep it.
 
 ## Limits
 
