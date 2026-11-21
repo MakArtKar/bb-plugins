@@ -17,6 +17,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-pdf-viewer](bb-plugin-pdf-viewer) | Opens PDF files with pages that scroll on phones and tablets. Replaces the built-in PDF preview. |
 | [bb-plugin-clean-answers](bb-plugin-clean-answers) | Shows the agent's answers rewritten in plainer language by a cheap Claude model. A checkbox in the thread header switches between the rewrite and the original. |
 | [bb-plugin-whiteboard](bb-plugin-whiteboard) | Opens `.excalidraw` files as editable Excalidraw whiteboards and adds a Whiteboard tab to the thread right panel. Boards are plain files, so agents can draw on them too. |
+| [bb-plugin-modify-inplace](bb-plugin-modify-inplace) | Adds "Modify inplace" to the text-selection menu of agent replies: a small chat with the thread's agent changes the selected fragment in place instead of writing a new message. |
 
 ## Install
 

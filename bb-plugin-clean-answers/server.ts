@@ -42,12 +42,24 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId, rowId }),
     output: itemSchema,
   },
+  /**
+   * The message changed on screen (bb-plugin-modify-inplace edited it in
+   * place): drop its rewrite and rewrite the text the user sees now.
+   */
+  source_changed: {
+    input: z.object({ threadId, rowId }),
+    output: z.object({ ok: z.boolean() }),
+  },
   /** Every finished, still valid rewrite of the thread, on screen or not. Starts nothing. */
   prefetch: {
     input: z.object({ threadId }),
     output: z.object({ items: z.array(itemSchema) }),
   },
 });
+
+/** Edits messages in place; its edited text is what the user reads, so it is what gets rewritten. */
+const MODIFY_INPLACE = "modify-inplace";
+const editedTextsSchema = z.object({ items: z.array(z.object({ rowId: z.string(), text: z.string() })) });
 
 /** Timeline pages to read back when looking for a message. */
 const MAX_PAGES = 40;
@@ -260,6 +272,8 @@ export default async function plugin(bb: BbPluginApi) {
           },
         })
       ).trim();
+      // Replaced while the answer was finishing (the message was edited).
+      if (jobs.get(job.key) !== job) return;
       if (!text) throw new Error("the model returned an empty answer");
       putRewriteStmt.run(job.threadId, job.rowId, job.hash, text, Date.now());
       finish(job);
@@ -321,6 +335,25 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** Messages edited in place by modify-inplace, with the text shown now. Empty when that plugin is off. */
+  async function editedTexts(thread: string, rowIds: string[]): Promise<Map<string, string>> {
+    const texts = new Map<string, string>();
+    for (let start = 0; start < rowIds.length; start += 200) {
+      try {
+        const { items } = await bb.sdk.plugins.callRpc({
+          pluginId: MODIFY_INPLACE,
+          method: "edited_texts",
+          input: { threadId: thread, rowIds: rowIds.slice(start, start + 200) },
+          outputSchema: editedTextsSchema,
+        });
+        for (const item of items) texts.set(item.rowId, item.text);
+      } catch {
+        return texts; // not installed, disabled, or an older version
+      }
+    }
+    return texts;
+  }
+
   /** Reads the thread timeline back from the newest page until every wanted row is found. */
   async function loadRows(thread: string, wanted: Set<string>) {
     const pages: TimelineRow[][] = [];
@@ -349,6 +382,10 @@ export default async function plugin(bb: BbPluginApi) {
       else if (row.role === "assistant" && wanted.has(row.id)) {
         found.set(row.id, { seq: row.seq, text: row.text, turnId: row.turnId, question });
       }
+    }
+    for (const [row, text] of await editedTexts(thread, [...found.keys()])) {
+      const source = found.get(row);
+      if (source) source.text = text;
     }
     const newest = pages[pages.length - 1] ?? [];
     const latestTurnId = [...newest].reverse().find((row) => row.turnId)?.turnId ?? null;
@@ -466,6 +503,21 @@ export default async function plugin(bb: BbPluginApi) {
         }
       }
       return { items };
+    },
+    async source_changed({ threadId: thread, rowId: row }) {
+      const key = keyOf(thread, row);
+      failures.delete(key);
+      waiting.get(thread)?.delete(row);
+      const job = jobs.get(key);
+      if (job) {
+        job.controller.abort();
+        const index = pending.indexOf(job);
+        if (index >= 0) pending.splice(index, 1);
+        finish(job);
+      }
+      const [item] = await ensure(thread, [row]);
+      publishItem(thread, item);
+      return { ok: true };
     },
     async retry({ threadId: thread, rowId: row }) {
       const key = keyOf(thread, row);
