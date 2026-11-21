@@ -61,7 +61,9 @@ Slurm job or wandb run again updates the existing entry.
 - `--on-finish "<text>"`, `--on-crash "<text>"`: what you must do when the run
   finishes or crashes; at most 2000 characters, an empty string clears it.
 - `--thread <thr_id>`: the thread that gets the event messages. Default: your
-  thread. `--no-thread-notify`: no thread messages for this run.
+  thread. `--no-thread-notify`: no thread messages for this run, and no
+  `stalled` in Telegram. Use it for a script that waits in silence (for a
+  checkpoint, for another run); its crash still goes to Telegram.
 - `--link label=https://...`: another link (repeatable).
 
 For runs that are not a whole Slurm job (tmux, nohup, srun steps in a holder,
@@ -87,9 +89,9 @@ Read the log, fix the cause, resume from the last checkpoint.
 |---|---|---|
 | `crashed` | the status becomes `crashed` | yes, unless you set it by hand |
 | `finished` | the status becomes `finished` | only with `notifyFinished` |
-| `stalled` | no wandb heartbeat or log write for 30 min; again every 2 h while it lasts, three notices at most | yes |
+| `stalled` | no wandb heartbeat or log write for 30 min; again every 2 h while it lasts, three notices at most | yes, unless the run has `--no-thread-notify` |
 | `slow` | for 30 min the step rate is 1.5x below the run's own typical rate (wandb runs only). A validation phase of about 30 min or more also looks like this | yes |
-| `will hit the time limit` | the ETA is longer than the Slurm time left, once the run has trained for 30 min | yes |
+| `will hit the time limit` | the ETA at this attempt's own step rate, measured for 30 min, is longer than the Slurm time left | yes |
 
 Each event is sent once per attempt. `--status fixed` reopens an ended run, so
 its next end is announced again; a new `--pid`, `--log`, `--job` or `--wandb`
