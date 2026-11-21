@@ -32,7 +32,10 @@ export function observePace(
   const last = pace?.recent[pace.recent.length - 1];
   // Another step key, or a step that went back (resumed from a checkpoint): start over.
   if (!pace || !last || pace.stepKey !== stepKey || step < last[1]) {
-    return { pace: { stepKey, first: [at, step], polls: 0, advances: 0, recent: [[at, step]], slowFrom: null, typical: null }, slow: null };
+    return {
+      pace: { stepKey, first: [at, step], moving: null, polls: 0, advances: 0, recent: [[at, step]], slowFrom: null, typical: null },
+      slow: null,
+    };
   }
   const slowMs = Math.max(1, options.slowMinutes) * 60_000;
   const windowMs = Math.max(10 * 60_000, slowMs / 3);
@@ -41,6 +44,7 @@ export function observePace(
   if (at - last[0] < Math.max(60_000, windowMs / 30)) return { pace, slow: null };
 
   const next: Pace = { ...pace, recent: [...pace.recent, [at, step]] };
+  if (next.moving === null && step > next.first[1]) next.moving = [at, step];
   if (next.slowFrom === null) {
     next.polls += 1;
     if (step > last[1]) next.advances += 1;

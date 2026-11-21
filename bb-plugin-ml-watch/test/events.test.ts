@@ -571,21 +571,78 @@ describe("stalled, slow and time limit", () => {
     expect((await show(id)).warnings[0]).toMatch(/^ETA \S+ h exceeds the Slurm time left/);
     expect(told()).toEqual([]);
 
-    advance(50);
-    wandbRuns.l = training(10000, { runtimeSec: 3600 });
+    // 3 steps/s. The attempt's own rate counts from the first step it moved (5 min)
+    // and gives the ETA after 10 min of it; the event needs 30 min of it.
+    for (let minutes = 5; minutes <= 35; minutes += 5) {
+      advance(5);
+      wandbRuns.l = training(1000 + minutes * 180, { runtimeSec: 600 + minutes * 60 });
+      await cli(["check", id]);
+    }
+    expect((await show(id)).progress).toMatchObject({ etaSource: "attempt", attemptSec: 1500 });
+    expect(told()).toEqual([]);
+    advance(5);
+    wandbRuns.l = training(8200, { runtimeSec: 3000 });
     await cli(["check", id]);
-    advance(2);
-    await cli(["check", id]);
+    expect((await show(id)).progress).toMatchObject({ etaSource: "attempt", attemptSec: 1800 });
     expect(told()).toEqual([
       {
         threadId: "thr_owner",
         text:
-          `[ml-watch] long (${id}): will hit the time limit — ETA 9.0 h exceeds the Slurm time left (0.2 h); step 10000/100000 (10%); node node7; job 4242.\n` +
+          `[ml-watch] long (${id}): will hit the time limit — ETA 8.5 h exceeds the Slurm time left (0.3 h); step 8200/100000 (8%); node node7; job 4242.\n` +
           `Read \`bb ml-watch show ${id}\` and make sure a checkpoint is saved before the time limit; plan the job that continues from it.`,
       },
     ]);
     expect(telegrams()).toHaveLength(1);
     expect(telegrams()[0]).toContain("⚠️ ML run will hit its time limit: long");
+  });
+
+  it("time limit: a resumed run is judged by its own rate, not by the run time of earlier attempts", async () => {
+    fakeClock();
+    // A holder job with 7 h left.
+    const bin = mkdtempSync(join(tmpdir(), "mlw-slurm-"));
+    writeFileSync(join(bin, "squeue"), "#!/bin/sh\necho 'RUNNING|None|node7|01:00:00|08:00:00'\n");
+    writeFileSync(join(bin, "scontrol"), "#!/bin/sh\necho node7\n");
+    chmodSync(join(bin, "squeue"), 0o755);
+    chmodSync(join(bin, "scontrol"), 0o755);
+    process.env.PATH = `${bin}${delimiter}${realPath}`;
+    const { add, cli, show, told, telegrams } = await setup();
+
+    // The first attempt hung for 20 h at step 50. The resumed one loads for
+    // 30 min (wandb still shows step 50), then makes 1 step/s.
+    wandbRuns.r = training(50, { runtimeSec: 72_000 });
+    const id = await add(["--name", "resumed", "--host", "local", "--job", "4243", "--wandb", "me/p/r", "--total-steps", "18747"]);
+    for (let minute = 1; minute <= 30; minute++) {
+      advance(1);
+      await cli(["check", id]);
+    }
+    for (let minute = 1; minute <= 40; minute++) {
+      advance(1);
+      wandbRuns.r = training(50 + minute * 60, { runtimeSec: 72_000 + minute * 60 });
+      await cli(["check", id]);
+    }
+    // 4.5 h at 1 step/s; from the first reading it would be 7.9 h, from wandb's run time 300 h.
+    const r = await show(id);
+    expect(r.progress).toMatchObject({ etaSource: "attempt", step: 2450 });
+    expect(r.progress!.etaSec! / 3600).toBeCloseTo(4.5, 0);
+    expect(r.progress!.limitLeftSec! / 3600).toBeGreaterThan(5);
+    expect(r.warnings).toEqual([]);
+    expect(told()).toEqual([]);
+    expect(telegrams()).toEqual([]);
+  });
+
+  it("stalled: a run with --no-thread-notify stays out of Telegram, its crash does not", async () => {
+    const { add, cli, show, told, telegrams } = await setup();
+    // A script that waits for a checkpoint and writes nothing meanwhile.
+    wandbRuns.w = training(500, { heartbeatAgoMin: 45 });
+    const id = await add(["--name", "waiter", "--wandb", "me/p/w", "--no-thread-notify"]);
+    expect((await show(id)).events).toMatchObject([
+      { kind: "stalled", thread: "not sent: thread messages are off for this run", telegram: "not sent: thread messages are off for this run" },
+    ]);
+    wandbRuns.w = { state: "crashed", step: 500 };
+    await cli(["check", id]);
+    expect(told()).toEqual([]);
+    expect(telegrams()).toHaveLength(1);
+    expect(telegrams()[0]).toContain("🚫 ML run crashed: waiter");
   });
 });
 

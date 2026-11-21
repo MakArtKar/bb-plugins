@@ -113,6 +113,14 @@ export const progressSchema = z.object({
   elapsedSec: z.number().nullable(),
   /** Remaining time at the current step rate. */
   etaSec: z.number().nullable(),
+  /**
+   * The rate behind `etaSec`: "attempt" (steps of this attempt over its time,
+   * see `attemptRate`), or "runtime" (all steps over wandb's run time, which
+   * also counts earlier attempts of a resumed run).
+   */
+  etaSource: z.enum(["attempt", "runtime"]).nullable().default(null),
+  /** How long the attempt rate has been measured, in seconds. */
+  attemptSec: z.number().nullable().default(null),
   /** Remaining Slurm time limit. */
   limitLeftSec: z.number().nullable(),
   /** When these numbers were computed. */
@@ -152,6 +160,12 @@ export const paceSchema = z.object({
   stepKey: z.string(),
   /** First reading of the attempt. */
   first: readingSchema,
+  /**
+   * First reading at which the step had moved past `first`. Until the new
+   * attempt connects, wandb still shows the last step of the previous one,
+   * so the attempt's own rate is measured from here (src/progress.ts).
+   */
+  moving: readingSchema.nullable().default(null),
   /** Readings taken outside a slow period, and how many of them saw the step advance. */
   polls: z.number(),
   advances: z.number(),

@@ -1,5 +1,25 @@
 // Progress in steps and time: a pure function of the run and its observations.
-import type { Progress, Run } from "./model";
+import type { Pace, Progress, Run } from "./model";
+
+/** Readings of an attempt needed before its own step rate gives the ETA. */
+const ATTEMPT_RATE_MIN_SEC = 10 * 60;
+
+/**
+ * The step rate of the current attempt: steps from the first pace reading at
+ * which the step moved to the latest one, over that time. A resumed run
+ * continues one wandb run: wandb's run time also counts the earlier attempts
+ * (a hung first attempt makes the average rate far too low), and until the
+ * new attempt connects wandb shows the old attempt's last step. This rate
+ * counts neither.
+ */
+export function attemptRate(pace: Pace | null, stepKey: string | null): { stepsPerSec: number; sec: number } | null {
+  const last = pace?.recent[pace.recent.length - 1];
+  const start = pace?.moving ?? null;
+  if (!pace || !last || !start || pace.stepKey !== stepKey) return null;
+  const sec = (last[0] - start[0]) / 1000;
+  const steps = last[1] - start[1];
+  return sec >= ATTEMPT_RATE_MIN_SEC && steps > 0 ? { stepsPerSec: steps / sec, sec } : null;
+}
 
 /** Config / CLI names that hold the total number of training steps. */
 const TOTAL_NAMES = [
@@ -80,19 +100,22 @@ export function computeProgress(run: Run, now: number): Progress {
       : null;
 
   const percent = step !== null && totalSteps ? Math.min(100, (step / totalSteps) * 100) : null;
+  const remaining = step !== null && step > 0 && totalSteps && step < totalSteps ? totalSteps - step : null;
+  const attempt = attemptRate(run.pace ?? null, wb?.stepKey ?? null);
   const etaSec =
-    step !== null && step > 0 && totalSteps && wb?.runtimeSec && step < totalSteps
-      ? (wb.runtimeSec / step) * (totalSteps - step)
-      : null;
+    remaining === null ? null : attempt ? remaining / attempt.stepsPerSec : wb?.runtimeSec ? (wb.runtimeSec / step!) * remaining : null;
   // An ended run has no time left to estimate.
   const ended = run.status === "finished" || run.status === "crashed";
+  const eta = ended ? null : etaSec;
   return {
     step,
     totalSteps,
     totalSource,
     percent,
     elapsedSec,
-    etaSec: ended ? null : etaSec,
+    etaSec: eta,
+    etaSource: eta === null ? null : attempt ? "attempt" : "runtime",
+    attemptSec: attempt?.sec ?? null,
     limitLeftSec: ended ? null : limitLeftSec,
     at: new Date(now).toISOString(),
   };

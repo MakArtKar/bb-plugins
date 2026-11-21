@@ -77,7 +77,8 @@ const nowIso = () => new Date().toISOString();
 const STALL_REPEAT_MS = 2 * 3600_000;
 const STALL_NOTICES = 3;
 /** The ETA of a younger run still carries its start-up time; no `limit` event before this. */
-const LIMIT_MIN_RUNTIME_SEC = 30 * 60;
+/** Minutes of the attempt's own step rate before the time-limit event. */
+const LIMIT_MIN_ATTEMPT_SEC = 30 * 60;
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -479,7 +480,10 @@ export default async function plugin(bb: BbPluginApi) {
       ? "not sent: the status was set by hand"
       : kind === "finished" && !s.notifyFinished
         ? "not sent: the notifyFinished setting is off"
-        : null;
+        : // Agents turn thread messages off for scripts that wait in silence.
+          kind === "stalled" && !r.threadNotify
+          ? "not sent: thread messages are off for this run"
+          : null;
     return { thread: silent ?? thread, telegram: silent ?? telegram };
   }
 
@@ -636,7 +640,9 @@ export default async function plugin(bb: BbPluginApi) {
         if (stall) await emit(r, "stalled", stallText(stall));
         const slow = training && wandbNow ? trackPace(r, s.slowFactor, s.slowMinutes) : null;
         if (slow && !stall) await emit(r, "slow", slowText(slow));
-        if (overLimit && wandbNow && (r.observed.wandb?.runtimeSec ?? 0) >= LIMIT_MIN_RUNTIME_SEC) await emit(r, "limit", overLimit);
+        // Only this attempt's own rate: wandb's run time also counts earlier attempts.
+        const attemptEta = r.progress.etaSource === "attempt" && (r.progress.attemptSec ?? 0) >= LIMIT_MIN_ATTEMPT_SEC;
+        if (overLimit && wandbNow && attemptEta) await emit(r, "limit", overLimit);
       }
       lastCycleAt = nowIso();
       await bb.storage.kv.set("lastCycleAt", lastCycleAt);
@@ -944,7 +950,7 @@ export default async function plugin(bb: BbPluginApi) {
       aliases: ["thread-id"],
       description: "bb thread (thr_...) that owns the run and gets its event messages. Default: the thread you run this in. Empty string: none",
     },
-    "no-thread-notify": { type: "boolean", description: "Send no event messages to the thread for this run (Telegram is not affected)" },
+    "no-thread-notify": { type: "boolean", description: "Send no event messages to the thread for this run; Telegram then gets no stalls either (other events still go)" },
     "thread-notify": { type: "boolean", description: "Send event messages to the thread again (undoes --no-thread-notify)" },
     json: { type: "boolean", description: "Emit JSON" },
   } as const;
@@ -1130,7 +1136,7 @@ export default async function plugin(bb: BbPluginApi) {
               : {
                   ...blankRun("example-run", ctx.threadId ?? null),
                   id: "000000",
-                  progress: { step: 40000, totalSteps: 100000, totalSource: "manual", percent: 40, elapsedSec: 14400, etaSec: 21600, limitLeftSec: null, at: nowIso() },
+                  progress: { step: 40000, totalSteps: 100000, totalSource: "manual", percent: 40, elapsedSec: 14400, etaSec: 21600, etaSource: "attempt", attemptSec: 3600, limitLeftSec: null, at: nowIso() },
                 };
             if (owner !== undefined) run.threadId = owner;
             const detail =

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyObserved, runSchema } from "../src/model";
-import { computeProgress, limitWarning, slurmSeconds, totalFromCommand, totalFromConfig } from "../src/progress";
+import { attemptRate, computeProgress, limitWarning, slurmSeconds, totalFromCommand, totalFromConfig } from "../src/progress";
 
 const NOW = Date.parse("2026-09-27T12:00:00Z");
 const run = (patch: Record<string, unknown> = {}, observed: Record<string, unknown> = {}) =>
@@ -77,6 +77,27 @@ describe("progress", () => {
     );
     expect(p).toMatchObject({ totalSteps: 20000, totalSource: "manual", percent: 50, etaSec: 3600, limitLeftSec: 1800 });
     expect(limitWarning(p)).toBe("ETA 1.0 h exceeds the Slurm time left (0.5 h)");
+  });
+  it("takes the ETA from the attempt's own rate once it has 10 min of readings", () => {
+    // wandb: step 1000 after 20 h (a hung first attempt); this attempt: 600 steps in 20 min.
+    const pace = (minutes: number, steps: number, stepKey = "_step") => ({
+      stepKey,
+      first: [NOW - (minutes + 30) * 60_000, 1000 - steps],
+      moving: [NOW - minutes * 60_000, 1000 - steps],
+      polls: minutes,
+      advances: minutes,
+      recent: [[NOW, 1000]],
+      slowFrom: null,
+      typical: null,
+    });
+    const observed = { wandb: { ...wandb(1000, 72_000), stepKey: "_step" } };
+    const p = computeProgress(run({ totalSteps: 10_000, pace: pace(20, 600) }, observed), NOW);
+    expect(p).toMatchObject({ etaSource: "attempt", attemptSec: 1200, etaSec: 18_000 });
+    // Too short, or another step key: wandb's run time.
+    expect(computeProgress(run({ totalSteps: 10_000, pace: pace(5, 150) }, observed), NOW)).toMatchObject({ etaSource: "runtime", etaSec: 648_000 });
+    expect(attemptRate(pace(20, 600, "trainer/global_step") as never, "_step")).toBeNull();
+    expect(attemptRate({ ...pace(20, 600), moving: null } as never, "_step")).toBeNull();
+    expect(attemptRate(pace(20, 0) as never, "_step")).toBeNull();
   });
   it("runs without wandb still get elapsed time", () => {
     const p = computeProgress(run(), NOW);

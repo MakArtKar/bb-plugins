@@ -83,10 +83,20 @@ describe("observePace", () => {
     const at = T0 + 122 * 60_000;
     // Resumed from an earlier checkpoint.
     let out = observePace(pace, { at, step: 100, stepKey: "trainer/global_step" }, OPTIONS);
-    expect(out).toEqual({ pace: { stepKey: "trainer/global_step", first: [at, 100], polls: 0, advances: 0, recent: [[at, 100]], slowFrom: null, typical: null }, slow: null });
+    expect(out).toEqual({ pace: { stepKey: "trainer/global_step", first: [at, 100], moving: null, polls: 0, advances: 0, recent: [[at, 100]], slowFrom: null, typical: null }, slow: null });
     out = observePace(pace, { at, step: 999_999, stepKey: "_step" }, OPTIONS);
     expect(out.pace).toMatchObject({ stepKey: "_step", first: [at, 999_999], polls: 0 });
     pace = out.pace;
+  });
+
+  it("marks the first reading at which the step moved", () => {
+    // wandb shows the previous attempt's step 3350 for 20 min, then the new attempt passes it.
+    let pace = observePace(null, { at: T0, step: 3350, stepKey: "_step" }, OPTIONS).pace;
+    for (let minute = 2; minute <= 20; minute += 2) pace = observePace(pace, { at: T0 + minute * 60_000, step: 3350, stepKey: "_step" }, OPTIONS).pace;
+    expect(pace.moving).toBeNull();
+    pace = observePace(pace, { at: T0 + 22 * 60_000, step: 3400, stepKey: "_step" }, OPTIONS).pace;
+    pace = observePace(pace, { at: T0 + 24 * 60_000, step: 3450, stepKey: "_step" }, OPTIONS).pace;
+    expect(pace.moving).toEqual([T0 + 22 * 60_000, 3400]);
   });
 
   it("ignores readings taken right after another (a forced check)", () => {

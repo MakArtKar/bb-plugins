@@ -25,9 +25,9 @@ one Telegram message through `$AGENTS_HOME/clis/send-telegram`.
 |---|---|---|
 | `crashed` | the status becomes `crashed` | unless it was set with `update --status` |
 | `finished` | the status becomes `finished` | with the `notifyFinished` setting |
-| `stalled` | a live run has no wandb heartbeat (or, without wandb, no log write) for `stallMinutes`; again every 2 h while it lasts, three notices at most | always |
+| `stalled` | a live run has no wandb heartbeat (or, without wandb, no log write) for `stallMinutes`; again every 2 h while it lasts, three notices at most | unless the run has `--no-thread-notify` |
 | `slow` | the step rate stays `slowFactor` times below the run's own typical rate for `slowMinutes` | always |
-| `limit` | the ETA is longer than the Slurm time left, once wandb reports 30 min of run time | always |
+| `limit` | the ETA at the attempt's own step rate (`attemptRate` in `src/progress.ts`), measured for 30 min, is longer than the Slurm time left | always |
 
 The thread message is plain text: the event with the key facts, then the next
 step. The next step is the run's `--on-finish` or `--on-crash` text, or a
@@ -58,6 +58,11 @@ Rules:
   attempt, or when the run's process was seen alive after that heartbeat
   (`observed.pidAt`). Slurm, the exit marker and the process still decide.
   A run seen only through wandb (no pid, job or log) keeps wandb's verdict.
+- ETA (`src/progress.ts`). wandb's run time of a resumed run also counts the
+  earlier attempts, so the ETA uses the steps of this attempt over its time
+  (the pace readings, see `slow`) once there are 10 min of them; before that,
+  all steps over wandb's run time. The `limit` event needs the attempt rate
+  measured for 30 min.
 - The message is sent with `bb.sdk.threads.send` in the `queue-if-active`
   mode: an idle thread starts a turn; a thread in a turn gets the message
   after that turn.
