@@ -84,13 +84,14 @@ describe("ml-watch server", () => {
     expect(a.exitCode).toBe(0);
   });
 
-  it("manual status override notifies on crash", async () => {
+  it("a crash set by hand is recorded, not sent to Telegram", async () => {
     const { sent, bb, harness } = setup();
     await plugin(bb);
     const add = await harness.behavior.runCli(["add", "--name", "m", "--wandb", "me/p/zz"]);
     const id = /run (\w+)/.exec(add.stdout!)![1]!;
     const upd = await harness.behavior.runCli(["update", id, "--status", "crashed", "--reason", "NaN loss"]);
     expect(upd.stdout).toContain("✗ crashed");
-    expect(existsSync(sent) && readFileSync(sent, "utf8")).toContain("Reason: NaN loss");
+    expect(existsSync(sent)).toBe(false);
+    expect(upd.stdout).toContain("telegram: not sent: the status was set by hand");
   });
 });

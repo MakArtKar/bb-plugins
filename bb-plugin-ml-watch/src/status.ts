@@ -16,7 +16,7 @@ type Input = {
   hasPid: boolean;
   now: number;
   stallMinutes: number;
-  /** Status set by hand at this time: wandb end states reported before it are stale. */
+  /** Start of the current attempt (`observeSince`): wandb end states reported before it are stale. */
   since?: number | null;
 };
 
@@ -39,14 +39,20 @@ export function resolveStatus(input: Input): Resolved {
       : done("crashed", withError(`exit code ${o.exitMarker}`, o.logError));
   }
 
-  // 2. wandb's own verdict, unless it predates a status set by hand (the run
-  // was resumed; a resumed wandb run heartbeats again).
+  // 2. wandb's own verdict. The attempts of a run (resumed after a crash, moved
+  // to another node) write to one wandb run, and the run shows the end of the
+  // last attempt until the next one connects. So an end state counts only for
+  // the attempt that is watched: not when its last heartbeat is older than the
+  // attempt, and not when the watched process was seen alive after it.
   let wb = o.wandb?.state ?? null;
   const ended = wb === "crashed" || wb === "failed" || wb === "killed" || wb === "finished";
   const heartbeat = o.wandb?.heartbeatAt ? Date.parse(o.wandb.heartbeatAt) : null;
-  if (ended && input.since != null && (heartbeat === null || heartbeat <= input.since)) {
-    warnings.push(`wandb still reports "${wb}" from before the status was set by hand`);
-    wb = null;
+  if (ended) {
+    const earlier = input.since != null && (heartbeat === null || heartbeat <= input.since);
+    const aliveAfter = o.pidAlive === true && o.pidAt !== null && heartbeat !== null && Date.parse(o.pidAt) > heartbeat;
+    if (earlier) warnings.push(`wandb still reports "${wb}" from an earlier attempt`);
+    else if (aliveAfter) warnings.push(`wandb reports "${wb}", but the process was alive after the last wandb heartbeat`);
+    if (earlier || aliveAfter) wb = null;
   }
   if (wb === "crashed" || wb === "failed") return done("crashed", withError(`wandb: ${wb}`, o.logError));
   if (wb === "killed") return done("crashed", withError("wandb: killed", o.logError));

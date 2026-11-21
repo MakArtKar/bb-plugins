@@ -222,23 +222,32 @@ describe("crashed and finished", () => {
     expect((await show(id)).events).toHaveLength(1);
   });
 
-  it("a status set by hand goes to Telegram, and to the thread only when another thread set it", async () => {
+  it("a status set by hand never goes to Telegram, and to the thread only when another thread set it", async () => {
     const { add, cli, show, told, telegrams } = await setup();
     wandbRuns.a = training(100);
     wandbRuns.b = training(100);
     const a = await add(["--name", "mine", "--wandb", "me/p/a"]);
     const b = await add(["--name", "theirs", "--wandb", "me/p/b"]);
-    await cli(["update", a, "--status", "crashed", "--reason", "NaN loss"], "thr_owner");
+    // An agent that stops its own run marks it; that is not a crash to report.
+    await cli(["update", a, "--status", "crashed", "--reason", "stopped by the agent: moved to Capella"], "thr_owner");
     expect(told()).toEqual([]);
-    expect(telegrams()).toHaveLength(1);
-    expect(telegrams()[0]).toContain("Reason: NaN loss");
-    expect((await show(a)).events[0]!.thread).toBe("not sent: the status was set from this thread");
+    expect(telegrams()).toEqual([]);
+    expect((await show(a)).events[0]).toMatchObject({
+      kind: "crashed",
+      thread: "not sent: the status was set from this thread",
+      telegram: "not sent: the status was set by hand",
+    });
+    // The end is closed: later checks announce nothing.
+    wandbRuns.a = { state: "crashed", step: 120 };
+    await cli(["check", a]);
+    await cli(["check"]);
+    expect(telegrams()).toEqual([]);
 
     await cli(["update", b, "--status", "crashed", "--reason", "killed by the user"], "thr_other");
     expect(told()).toEqual([
       { threadId: "thr_owner", text: `[ml-watch] theirs (${b}): crashed — killed by the user; node node7.\nRead \`bb ml-watch show ${b}\` and continue your plan.` },
     ]);
-    expect(telegrams()).toHaveLength(2);
+    expect(telegrams()).toEqual([]);
   });
 
   it("a check and a command that find the same crash at the same time send it once", async () => {
@@ -257,6 +266,54 @@ describe("crashed and finished", () => {
     await check;
     expect(told()).toHaveLength(1);
     expect(telegrams()).toHaveLength(1);
+  });
+
+  it("a resumed run is not reported by the end of its previous attempt in the same wandb run", async () => {
+    const { dir, add, cli, show, told, telegrams } = await setup();
+    const log = join(dir, "resume.log");
+    writeFileSync(log, "copying the environment to the node\n");
+    const child = spawn("sleep", ["60"], { stdio: "ignore" });
+    // The first attempt crashed two hours ago; the new one has not reached wandb yet.
+    wandbRuns.r = { state: "crashed", step: 1750, heartbeatAgoMin: 120 };
+    const id = await add(["--name", "resume", "--host", "local", "--pid", String(child.pid), "--log", log, "--wandb", "me/p/r"]);
+    await cli(["check"]);
+    expect(await show(id)).toMatchObject({ status: "preparing", events: [] });
+    expect((await show(id)).warnings).toContain('wandb still reports "crashed" from an earlier attempt');
+    expect(told()).toEqual([]);
+    expect(telegrams()).toEqual([]);
+
+    // The new attempt resumes the wandb run, then crashes: that crash is reported.
+    wandbRuns.r = training(1800);
+    await cli(["check", id]);
+    expect((await show(id)).status).toBe("running");
+    child.kill();
+    appendFileSync(log, "torch.OutOfMemoryError: CUDA out of memory\n");
+    wandbRuns.r = { state: "crashed", step: 1850 };
+    await cli(["check", id]);
+    expect((await show(id)).status).toBe("crashed");
+    expect(told()).toHaveLength(1);
+    expect(telegrams()).toHaveLength(1);
+  });
+
+  it("a new --pid starts a new attempt: the old end in wandb is not announced", async () => {
+    const { dir, add, cli, show, told, telegrams } = await setup();
+    const log = join(dir, "move.log");
+    writeFileSync(log, "step 700\n");
+    const first = spawn("sleep", ["60"], { stdio: "ignore" });
+    const second = spawn("sleep", ["60"], { stdio: "ignore" });
+    wandbRuns.r = training(700);
+    const id = await add(["--name", "move", "--host", "local", "--pid", String(first.pid), "--log", log, "--wandb", "me/p/r"]);
+    expect((await show(id)).status).toBe("running");
+    // The agent starts the run on another node, tells ML Watch, then stops the old process.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await cli(["update", id, "--pid", String(second.pid)]);
+    first.kill();
+    wandbRuns.r = { state: "finished", step: 750, heartbeatAgoMin: 1 };
+    await cli(["check", id]);
+    expect((await show(id)).status).toBe("preparing");
+    expect(told()).toEqual([]);
+    expect(telegrams()).toEqual([]);
+    second.kill();
   });
 
   it("an ended run from before events existed is not announced on a later check", async () => {

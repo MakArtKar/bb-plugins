@@ -85,7 +85,7 @@ Read the log, fix the cause, resume from the last checkpoint.
 
 | Event | Sent when | Telegram |
 |---|---|---|
-| `crashed` | the status becomes `crashed` | yes |
+| `crashed` | the status becomes `crashed` | yes, unless you set it by hand |
 | `finished` | the status becomes `finished` | only with `notifyFinished` |
 | `stalled` | no wandb heartbeat or log write for 30 min; again every 2 h while it lasts, three notices at most | yes |
 | `slow` | for 30 min the step rate is 1.5x below the run's own typical rate (wandb runs only). A validation phase of about 30 min or more also looks like this | yes |
@@ -94,8 +94,11 @@ Read the log, fix the cause, resume from the last checkpoint.
 Each event is sent once per attempt. `--status fixed` reopens an ended run, so
 its next end is announced again; a new `--pid`, `--log`, `--job` or `--wandb`
 also resets `stalled`, `slow` and the time limit. No message is sent for an
-archived run or to an archived thread. When you set a status by hand, your own
-thread gets no message.
+archived run or to an archived thread. When you set `crashed` or `finished` by
+hand, nothing goes to Telegram and your own thread gets no message; the owning
+thread gets one when another thread set it. So when you stop a run on purpose,
+mark it: `bb ml-watch update <id> --status crashed --reason "stopped: ..."`, or
+archive it.
 
 ## Statuses
 
@@ -115,8 +118,13 @@ bb ml-watch update <id> --pid <new-pid> [--log <new-log>] [--job <new-job>] [--w
 ```
 
 Old SSH and wandb results are dropped and the run is checked at once. In the
-same log file, exit markers and errors from before the update are ignored. A
-wandb run that still says `crashed` is ignored until it heartbeats again.
+same log file, exit markers and errors from before the update are ignored.
+
+All attempts of a run write to one wandb run, and wandb shows the end of the
+last attempt until the next one connects. A new `--pid`, `--job`, `--log` or
+`--wandb` starts a new attempt: a wandb end with an older heartbeat is ignored,
+and so is a wandb end while the process is seen alive after it. When you move
+or restart a run, update its entry first, then stop the old process.
 
 ## Other commands
 

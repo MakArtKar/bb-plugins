@@ -23,7 +23,7 @@ one Telegram message through `$AGENTS_HOME/clis/send-telegram`.
 
 | Event | Sent when | Telegram |
 |---|---|---|
-| `crashed` | the status becomes `crashed` | always |
+| `crashed` | the status becomes `crashed` | unless it was set with `update --status` |
 | `finished` | the status becomes `finished` | with the `notifyFinished` setting |
 | `stalled` | a live run has no wandb heartbeat (or, without wandb, no log write) for `stallMinutes`; again every 2 h while it lasts, three notices at most | always |
 | `slow` | the step rate stays `slowFactor` times below the run's own typical rate for `slowMinutes` | always |
@@ -48,7 +48,16 @@ Rules:
 - Nothing is sent for an archived run. The thread gets no message when it is
   archived, deleted or unknown, when the run has `--no-thread-notify`, when
   the `notifyThread` setting is off, or when the thread itself set the status
-  with `update --status`.
+  with `update --status`. A status set with `update --status` never goes to
+  Telegram: agents use it for runs they stopped on purpose.
+- Attempts (`src/status.ts`). The attempts of a run (resumed after a crash,
+  moved to another node) write to one wandb run, and wandb shows the end of the
+  last attempt until the next one connects. Registration, a new pid, log, job
+  or wandb run, and `update --status` start an attempt (`observeSince`). A
+  wandb end state does not count when its last heartbeat is older than the
+  attempt, or when the run's process was seen alive after that heartbeat
+  (`observed.pidAt`). Slurm, the exit marker and the process still decide.
+  A run seen only through wandb (no pid, job or log) keeps wandb's verdict.
 - The message is sent with `bb.sdk.threads.send` in the `queue-if-active`
   mode: an idle thread starts a turn; a thread in a turn gets the message
   after that turn.

@@ -245,7 +245,10 @@ export default async function plugin(bb: BbPluginApi) {
     o.sshError = result?.error ?? null;
     if (!result) return;
     if (result.slurm) o.slurm = result.slurm;
-    if (result.pidAlive !== undefined) o.pidAlive = result.pidAlive;
+    if (result.pidAlive !== undefined) {
+      o.pidAlive = result.pidAlive;
+      o.pidAt = nowIso();
+    }
     if (result.logAgeSec !== undefined) {
       // The log was read, so every log field is current: absent means not in the log.
       const size = result.logSize ?? null;
@@ -282,6 +285,7 @@ export default async function plugin(bb: BbPluginApi) {
     const o = r.observed;
     if (what.process || what.logChanged) {
       o.pidAlive = null;
+      o.pidAt = null;
       o.exitMarker = null;
       o.logError = null;
       o.logTail = null;
@@ -386,7 +390,10 @@ export default async function plugin(bb: BbPluginApi) {
             if (r.pid && pids.has(r.pid)) alive = true;
           }),
         );
-        if (r.pid !== null && errors.length === 0) r.observed.pidAlive = alive;
+        if (r.pid !== null && errors.length === 0) {
+          r.observed.pidAlive = alive;
+          r.observed.pidAt = nowIso();
+        }
         if (gpus.length > 0) {
           r.observed.gpus = gpus.sort((a, b) => a.node.localeCompare(b.node) || a.index - b.index);
           r.observed.gpuSource = "nvidia-smi";
@@ -454,14 +461,25 @@ export default async function plugin(bb: BbPluginApi) {
    * Why each channel stays silent for an event of this run, or null when it
    * is used. `fromThread`: the thread whose own command caused the event.
    */
-  function channelSkips(r: Run, kind: EventKind, s: { notifyThread: boolean; notifyFinished: boolean }, fromThread: string | null) {
+  function channelSkips(
+    r: Run,
+    kind: EventKind,
+    s: { notifyThread: boolean; notifyFinished: boolean },
+    fromThread: string | null,
+    byHand: boolean,
+  ) {
     const silent = r.archived
       ? "not sent: the run is archived"
       : r.stale
         ? "not sent: the run ended while its stored state was out of date"
         : null;
     const thread = threadOff(r, s.notifyThread) ?? (fromThread === r.threadId ? "not sent: the status was set from this thread" : null);
-    const telegram = kind === "finished" && !s.notifyFinished ? "not sent: the notifyFinished setting is off" : null;
+    // Whoever set the status knows it; agents mark runs they stopped on purpose.
+    const telegram = byHand
+      ? "not sent: the status was set by hand"
+      : kind === "finished" && !s.notifyFinished
+        ? "not sent: the notifyFinished setting is off"
+        : null;
     return { thread: silent ?? thread, telegram: silent ?? telegram };
   }
 
@@ -469,9 +487,9 @@ export default async function plugin(bb: BbPluginApi) {
    * Announce one event of a run: one message to the owning thread and one to
    * Telegram. Each kind is sent once per attempt (`stalled` again every 2 h
    * while it lasts, three times at most) and never for an archived run.
-   * `what` is the event in one phrase.
+   * `what` is the event in one phrase; `byHand`: a status set with `update --status`.
    */
-  async function emit(r: Run, kind: EventKind, what: string, fromThread: string | null = null) {
+  async function emit(r: Run, kind: EventKind, what: string, fromThread: string | null = null, byHand = false) {
     const sent = r.events.find((event) => event.kind === kind);
     const repeat = kind === "stalled" && sent !== undefined && sent.count < STALL_NOTICES && Date.now() - Date.parse(sent.at) >= STALL_REPEAT_MS;
     if (sent && !repeat) return;
@@ -491,7 +509,7 @@ export default async function plugin(bb: BbPluginApi) {
     };
     record("sending", "sending");
     const s = await settings.get();
-    const skip = channelSkips(r, kind, s, fromThread);
+    const skip = channelSkips(r, kind, s, fromThread, byHand);
     const thread = skip.thread ?? (await tellThread(r.threadId!, message));
     const telegram = skip.telegram ?? (await sendTelegram(helperPath(s.telegramHelper), telegramText));
     record(thread, telegram);
@@ -505,8 +523,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /** Announce that the run crashed or finished. */
-  const emitEnd = (r: Run, fromThread: string | null = null) =>
-    emit(r, r.status === "crashed" ? "crashed" : "finished", r.statusReason ?? (r.status === "crashed" ? "unknown reason" : ""), fromThread);
+  const emitEnd = (r: Run, fromThread: string | null = null, byHand = false) =>
+    emit(r, r.status === "crashed" ? "crashed" : "finished", r.statusReason ?? (r.status === "crashed" ? "unknown reason" : ""), fromThread, byHand);
 
   /** The step rate of a training run, read at this poll; a slow period once it has lasted `slowMinutes`. */
   function trackPace(r: Run, slowFactor: number, slowMinutes: number) {
@@ -551,8 +569,10 @@ export default async function plugin(bb: BbPluginApi) {
           !r.wandb ||
           r.observed.wandbError !== null ||
           r.status === "preparing" ||
-          // The log error line of a crash, for its notification; a stale end sends none.
-          ((wb === "crashed" || wb === "failed" || wb === "killed") && !r.notifiedAt && !r.stale);
+          // Whether the process outlived the end that wandb reports (see
+          // resolveStatus), and the log error line of a crash for its
+          // notification; a stale end sends none.
+          ((wb === "crashed" || wb === "failed" || wb === "killed" || wb === "finished") && !r.notifiedAt && !r.stale);
         const due = force || now - (lastSsh.get(r.id) ?? 0) >= s.sshPollSeconds * 1000;
         return needed && due;
       });
@@ -735,6 +755,10 @@ export default async function plugin(bb: BbPluginApi) {
     const job = r.jobId !== before.job || hostChanged;
     if (process || logChanged || job || wandbChanged) {
       resetObservations(r, { process, logChanged, job, wandb: wandbChanged });
+      // A new attempt: the end that wandb still shows is the previous one. A
+      // run seen only through wandb has nothing else to tell it apart, so
+      // there wandb keeps the last word.
+      if (r.pid !== null || r.jobId || r.logPath) r.observeSince = nowIso();
     }
     r.updatedAt = nowIso();
   }
@@ -970,7 +994,7 @@ export default async function plugin(bb: BbPluginApi) {
               type: "enum",
               values: STATUSES,
               description:
-                "Set the status by hand; old SSH results are dropped and re-checked. 'fixed' after a crash: monitored again like running, and a new crash notifies again",
+                "Set the status by hand; old SSH results are dropped and re-checked. crashed/finished: recorded, no Telegram. 'fixed' after a crash: monitored again like running, and a new crash notifies again",
             },
             reason: { type: "string", description: "Reason shown with --status" },
           },
@@ -996,9 +1020,10 @@ export default async function plugin(bb: BbPluginApi) {
                 r.notifiedAt = null;
                 r.notifyResult = null;
               }
-              // The thread that set the status knows it; Telegram still tells the user.
+              // Recorded, but not sent to Telegram nor to the thread that set it:
+              // they know. The owning thread hears of it when another thread set it.
               if (TERMINAL.has(r.status) && (r.status !== before || (r.status === "crashed" && !r.notifiedAt))) {
-                await emitEnd(r, ctx.threadId ?? null);
+                await emitEnd(r, ctx.threadId ?? null, true);
               }
             }
             await save();
@@ -1120,7 +1145,7 @@ export default async function plugin(bb: BbPluginApi) {
                       : ((run.progress && limitWarning(run.progress)) ?? "ETA 10.0 h exceeds the Slurm time left (6.0 h)");
             // On the copy only: the texts of an end read the status and its reason.
             if (kind === "crashed" || kind === "finished") Object.assign(run, { status: kind, statusReason: detail });
-            const skip = channelSkips(run, kind, s, null);
+            const skip = channelSkips(run, kind, s, null, false);
             const thread = skip.thread ?? (await threadBlock(run.threadId!)) ?? "would be sent";
             return {
               exitCode: 0,

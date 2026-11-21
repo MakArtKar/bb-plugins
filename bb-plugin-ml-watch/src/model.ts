@@ -61,6 +61,8 @@ export const observedSchema = z.object({
   slurm: slurmSchema.nullable(),
   /** Process liveness of `pid` (null: no pid or not checked). */
   pidAlive: z.boolean().nullable(),
+  /** When `pidAlive` was read. */
+  pidAt: z.string().nullable().default(null),
   /** Exit code from a `MLWATCH_EXIT=<code>` line in the log. */
   exitMarker: z.number().nullable(),
   /** Last error-looking line in the log tail (Traceback, CUDA OOM, ...). */
@@ -84,6 +86,7 @@ export type Observed = z.infer<typeof observedSchema>;
 export const emptyObserved = (): Observed => ({
   slurm: null,
   pidAlive: null,
+  pidAt: null,
   exitMarker: null,
   logError: null,
   logTail: null,
@@ -195,9 +198,9 @@ export const runSchema = z.object({
   fixedAt: z.string().nullable().default(null),
   fixReason: z.string().nullable().default(null),
   /**
-   * Observations before this time are stale (set on a manual status change or
-   * a new pid/log/job/wandb): wandb terminal states with an older heartbeat
-   * are ignored.
+   * Start of the current attempt: registration, a new pid/log/job/wandb run,
+   * or a status set by hand. A wandb end state with an older heartbeat
+   * belongs to an earlier attempt of the same wandb run and is ignored.
    */
   observeSince: z.string().nullable().default(null),
   /** Log byte offset: exit markers and errors before it belong to an earlier attempt. */
