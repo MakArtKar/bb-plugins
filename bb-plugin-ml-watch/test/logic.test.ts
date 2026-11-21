@@ -9,7 +9,7 @@ import { resolveStatus } from "../src/status";
 import { autoCharts, gpusFromEvents, pickStepKey } from "../src/wandb";
 
 const NOW = Date.parse("2026-09-27T12:00:00Z");
-const resolve = (patch: Partial<Observed>, opts: { wandb?: boolean; slurm?: boolean; pid?: boolean } = {}) =>
+const resolve = (patch: Partial<Observed>, opts: { wandb?: boolean; slurm?: boolean; pid?: boolean; since?: string } = {}) =>
   resolveStatus({
     observed: { ...emptyObserved(), ...patch },
     hasWandb: opts.wandb ?? false,
@@ -17,6 +17,7 @@ const resolve = (patch: Partial<Observed>, opts: { wandb?: boolean; slurm?: bool
     hasPid: opts.pid ?? false,
     now: NOW,
     stallMinutes: 30,
+    since: opts.since ? Date.parse(opts.since) : null,
   });
 const slurm = (state: string, exitCode: string | null = null) => ({
   state,
@@ -51,7 +52,7 @@ describe("resolveStatus", () => {
     );
   });
   it("wandb run with metrics is running", () => {
-    expect(resolve({ wandb: wandb("running") }, { wandb: true })).toEqual({ status: "running", reason: null, warnings: [] });
+    expect(resolve({ wandb: wandb("running") }, { wandb: true })).toEqual({ status: "running", reason: null, warnings: [], stall: null });
   });
   it("wandb crashed wins and carries the log error", () => {
     const r = resolve({ wandb: wandb("crashed"), logError: "torch.OutOfMemoryError: CUDA out of memory" }, { wandb: true });
@@ -88,6 +89,46 @@ describe("resolveStatus", () => {
     );
     expect(r.status).toBe("running");
     expect(r.warnings).toEqual(["no wandb heartbeat for 60 min", "all GPUs idle (<5% utilization)"]);
+    expect(r.stall).toEqual({ source: "wandb", minutes: 60 });
+  });
+  it("a wandb end from before the attempt is not its end", () => {
+    // The previous attempt crashed at 10:00; this one was registered at 11:50 and has not reached wandb yet.
+    const old = wandb("crashed", 1750, "2026-09-27T10:00:00.000Z");
+    const since = "2026-09-27T11:50:00.000Z";
+    const alive = { pidAlive: true, pidAt: "2026-09-27T11:59:00.000Z", slurm: slurm("RUNNING") };
+    const r = resolve({ ...alive, wandb: old }, { wandb: true, pid: true, slurm: true, since });
+    expect(r).toMatchObject({ status: "preparing", reason: "waiting for the wandb run" });
+    expect(r.warnings).toEqual(['wandb still reports "crashed" from an earlier attempt']);
+    expect(resolve({ ...alive, wandb: { ...old, state: "finished" } }, { wandb: true, pid: true, slurm: true, since }).status).toBe("preparing");
+    // Once this attempt ends in wandb, that end counts.
+    const now = wandb("crashed", 1800, "2026-09-27T11:58:00.000Z");
+    expect(resolve({ ...alive, pidAlive: false, wandb: now }, { wandb: true, pid: true, slurm: true, since }).status).toBe("crashed");
+    // The other evidence still decides: a cancelled job, an exit marker.
+    expect(resolve({ ...alive, slurm: slurm("CANCELLED by 1", "0:0"), wandb: old }, { wandb: true, pid: true, slurm: true, since })).toMatchObject({
+      status: "crashed",
+      reason: "Slurm: CANCELLED",
+    });
+    expect(resolve({ ...alive, exitMarker: 1, wandb: old }, { wandb: true, pid: true, slurm: true, since }).status).toBe("crashed");
+  });
+  it("a wandb end is not the end while the process was seen alive after it", () => {
+    // An older process of the run (stopped by the agent) or a lost connection ended the wandb run at 11:50.
+    const ended = wandb("crashed", 900, "2026-09-27T11:50:00.000Z");
+    const r = resolve({ pidAlive: true, pidAt: "2026-09-27T11:55:00.000Z", wandb: ended }, { wandb: true, pid: true });
+    expect(r.status).toBe("preparing");
+    expect(r.warnings).toEqual(['wandb reports "crashed", but the process was alive after the last wandb heartbeat']);
+    // A reading from before the last heartbeat says nothing about the end: the crash counts.
+    expect(resolve({ pidAlive: true, pidAt: "2026-09-27T11:45:00.000Z", wandb: ended }, { wandb: true, pid: true }).status).toBe("crashed");
+    expect(resolve({ pidAlive: false, pidAt: "2026-09-27T11:55:00.000Z", wandb: ended }, { wandb: true, pid: true }).status).toBe("crashed");
+  });
+  it("reports a stall only for a live run", () => {
+    // A silent log of a run without wandb is a stall.
+    const live = resolve({ slurm: slurm("RUNNING"), logAgeSec: 45 * 60 }, { slurm: true });
+    expect(live).toMatchObject({ status: "running", stall: { source: "log", minutes: 45 }, warnings: ["log not written for 45 min"] });
+    expect(resolve({ slurm: slurm("RUNNING"), logAgeSec: 20 * 60 }, { slurm: true }).stall).toBeNull();
+    // The same old log under a queued job or an ended run is not.
+    expect(resolve({ slurm: slurm("PENDING"), logAgeSec: 45 * 60 }, { slurm: true }).stall).toBeNull();
+    expect(resolve({ exitMarker: 1, logAgeSec: 45 * 60 }).stall).toBeNull();
+    expect(resolve({ wandb: wandb("crashed", 10, "2026-09-27T10:00:00.000Z") }, { wandb: true }).stall).toBeNull();
   });
 });
 

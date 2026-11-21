@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "ML Watch",
-    "description": "Dashboard and script-only health monitor for ML runs (wandb, Slurm, SSH hosts) with Telegram crash alerts.",
+    "description": "Dashboard and script-only monitor for ML runs (wandb, Slurm, SSH hosts) that tells the owning thread and Telegram when a run crashes, finishes, stalls or slows down.",
     "branding": {
       "icon": "ChartColumn"
     },

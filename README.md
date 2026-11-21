@@ -7,7 +7,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-file-tree](bb-plugin-file-tree) | Adds Files (workspace file tree) and Changes (git diffs of the workspace and its submodules, including the latest agent turn) tabs to the right panel. |
 | [bb-plugin-ipynb](bb-plugin-ipynb) | Opens `.ipynb` files as rendered notebooks: markdown, highlighted code, and saved outputs. |
 | [bb-plugin-gpu-monitor](bb-plugin-gpu-monitor) | Monitors GPU hosts and Slurm clusters listed in your SSH config. |
-| [bb-plugin-ml-watch](bb-plugin-ml-watch) | Dashboard and script-only health monitor for ML runs (wandb, Slurm, SSH hosts) with Telegram crash alerts. |
+| [bb-plugin-ml-watch](bb-plugin-ml-watch) | Dashboard and script-only monitor for ML runs (wandb, Slurm, SSH hosts) that tells the owning thread and Telegram when a run crashes, finishes, stalls or slows down. |
 | [bb-plugin-thread-groups](bb-plugin-thread-groups) | Fork of the sidebar thread list with group tiles (ML research, documents, daily, ...) that filter projects and threads. |
 | [bb-plugin-group-tasks](bb-plugin-group-tasks) | Fork of bb's Tasks tracker that shows only the tracker projects of the active thread group. |
 | [bb-plugin-ios-simulator](bb-plugin-ios-simulator) | Shows a booted iOS Simulator device in the thread right panel: live screen, taps, swipes, typing, Home and Lock. Needs Xcode and AXe. |

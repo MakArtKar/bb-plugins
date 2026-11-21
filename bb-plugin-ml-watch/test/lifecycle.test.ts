@@ -131,6 +131,6 @@ describe("fixed status and stale observations", () => {
     await harness.behavior.runCli(["update", id, "--status", "fixed", "--reason", "resumed"]);
     const r = await show(id);
     expect(r.status).toBe("fixed");
-    expect(r.warnings[0]).toMatch(/from before the status was set by hand/);
+    expect(r.warnings[0]).toMatch(/from an earlier attempt/);
   });
 });

@@ -2,7 +2,12 @@
 // rule is testable without SSH or wandb.
 import type { Observed, RunStatus } from "./model";
 
-export type Resolved = { status: RunStatus; reason: string | null; warnings: string[] };
+/** A live run that stopped reporting: no wandb heartbeat, or no log write, for `minutes`. */
+export type Stall = { source: "wandb" | "log"; minutes: number };
+export const stallText = (stall: Stall) =>
+  stall.source === "wandb" ? `no wandb heartbeat for ${stall.minutes} min` : `log not written for ${stall.minutes} min`;
+
+export type Resolved = { status: RunStatus; reason: string | null; warnings: string[]; stall: Stall | null };
 
 type Input = {
   observed: Observed;
@@ -11,7 +16,7 @@ type Input = {
   hasPid: boolean;
   now: number;
   stallMinutes: number;
-  /** Status set by hand at this time: wandb end states reported before it are stale. */
+  /** Start of the current attempt (`observeSince`): wandb end states reported before it are stale. */
   since?: number | null;
 };
 
@@ -24,7 +29,8 @@ const withError = (reason: string, error: string | null) => (error ? `${reason}:
 export function resolveStatus(input: Input): Resolved {
   const { observed: o, now } = input;
   const warnings: string[] = [];
-  const done = (status: RunStatus, reason: string | null): Resolved => ({ status, reason, warnings });
+  let stall: Stall | null = null;
+  const done = (status: RunStatus, reason: string | null): Resolved => ({ status, reason, warnings, stall });
 
   // 1. An explicit exit marker in the log is the most direct evidence.
   if (o.exitMarker !== null) {
@@ -33,14 +39,20 @@ export function resolveStatus(input: Input): Resolved {
       : done("crashed", withError(`exit code ${o.exitMarker}`, o.logError));
   }
 
-  // 2. wandb's own verdict, unless it predates a status set by hand (the run
-  // was resumed; a resumed wandb run heartbeats again).
+  // 2. wandb's own verdict. The attempts of a run (resumed after a crash, moved
+  // to another node) write to one wandb run, and the run shows the end of the
+  // last attempt until the next one connects. So an end state counts only for
+  // the attempt that is watched: not when its last heartbeat is older than the
+  // attempt, and not when the watched process was seen alive after it.
   let wb = o.wandb?.state ?? null;
   const ended = wb === "crashed" || wb === "failed" || wb === "killed" || wb === "finished";
   const heartbeat = o.wandb?.heartbeatAt ? Date.parse(o.wandb.heartbeatAt) : null;
-  if (ended && input.since != null && (heartbeat === null || heartbeat <= input.since)) {
-    warnings.push(`wandb still reports "${wb}" from before the status was set by hand`);
-    wb = null;
+  if (ended) {
+    const earlier = input.since != null && (heartbeat === null || heartbeat <= input.since);
+    const aliveAfter = o.pidAlive === true && o.pidAt !== null && heartbeat !== null && Date.parse(o.pidAt) > heartbeat;
+    if (earlier) warnings.push(`wandb still reports "${wb}" from an earlier attempt`);
+    else if (aliveAfter) warnings.push(`wandb reports "${wb}", but the process was alive after the last wandb heartbeat`);
+    if (earlier || aliveAfter) wb = null;
   }
   if (wb === "crashed" || wb === "failed") return done("crashed", withError(`wandb: ${wb}`, o.logError));
   if (wb === "killed") return done("crashed", withError("wandb: killed", o.logError));
@@ -76,11 +88,12 @@ export function resolveStatus(input: Input): Resolved {
   const stallMs = input.stallMinutes * 60_000;
   if (wb === "running" && o.wandb?.heartbeatAt) {
     const age = now - Date.parse(o.wandb.heartbeatAt);
-    if (age > stallMs) warnings.push(`no wandb heartbeat for ${Math.round(age / 60_000)} min`);
+    if (age > stallMs) stall = { source: "wandb", minutes: Math.round(age / 60_000) };
   }
-  if (!input.hasWandb && o.logAgeSec !== null && o.logAgeSec * 1000 > stallMs) {
-    warnings.push(`log not written for ${Math.round(o.logAgeSec / 60)} min`);
+  if (!stall && !input.hasWandb && o.logAgeSec !== null && o.logAgeSec * 1000 > stallMs) {
+    stall = { source: "log", minutes: Math.round(o.logAgeSec / 60) };
   }
+  if (stall) warnings.push(stallText(stall));
   const util = o.gpus.map((gpu) => gpu.utilization).filter((value): value is number => value !== null);
   // Only a recent reading counts: an old snapshot may predate training.
   const gpusFresh = o.gpusAt !== null && now - Date.parse(o.gpusAt) < 15 * 60_000;

@@ -7,32 +7,42 @@
 // - Slurm jobs, plain processes and log files: probe.sh over one multiplexed
 //   SSH connection per host, only while wandb cannot answer (queued jobs,
 //   runs without wandb, the reason of a crash);
-// - a crash sends one Telegram message through the shared send-telegram helper.
+// - a run event (crashed, finished, stalled, slow, will hit the time limit)
+//   sends one message to the thread that owns the run and one Telegram
+//   message through the shared send-telegram helper. Nothing is sent while
+//   nothing happens.
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { eventLine, eventMessage } from "./src/events";
 import {
   emptyObserved,
+  END_EVENTS,
+  EVENTS,
   historySchema,
+  INSTRUCTION_MAX,
   parseCharts,
   parseWandbRef,
   runSchema,
   STATUSES,
   TERMINAL,
   wandbUrl,
+  type EventKind,
   type Gpu,
   type History,
   type Run,
   type RunStatus,
 } from "./src/model";
-import { crashMessage, finishMessage, helperPath, sendTelegram } from "./src/notify";
+import { helperPath, sendTelegram, telegramMessage } from "./src/notify";
+import { observePace, slowText } from "./src/pace";
 import { nodeCommand, parseNode, parseProbe, probeScript, type ProbeResult } from "./src/probe";
 import { blockedReason, lastLines, PENALTY, PENALTY_MS, resolveTarget, runOnHost, runOnNode } from "./src/ssh";
 import { computeProgress, limitWarning } from "./src/progress";
-import { resolveStatus } from "./src/status";
+import { resolveStatus, stallText } from "./src/status";
+import { openStore } from "./src/store";
 import { autoCharts, createWandbClient, findApiKey, type WandbClient } from "./src/wandb";
 
 export type { Chart, Gpu, History, Progress, Run, RunStatus } from "./src/model";
@@ -59,6 +69,15 @@ export const rpcContract = defineRpcContract({
 const CHANGED = "ml-watch-changed";
 const pluginDir = dirname(fileURLToPath(import.meta.url));
 const nowIso = () => new Date().toISOString();
+/**
+ * A stall that lasts is reported again after this long, this many times in
+ * all: each notice starts an agent turn, and a job that idles for days must
+ * not start one every 2 h.
+ */
+const STALL_REPEAT_MS = 2 * 3600_000;
+const STALL_NOTICES = 3;
+/** The ETA of a younger run still carries its start-up time; no `limit` event before this. */
+const LIMIT_MIN_RUNTIME_SEC = 30 * 60;
 
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -77,9 +96,30 @@ export default async function plugin(bb: BbPluginApi) {
     },
     stallMinutes: {
       type: "number",
-      label: "Stall warning after (min)",
-      description: "Warn when a running run has no wandb heartbeat or log write for this long.",
+      label: "Stalled after (min)",
+      description: "A live run with no wandb heartbeat or log write for this long is reported as stalled, and again every 2 h while it lasts (three notices at most).",
       default: 30,
+    },
+    slowFactor: {
+      type: "number",
+      label: "Slow: step-rate factor",
+      description: "A run is slow when its recent step rate is this many times below its own typical rate.",
+      experimental_schema: z.number().min(1.1).max(100),
+      default: 1.5,
+    },
+    slowMinutes: {
+      type: "number",
+      label: "Slow: after (min)",
+      description: "How long the step rate must stay low before the run is reported as slow. Set it above your longest validation phase.",
+      experimental_schema: z.number().min(5).max(1440),
+      default: 30,
+    },
+    notifyThread: {
+      type: "boolean",
+      label: "Message the owning thread on run events",
+      description:
+        "Crashed, finished, stalled, slow, and will-hit-the-time-limit events send one message to the bb thread that registered the run.",
+      default: true,
     },
     nodeGpuProbe: {
       type: "boolean",
@@ -89,8 +129,8 @@ export default async function plugin(bb: BbPluginApi) {
     },
     notifyFinished: {
       type: "boolean",
-      label: "Also notify when a run finishes",
-      description: "Crashes are always sent to Telegram.",
+      label: "Also send finished runs to Telegram",
+      description: "Crashed, stalled, slow and time-limit events are always sent to Telegram. The owning thread gets finished runs in any case.",
       default: false,
     },
     telegramHelper: {
@@ -115,11 +155,10 @@ export default async function plugin(bb: BbPluginApi) {
   const probe = await asset("probe.sh");
 
   // --- storage -------------------------------------------------------------
-  const loaded = (await bb.storage.kv.get<unknown[]>("runs")) ?? [];
-  const runs: Run[] = loaded.flatMap((raw) => {
-    const parsed = runSchema.safeParse(raw);
-    return parsed.success ? [parsed.data] : [];
-  });
+  // Runs and chart history: one database row each (src/store.ts). KV keeps
+  // only small state (the last cycle time, SSH gates).
+  const store = await openStore(bb.storage, (message) => bb.log.info(message));
+  const runs: Run[] = store.loadRuns();
   let lastCycleAt: string | null = (await bb.storage.kv.get<string>("lastCycleAt")) ?? null;
   let notice: string | null = null;
   /** Last SSH probe and last wandb chart fetch per run (memory only). */
@@ -135,10 +174,10 @@ export default async function plugin(bb: BbPluginApi) {
         .slice(0, runs.length - 200);
       for (const r of drop) {
         runs.splice(runs.indexOf(r), 1);
-        await bb.storage.kv.delete(`history:${r.id}`);
+        store.deleteHistory(r.id);
       }
     }
-    await bb.storage.kv.set("runs", runs);
+    store.saveRuns(runs);
     bb.realtime.publish(CHANGED, {});
   }
 
@@ -184,7 +223,7 @@ export default async function plugin(bb: BbPluginApi) {
         const groups = r.charts ?? autoCharts(observation.metricKeys);
         const charts = await client.fetchCharts(r.wandb, groups, observation.stepKey);
         const history: History = { fetchedAt: nowIso(), charts };
-        await bb.storage.kv.set(`history:${r.id}`, history);
+        store.setHistory(r.id, history);
         chartsStep.set(r.id, step);
       }
     } catch (error) {
@@ -206,7 +245,10 @@ export default async function plugin(bb: BbPluginApi) {
     o.sshError = result?.error ?? null;
     if (!result) return;
     if (result.slurm) o.slurm = result.slurm;
-    if (result.pidAlive !== undefined) o.pidAlive = result.pidAlive;
+    if (result.pidAlive !== undefined) {
+      o.pidAlive = result.pidAlive;
+      o.pidAt = nowIso();
+    }
     if (result.logAgeSec !== undefined) {
       // The log was read, so every log field is current: absent means not in the log.
       const size = result.logSize ?? null;
@@ -243,6 +285,7 @@ export default async function plugin(bb: BbPluginApi) {
     const o = r.observed;
     if (what.process || what.logChanged) {
       o.pidAlive = null;
+      o.pidAt = null;
       o.exitMarker = null;
       o.logError = null;
       o.logTail = null;
@@ -267,13 +310,18 @@ export default async function plugin(bb: BbPluginApi) {
         o.gpusAt = null;
       }
       chartsStep.delete(r.id);
-      void bb.storage.kv.delete(`history:${r.id}`);
+      store.deleteHistory(r.id);
     }
     if (what.process || what.logChanged || what.job) {
       o.sshError = null;
       sshRecheck.add(r.id);
     }
     r.progress = null;
+    // A new attempt: its health events may be announced again, and its step
+    // rate is measured from scratch. (The end events go when the run leaves
+    // its end state, see setStatus.)
+    r.events = r.events.filter((event) => END_EVENTS.has(event.kind));
+    r.pace = null;
   }
 
   async function probeHost(host: string, list: Run[]) {
@@ -342,7 +390,10 @@ export default async function plugin(bb: BbPluginApi) {
             if (r.pid && pids.has(r.pid)) alive = true;
           }),
         );
-        if (r.pid !== null && errors.length === 0) r.observed.pidAlive = alive;
+        if (r.pid !== null && errors.length === 0) {
+          r.observed.pidAlive = alive;
+          r.observed.pidAt = nowIso();
+        }
         if (gpus.length > 0) {
           r.observed.gpus = gpus.sort((a, b) => a.node.localeCompare(b.node) || a.index - b.index);
           r.observed.gpuSource = "nvidia-smi";
@@ -359,18 +410,132 @@ export default async function plugin(bb: BbPluginApi) {
   let lastWake = 0;
 
   function setStatus(r: Run, status: RunStatus, reason: string | null) {
-    if (r.status !== status) r.statusSince = nowIso();
+    if (r.status !== status) {
+      r.statusSince = nowIso();
+      // A run that leaves its end state runs again: its next end is a new event.
+      if (TERMINAL.has(r.status) && !TERMINAL.has(status)) r.events = r.events.filter((event) => !END_EVENTS.has(event.kind));
+    }
     r.status = status;
     r.statusReason = reason;
   }
 
-  async function notify(r: Run) {
+  // --- events --------------------------------------------------------------
+  const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 200);
+
+  /** Why a thread cannot get a message (not found, deleted, archived), or null. */
+  async function threadBlock(threadId: string): Promise<string | null> {
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      if (thread.deletedAt != null) return `not sent: thread ${threadId} was deleted`;
+      if (thread.archivedAt != null) return `not sent: thread ${threadId} is archived`;
+      return null;
+    } catch (error) {
+      return `not sent: thread ${threadId} not found (${errorText(error)})`;
+    }
+  }
+
+  /** One message into a thread that exists and is not archived. Returns what happened. */
+  async function tellThread(threadId: string, text: string): Promise<string> {
+    const blocked = await threadBlock(threadId);
+    if (blocked) return blocked;
+    try {
+      // Behind a running turn, not into it: the event gets a turn of its own.
+      const sent = await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
+      return sent.delivery;
+    } catch (error) {
+      return `failed: ${errorText(error)}`;
+    }
+  }
+
+  /** Why the run sends no messages to a thread, or null when it does. */
+  const threadOff = (r: Run, notifyThread: boolean) =>
+    !notifyThread
+      ? "not sent: the notifyThread setting is off"
+      : !r.threadNotify
+        ? "not sent: thread messages are off for this run"
+        : !r.threadId
+          ? "not sent: the run has no owning thread"
+          : null;
+
+  /**
+   * Why each channel stays silent for an event of this run, or null when it
+   * is used. `fromThread`: the thread whose own command caused the event.
+   */
+  function channelSkips(
+    r: Run,
+    kind: EventKind,
+    s: { notifyThread: boolean; notifyFinished: boolean },
+    fromThread: string | null,
+    byHand: boolean,
+  ) {
+    const silent = r.archived
+      ? "not sent: the run is archived"
+      : r.stale
+        ? "not sent: the run ended while its stored state was out of date"
+        : null;
+    const thread = threadOff(r, s.notifyThread) ?? (fromThread === r.threadId ? "not sent: the status was set from this thread" : null);
+    // Whoever set the status knows it; agents mark runs they stopped on purpose.
+    const telegram = byHand
+      ? "not sent: the status was set by hand"
+      : kind === "finished" && !s.notifyFinished
+        ? "not sent: the notifyFinished setting is off"
+        : null;
+    return { thread: silent ?? thread, telegram: silent ?? telegram };
+  }
+
+  /**
+   * Announce one event of a run: one message to the owning thread and one to
+   * Telegram. Each kind is sent once per attempt (`stalled` again every 2 h
+   * while it lasts, three times at most) and never for an archived run.
+   * `what` is the event in one phrase; `byHand`: a status set with `update --status`.
+   */
+  async function emit(r: Run, kind: EventKind, what: string, fromThread: string | null = null, byHand = false) {
+    const sent = r.events.find((event) => event.kind === kind);
+    const repeat = kind === "stalled" && sent !== undefined && sent.count < STALL_NOTICES && Date.now() - Date.parse(sent.at) >= STALL_REPEAT_MS;
+    if (sent && !repeat) return;
+    const end = END_EVENTS.has(kind);
+    // Only the end of an archived or stale run is recorded (as not sent), so that it is not announced later.
+    if ((r.archived || r.stale) && !end) return;
+    const count = (sent?.count ?? 0) + 1;
+    const detail = count === 1 ? what : `${what} (notice ${count} of ${STALL_NOTICES}${count === STALL_NOTICES ? ", the last one" : ""})`;
+    // The texts are built and the event is recorded before the first await: a
+    // check and a command that find the same event at the same time send it once.
+    const at = nowIso();
+    const text = eventLine(r, kind, detail);
+    const message = eventMessage(r, kind, detail);
+    const telegramText = telegramMessage(r, kind, detail);
+    const record = (thread: string, telegram: string) => {
+      r.events = [...r.events.filter((event) => event.kind !== kind), { kind, at, count, text, thread, telegram }];
+    };
+    record("sending", "sending");
     const s = await settings.get();
-    const message = r.status === "crashed" ? crashMessage(r) : s.notifyFinished && r.status === "finished" ? finishMessage(r) : null;
-    if (!message || r.notifiedAt) return;
-    r.notifiedAt = nowIso();
-    r.notifyResult = await sendTelegram(helperPath(s.telegramHelper), message);
-    bb.log.info(`notified ${r.id} (${r.status}): ${r.notifyResult}`);
+    const skip = channelSkips(r, kind, s, fromThread, byHand);
+    const thread = skip.thread ?? (await tellThread(r.threadId!, message));
+    const telegram = skip.telegram ?? (await sendTelegram(helperPath(s.telegramHelper), telegramText));
+    record(thread, telegram);
+    if (end) r.stale = false;
+    // As before events: a Telegram attempt for the end of the run closes it.
+    if (end && !r.notifiedAt && (kind === "crashed" || s.notifyFinished)) {
+      r.notifiedAt = at;
+      r.notifyResult = telegram;
+    }
+    bb.log.info(`event ${kind} for ${r.id}: thread ${thread}; telegram ${telegram}`);
+  }
+
+  /** Announce that the run crashed or finished. */
+  const emitEnd = (r: Run, fromThread: string | null = null, byHand = false) =>
+    emit(r, r.status === "crashed" ? "crashed" : "finished", r.statusReason ?? (r.status === "crashed" ? "unknown reason" : ""), fromThread, byHand);
+
+  /** The step rate of a training run, read at this poll; a slow period once it has lasted `slowMinutes`. */
+  function trackPace(r: Run, slowFactor: number, slowMinutes: number) {
+    const wb = r.observed.wandb;
+    if (!wb || wb.state !== "running" || wb.lastStep === null || wb.lastStep <= 0) return null;
+    // Past the last step the run evaluates or uploads: no steps is normal then.
+    const total = r.progress?.totalSteps ?? null;
+    if (total !== null && wb.lastStep >= total) return null;
+    const { pace, slow } = observePace(r.pace, { at: Date.now(), step: wb.lastStep, stepKey: wb.stepKey }, { slowFactor, slowMinutes });
+    r.pace = pace;
+    return slow;
   }
 
   async function checkNow(ids: string[] | null, force: boolean): Promise<void> {
@@ -380,6 +545,8 @@ export default async function plugin(bb: BbPluginApi) {
       bb.realtime.publish(CHANGED, {});
       const s = await settings.get();
       const now = Date.now();
+      /** A probe that answered in this cycle, without an error. */
+      const checkedNow = (at: string | null, error: string | null) => at !== null && error === null && Date.parse(at) >= now;
       const active = runs.filter(
         // Explicit ids include archived and finished runs.
         (r) => (ids ? ids.includes(r.id) : !r.archived && (!TERMINAL.has(r.status) || (r.status === "crashed" && !r.notifiedAt))),
@@ -402,7 +569,10 @@ export default async function plugin(bb: BbPluginApi) {
           !r.wandb ||
           r.observed.wandbError !== null ||
           r.status === "preparing" ||
-          ((wb === "crashed" || wb === "failed" || wb === "killed") && !r.notifiedAt);
+          // Whether the process outlived the end that wandb reports (see
+          // resolveStatus), and the log error line of a crash for its
+          // notification; a stale end sends none.
+          ((wb === "crashed" || wb === "failed" || wb === "killed" || wb === "finished") && !r.notifiedAt && !r.stale);
         const due = force || now - (lastSsh.get(r.id) ?? 0) >= s.sshPollSeconds * 1000;
         return needed && due;
       });
@@ -420,8 +590,9 @@ export default async function plugin(bb: BbPluginApi) {
         }
       }
 
-      // 3. Status, then notifications.
+      // 3. Status, then events.
       for (const r of active) {
+        const before = r.status;
         const resolved = resolveStatus({
           observed: r.observed,
           hasWandb: r.wandb !== null,
@@ -446,10 +617,26 @@ export default async function plugin(bb: BbPluginApi) {
           setStatus(r, resolved.status, resolved.reason);
         }
         r.progress = computeProgress(r, Date.now());
-        const overLimit = r.status === "running" || r.status === "fixed" ? limitWarning(r.progress) : null;
+        const training = r.status === "running" || r.status === "fixed";
+        const overLimit = training ? limitWarning(r.progress) : null;
         r.warnings = TERMINAL.has(r.status) ? [] : overLimit ? [...resolved.warnings, overLimit] : resolved.warnings;
         r.updatedAt = nowIso();
-        if (TERMINAL.has(r.status)) await notify(r);
+        if (TERMINAL.has(r.status)) {
+          // The end is an event when it is found, not on later checks of an ended
+          // run. A crash stays open until its notification was attempted.
+          if (r.status !== before || (r.status === "crashed" && !r.notifiedAt)) await emitEnd(r);
+          continue;
+        }
+        // Health events need a reading taken in this cycle: an unreachable wandb
+        // API or SSH host must not look like a stalled or slow run.
+        const wandbNow = checkedNow(r.observed.wandbCheckedAt, r.observed.wandbError);
+        const sshNow = checkedNow(r.observed.sshCheckedAt, r.observed.sshError);
+        if (r.stale && (wandbNow || sshNow)) r.stale = false; // seen alive: its end is news again
+        const stall = resolved.stall && (resolved.stall.source === "wandb" ? wandbNow : sshNow) ? resolved.stall : null;
+        if (stall) await emit(r, "stalled", stallText(stall));
+        const slow = training && wandbNow ? trackPace(r, s.slowFactor, s.slowMinutes) : null;
+        if (slow && !stall) await emit(r, "slow", slowText(slow));
+        if (overLimit && wandbNow && (r.observed.wandb?.runtimeSec ?? 0) >= LIMIT_MIN_RUNTIME_SEC) await emit(r, "limit", overLimit);
       }
       lastCycleAt = nowIso();
       await bb.storage.kv.set("lastCycleAt", lastCycleAt);
@@ -494,7 +681,21 @@ export default async function plugin(bb: BbPluginApi) {
     "total-steps"?: number;
     "step-key"?: string;
     link?: string[];
+    "on-finish"?: string;
+    "on-crash"?: string;
+    "no-thread-notify"?: boolean;
+    "thread-notify"?: boolean;
   };
+
+  /** The thread named by `--thread`, checked to exist. "": none. undefined: the flag was not given. */
+  async function threadOption(value: string | undefined): Promise<string | null | undefined> {
+    const id = value?.trim();
+    if (id === undefined || id === "") return id === undefined ? undefined : null;
+    await bb.sdk.threads.get({ threadId: id }).catch(() => {
+      throw new PluginCliError(`no thread ${id}`, { code: "thread_not_found", hint: "Pass a thread id (thr_...) from `bb thread list`." });
+    });
+    return id;
+  }
 
   function applyFields(r: Run, f: Fields) {
     const before = { host: r.host, job: r.jobId, pid: r.pid, log: r.logPath, wandb: r.wandb ? wandbUrl(r.wandb) : null };
@@ -525,6 +726,19 @@ export default async function plugin(bb: BbPluginApi) {
       if (!match) throw new PluginCliError(`bad --link "${link}"`, { code: "bad_link", hint: "Use --link label=https://..." });
       r.links = [...r.links.filter((l) => l.label !== match[1]), { label: match[1]!.trim(), url: match[2]! }];
     }
+    for (const [flag, field] of [["on-finish", "onFinish"], ["on-crash", "onCrash"]] as const) {
+      const text = f[flag]?.trim();
+      if (text === undefined) continue;
+      if (text.length > INSTRUCTION_MAX) {
+        throw new PluginCliError(`--${flag} has ${text.length} characters; the limit is ${INSTRUCTION_MAX}`, {
+          code: "too_long",
+          hint: "Name the next step in a few sentences. Put long instructions in a file and name the file.",
+        });
+      }
+      r[field] = text || null;
+    }
+    if (f["no-thread-notify"]) r.threadNotify = false;
+    if (f["thread-notify"]) r.threadNotify = true;
     if (r.jobId && !/^\d+(_\d+)?$/.test(r.jobId)) {
       throw new PluginCliError(`bad Slurm job id "${r.jobId}"`, { code: "bad_job", hint: "Pass the numeric id from sbatch/squeue." });
     }
@@ -541,14 +755,18 @@ export default async function plugin(bb: BbPluginApi) {
     const job = r.jobId !== before.job || hostChanged;
     if (process || logChanged || job || wandbChanged) {
       resetObservations(r, { process, logChanged, job, wandb: wandbChanged });
+      // A new attempt: the end that wandb still shows is the previous one. A
+      // run seen only through wandb has nothing else to tell it apart, so
+      // there wandb keeps the last word.
+      if (r.pid !== null || r.jobId || r.logPath) r.observeSince = nowIso();
     }
     r.updatedAt = nowIso();
   }
 
-  function addRun(f: Fields, threadId: string | null): { run: Run; existing: boolean } {
-    const probeRun: Run = {
+  function blankRun(name: string, threadId: string | null): Run {
+    return {
       id: "",
-      name: f.name ?? "run",
+      name,
       createdAt: nowIso(),
       updatedAt: nowIso(),
       threadId,
@@ -576,7 +794,17 @@ export default async function plugin(bb: BbPluginApi) {
       notifyResult: null,
       archived: false,
       observed: emptyObserved(),
+      stale: false,
+      onFinish: null,
+      onCrash: null,
+      threadNotify: true,
+      events: [],
+      pace: null,
     };
+  }
+
+  function addRun(f: Fields, threadId: string | null): { run: Run; existing: boolean } {
+    const probeRun = blankRun(f.name ?? "run", threadId);
     applyFields(probeRun, f);
     // Re-registering the same wandb run or Slurm job updates it instead.
     const same = runs.find(
@@ -597,11 +825,7 @@ export default async function plugin(bb: BbPluginApi) {
   // --- RPC -----------------------------------------------------------------
   bb.rpc.register(rpcContract, {
     snapshot: () => snapshot(),
-    history: async ({ id }) => {
-      const raw = await bb.storage.kv.get<unknown>(`history:${id}`);
-      const parsed = historySchema.safeParse(raw);
-      return parsed.success ? parsed.data : null;
-    },
+    history: async ({ id }) => store.history(id),
     refresh: async ({ id }) => {
       void checkNow(id ? [id] : runs.filter((r) => !r.archived && !TERMINAL.has(r.status)).map((r) => r.id), true);
       return snapshot();
@@ -619,7 +843,7 @@ export default async function plugin(bb: BbPluginApi) {
       const r = find(id);
       if (r) {
         runs.splice(runs.indexOf(r), 1);
-        await bb.storage.kv.delete(`history:${r.id}`);
+        store.deleteHistory(r.id);
         await save();
       }
       return snapshot();
@@ -659,7 +883,15 @@ export default async function plugin(bb: BbPluginApi) {
     if (o.logTail) lines.push(`    last log line: ${o.logTail}`);
     if (o.sshError) lines.push(`    ssh: ${o.sshError}`);
     if (o.wandbError) lines.push(`    wandb error: ${o.wandbError}`);
-    if (r.notifiedAt) lines.push(`    telegram: ${r.notifyResult}`);
+    lines.push(`    thread: ${r.threadId ?? "none"}${r.threadNotify ? "" : " (event messages off for this run)"}`);
+    if (r.onFinish) lines.push(`    on finish: ${r.onFinish}`);
+    if (r.onCrash) lines.push(`    on crash: ${r.onCrash}`);
+    for (const event of r.events) {
+      const times = event.count > 1 ? ` (${event.count} times, last)` : "";
+      lines.push(`    event ${event.kind} at ${event.at}${times} — thread: ${event.thread}; telegram: ${event.telegram}`);
+    }
+    // An end that was announced before events were recorded.
+    if (r.notifiedAt && !r.events.some((event) => END_EVENTS.has(event.kind))) lines.push(`    telegram: ${r.notifyResult}`);
     for (const link of r.links) lines.push(`    ${link.label}: ${link.url}`);
     return lines.join("\n");
   }
@@ -697,8 +929,26 @@ export default async function plugin(bb: BbPluginApi) {
         "wandb history key of the training step. Default: trainer/global_step, global_step, train/global_step, trainer/step, train/step, step, then _step. Empty string: automatic",
     },
     link: { type: "string", repeatable: true, description: "Extra link as label=https://..., repeatable" },
+    "on-finish": {
+      type: "string",
+      aliases: ["on-finished", "then"],
+      description: `What the owning agent must do when the run finishes: the next pipeline step agreed with the user, e.g. "run the benchmark matrix and write the results table against the baselines". Sent to the thread with the finish message. Max ${INSTRUCTION_MAX} characters; empty string clears`,
+    },
+    "on-crash": {
+      type: "string",
+      aliases: ["on-crashed", "on-fail"],
+      description: `What the owning agent must do when the run crashes. Max ${INSTRUCTION_MAX} characters; empty string clears`,
+    },
+    thread: {
+      type: "string",
+      aliases: ["thread-id"],
+      description: "bb thread (thr_...) that owns the run and gets its event messages. Default: the thread you run this in. Empty string: none",
+    },
+    "no-thread-notify": { type: "boolean", description: "Send no event messages to the thread for this run (Telegram is not affected)" },
+    "thread-notify": { type: "boolean", description: "Send event messages to the thread again (undoes --no-thread-notify)" },
     json: { type: "boolean", description: "Emit JSON" },
   } as const;
+  const runConstraints = [{ kind: "at-most-one", options: ["no-thread-notify", "thread-notify"] }] as const;
 
   const reply = (json: boolean, value: unknown, text: string) => ({ exitCode: 0, stdout: json ? JSON.stringify(value) : text });
   const mustFind = (id: string) => {
@@ -715,17 +965,24 @@ export default async function plugin(bb: BbPluginApi) {
         add: cliCommand({
           summary: "Register a run you just launched (prints its id)",
           options: { ...runOptions, name: { ...runOptions.name, required: true } },
-          constraints: [{ kind: "at-least-one", options: ["job", "pid", "log", "wandb"] }],
+          constraints: [{ kind: "at-least-one", options: ["job", "pid", "log", "wandb"] }, ...runConstraints],
           async run({ options }, ctx) {
-            const { run: r, existing } = addRun(options, ctx.threadId ?? null);
+            const owner = await threadOption(options.thread);
+            const { run: r, existing } = addRun(options, owner === undefined ? (ctx.threadId ?? null) : owner);
+            // An existing run keeps its thread unless --thread names another.
+            if (existing && owner !== undefined) r.threadId = owner;
             await save();
+            const quiet = threadOff(r, (await settings.get()).notifyThread);
+            const lines = [
+              `${existing ? "Updated existing" : "Registered"} run ${r.id} (${r.name}); first check started.`,
+              quiet
+                ? `No event messages to a thread (${quiet.replace("not sent: ", "")}); Telegram only.`
+                : `ML Watch messages thread ${r.threadId} when the run crashes, finishes, stalls or slows down. Do not poll it.`,
+              r.onFinish ? null : `No --on-finish yet. Set the next pipeline step: bb ml-watch update ${r.id} --on-finish "..."`,
+              `Watch: bb ml-watch show ${r.id}`,
+            ];
             void checkNow([r.id], true);
-            return reply(
-              options.json,
-              r,
-              `${existing ? "Updated existing" : "Registered"} run ${r.id} (${r.name}); first check started.\n` +
-                `Watch: bb ml-watch show ${r.id}`,
-            );
+            return reply(options.json, r, lines.filter((line) => line !== null).join("\n"));
           },
         }),
         update: cliCommand({
@@ -737,16 +994,21 @@ export default async function plugin(bb: BbPluginApi) {
               type: "enum",
               values: STATUSES,
               description:
-                "Set the status by hand; old SSH results are dropped and re-checked. 'fixed' after a crash: monitored again like running, and a new crash notifies again",
+                "Set the status by hand; old SSH results are dropped and re-checked. crashed/finished: recorded, no Telegram. 'fixed' after a crash: monitored again like running, and a new crash notifies again",
             },
             reason: { type: "string", description: "Reason shown with --status" },
           },
-          async run({ positionals, options }) {
+          constraints: runConstraints,
+          async run({ positionals, options }, ctx) {
             const r = mustFind(positionals.id);
+            const owner = await threadOption(options.thread);
             applyFields(r, options);
+            if (owner !== undefined) r.threadId = owner;
             if (options.status) {
               const reason = options.reason ?? "set by hand";
+              const before = r.status;
               setStatus(r, options.status, reason);
+              r.stale = false;
               // Earlier observations describe the old attempt.
               resetObservations(r, { process: true, job: true });
               r.observeSince = nowIso();
@@ -758,7 +1020,11 @@ export default async function plugin(bb: BbPluginApi) {
                 r.notifiedAt = null;
                 r.notifyResult = null;
               }
-              if (TERMINAL.has(r.status)) await notify(r);
+              // Recorded, but not sent to Telegram nor to the thread that set it:
+              // they know. The owning thread hears of it when another thread set it.
+              if (TERMINAL.has(r.status) && (r.status !== before || (r.status === "crashed" && !r.notifiedAt))) {
+                await emitEnd(r, ctx.threadId ?? null, true);
+              }
             }
             await save();
             // A status set to finished/crashed by hand stays; anything else is checked now.
@@ -779,7 +1045,7 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         show: cliCommand({
-          summary: "Show one run in detail (status reason, GPUs, log tail, links)",
+          summary: "Show one run in detail (status reason, GPUs, log tail, links, events sent)",
           positionals: [{ name: "id", description: "Run id (a unique prefix works)", required: true }],
           options: { json: { type: "boolean", description: "Emit JSON" } },
           async run({ positionals, options }) {
@@ -825,16 +1091,74 @@ export default async function plugin(bb: BbPluginApi) {
           async run({ positionals }) {
             const r = mustFind(positionals.id);
             runs.splice(runs.indexOf(r), 1);
-            await bb.storage.kv.delete(`history:${r.id}`);
+            store.deleteHistory(r.id);
             await save();
             return { exitCode: 0, stdout: `Removed ${r.id}` };
           },
         }),
         "test-notify": cliCommand({
-          summary: "Send a test Telegram message through the configured helper",
-          async run() {
-            const result = await sendTelegram(helperPath((await settings.get()).telegramHelper), "🧪 ML Watch: test notification");
-            return { exitCode: result.startsWith("failed") ? 1 : 0, stdout: result };
+          summary: "Test notifications: Telegram (no options), a thread (--thread), or print an event message without sending (--dry-run)",
+          options: {
+            thread: {
+              type: "string",
+              aliases: ["thread-id"],
+              description: "Thread to test (thr_...). Without --dry-run a test line that asks for no action is sent to it",
+            },
+            "dry-run": { type: "boolean", description: "Print the thread message and the Telegram text of an event; send nothing" },
+            run: { type: "string", description: "With --dry-run: the run whose event to print. Default: a sample run" },
+            event: { type: "enum", values: EVENTS, description: "With --dry-run: the event to print. Default: finished" },
+          },
+          constraints: [
+            { kind: "requires", option: "run", needs: ["dry-run"] },
+            { kind: "requires", option: "event", needs: ["dry-run"] },
+          ],
+          async run({ options }, ctx) {
+            const s = await settings.get();
+            const owner = await threadOption(options.thread);
+            if (!options["dry-run"]) {
+              const result =
+                owner === undefined
+                  ? await sendTelegram(helperPath(s.telegramHelper), "🧪 ML Watch: test notification")
+                  : owner === null
+                    ? "failed: --thread needs a thread id"
+                    : await tellThread(owner, "[ml-watch] Test message: ML Watch can reach this thread. No action is needed.");
+              return { exitCode: /^(failed|not sent)/.test(result) ? 1 : 0, stdout: result };
+            }
+            const kind = options.event ?? "finished";
+            const run: Run = options.run
+              ? { ...mustFind(options.run) }
+              : {
+                  ...blankRun("example-run", ctx.threadId ?? null),
+                  id: "000000",
+                  progress: { step: 40000, totalSteps: 100000, totalSource: "manual", percent: 40, elapsedSec: 14400, etaSec: 21600, limitLeftSec: null, at: nowIso() },
+                };
+            if (owner !== undefined) run.threadId = owner;
+            const detail =
+              kind === "crashed"
+                ? (run.status === "crashed" && run.statusReason) || "exit code 1: RuntimeError: CUDA out of memory"
+                : kind === "finished"
+                  ? (run.status === "finished" && run.statusReason) || "exit code 0"
+                  : kind === "stalled"
+                    ? stallText({ source: run.wandb ? "wandb" : "log", minutes: 45 })
+                    : kind === "slow"
+                      ? slowText({ recent: 0.4, typical: 1.2, minutes: 35 })
+                      : ((run.progress && limitWarning(run.progress)) ?? "ETA 10.0 h exceeds the Slurm time left (6.0 h)");
+            // On the copy only: the texts of an end read the status and its reason.
+            if (kind === "crashed" || kind === "finished") Object.assign(run, { status: kind, statusReason: detail });
+            const skip = channelSkips(run, kind, s, null, false);
+            const thread = skip.thread ?? (await threadBlock(run.threadId!)) ?? "would be sent";
+            return {
+              exitCode: 0,
+              stdout: [
+                `Dry run of the "${kind}" event of ${options.run ? `run ${run.id}` : "a sample run"}. Nothing is sent.`,
+                "",
+                `Thread ${run.threadId ?? "(none)"}: ${thread}`,
+                eventMessage(run, kind, detail),
+                "",
+                `Telegram: ${skip.telegram ?? "would be sent"}`,
+                telegramMessage(run, kind, detail),
+              ].join("\n"),
+            };
           },
         }),
       },

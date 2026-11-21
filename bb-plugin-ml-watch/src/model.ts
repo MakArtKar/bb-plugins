@@ -61,6 +61,8 @@ export const observedSchema = z.object({
   slurm: slurmSchema.nullable(),
   /** Process liveness of `pid` (null: no pid or not checked). */
   pidAlive: z.boolean().nullable(),
+  /** When `pidAlive` was read. */
+  pidAt: z.string().nullable().default(null),
   /** Exit code from a `MLWATCH_EXIT=<code>` line in the log. */
   exitMarker: z.number().nullable(),
   /** Last error-looking line in the log tail (Traceback, CUDA OOM, ...). */
@@ -84,6 +86,7 @@ export type Observed = z.infer<typeof observedSchema>;
 export const emptyObserved = (): Observed => ({
   slurm: null,
   pidAlive: null,
+  pidAt: null,
   exitMarker: null,
   logError: null,
   logTail: null,
@@ -117,12 +120,55 @@ export const progressSchema = z.object({
 });
 export type Progress = z.infer<typeof progressSchema>;
 
+/**
+ * Events announced to the owning thread and Telegram. `crashed` and
+ * `finished` end an attempt; the others are health events of a live run.
+ */
+export const EVENTS = ["crashed", "finished", "stalled", "slow", "limit"] as const;
+export const eventKindSchema = z.enum(EVENTS);
+export type EventKind = z.infer<typeof eventKindSchema>;
+export const END_EVENTS: ReadonlySet<EventKind> = new Set(["crashed", "finished"]);
+
+/** One announced event of the current attempt. */
+export const eventSchema = z.object({
+  kind: eventKindSchema,
+  /** When it was last sent, and how many times (`stalled` repeats while it lasts). */
+  at: z.string(),
+  count: z.number().default(1),
+  /** The event in one line, as sent. */
+  text: z.string(),
+  /** Result per channel: "sent", "queued", the helper's answer, or "not sent: <why>". */
+  thread: z.string(),
+  telegram: z.string(),
+});
+export type RunEvent = z.infer<typeof eventSchema>;
+
+/** A step reading: [epoch ms, training step]. */
+const readingSchema = z.tuple([z.number(), z.number()]);
+
+/** Step-rate state of the current attempt, for the `slow` event (src/pace.ts). */
+export const paceSchema = z.object({
+  /** wandb history key the steps come from; another key starts over. */
+  stepKey: z.string(),
+  /** First reading of the attempt. */
+  first: readingSchema,
+  /** Readings taken outside a slow period, and how many of them saw the step advance. */
+  polls: z.number(),
+  advances: z.number(),
+  /** Recent readings, oldest first: the start of the recent window and what follows. */
+  recent: z.array(readingSchema),
+  /** The reading at which the current slow period began, and the typical rate (steps/s) it is compared with. */
+  slowFrom: readingSchema.nullable(),
+  typical: z.number().nullable(),
+});
+export type Pace = z.infer<typeof paceSchema>;
+
 export const runSchema = z.object({
   id: z.string(),
   name: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
-  /** BB thread whose agent registered the run. */
+  /** BB thread that owns the run and gets its event messages: the registering thread, or `--thread`. */
   threadId: z.string().nullable(),
   command: z.string().nullable(),
   /** SSH alias from ~/.ssh/config, or "local" for this machine. */
@@ -152,9 +198,9 @@ export const runSchema = z.object({
   fixedAt: z.string().nullable().default(null),
   fixReason: z.string().nullable().default(null),
   /**
-   * Observations before this time are stale (set on a manual status change or
-   * a new pid/log/job/wandb): wandb terminal states with an older heartbeat
-   * are ignored.
+   * Start of the current attempt: registration, a new pid/log/job/wandb run,
+   * or a status set by hand. A wandb end state with an older heartbeat
+   * belongs to an earlier attempt of the same wandb run and is ignored.
    */
   observeSince: z.string().nullable().default(null),
   /** Log byte offset: exit markers and errors before it belong to an earlier attempt. */
@@ -162,9 +208,79 @@ export const runSchema = z.object({
   /** Take `logBaseline` from the log size at the next probe. */
   logBaselinePending: z.boolean().default(false),
   progress: progressSchema.nullable().default(null),
+  /**
+   * Moved from the 0.1.0 KV store while not ended. That store stopped saving
+   * once it was full, so this state can be days old and its end may have been
+   * announced already: the first end found is recorded without a notification.
+   * Cleared once a fresh check sees the run alive, or by `update --status`.
+   */
+  stale: z.boolean().default(false),
+  /** What the owning agent must do when the run finishes or crashes (`--on-finish`, `--on-crash`). */
+  onFinish: z.string().nullable().default(null),
+  onCrash: z.string().nullable().default(null),
+  /** false: no event messages to the owning thread for this run (`--no-thread-notify`). */
+  threadNotify: z.boolean().default(true),
+  /** Events announced for the current attempt, at most one entry per kind. */
+  events: z.array(eventSchema).default([]),
+  pace: paceSchema.nullable().default(null),
 });
 export type Run = z.infer<typeof runSchema>;
 
+/** Longest `--on-finish` / `--on-crash` text. */
+export const INSTRUCTION_MAX = 2000;
+
+const clip = <T extends string | null>(value: T, max: number): T =>
+  (value !== null && value.length > max ? `${value.slice(0, max - 1)}…` : value) as T;
+/** Names of metrics and chart keys are used as given, so a too long one is dropped, not cut. */
+const names = (values: string[], count: number) => values.filter((value) => value.length <= 200).slice(0, count);
+
+/**
+ * Cap, in place, every field that a log, a command line or wandb can make
+ * arbitrarily long, so the size of one stored run has a fixed upper bound
+ * (under 200 KB for the worst input) whatever a probe returns. Real runs
+ * take a few KB and are far below every cap.
+ */
+export function boundRun(r: Run): Run {
+  r.name = clip(r.name, 200);
+  r.command = clip(r.command, 4000);
+  r.logPath = clip(r.logPath, 1000);
+  r.statusReason = clip(r.statusReason, 1000);
+  r.fixReason = clip(r.fixReason, 1000);
+  r.notifyResult = clip(r.notifyResult, 500);
+  r.warnings = r.warnings.slice(0, 10).map((warning) => clip(warning, 300));
+  r.links = r.links.slice(-10).map((link) => ({ label: clip(link.label, 100), url: clip(link.url, 500) }));
+  r.charts = r.charts ? r.charts.slice(0, 12).map((group) => names(group, 8)) : null;
+  r.onFinish = clip(r.onFinish, INSTRUCTION_MAX);
+  r.onCrash = clip(r.onCrash, INSTRUCTION_MAX);
+  r.events = r.events.slice(-EVENTS.length).map((event) => ({
+    ...event,
+    text: clip(event.text, 600),
+    thread: clip(event.thread, 300),
+    telegram: clip(event.telegram, 300),
+  }));
+  if (r.pace) r.pace.recent = r.pace.recent.slice(-64);
+  const o = r.observed;
+  o.logTail = clip(o.logTail, 300);
+  o.logError = clip(o.logError, 300);
+  o.sshError = clip(o.sshError, 400);
+  o.wandbError = clip(o.wandbError, 400);
+  // The node probe reads at most 16 nodes; 128 covers 8 GPUs on each.
+  o.gpus = o.gpus.slice(0, 128).map((gpu) => ({ ...gpu, node: clip(gpu.node, 64), name: clip(gpu.name, 64) }));
+  if (o.slurm) {
+    o.slurm.state = clip(o.slurm.state, 100);
+    o.slurm.reason = clip(o.slurm.reason, 300);
+    o.slurm.nodes = o.slurm.nodes.slice(0, 64).map((node) => clip(node, 64));
+  }
+  if (o.wandb) {
+    o.wandb.displayName = clip(o.wandb.displayName, 200);
+    o.wandb.host = clip(o.wandb.host, 200);
+    o.wandb.gpuName = clip(o.wandb.gpuName, 100);
+    o.wandb.command = clip(o.wandb.command, 4000);
+    // Only read right after a poll, to pick the default charts from the full list.
+    o.wandb.metricKeys = names(o.wandb.metricKeys, 100);
+  }
+  return r;
+}
 
 /** One chart: overlaid series, each a list of [step, value]. */
 export const chartSchema = z.object({
