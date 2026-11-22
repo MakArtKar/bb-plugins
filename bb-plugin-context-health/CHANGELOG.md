@@ -6,6 +6,14 @@ All notable changes to Context Health are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Loaded skills now include skills that Claude Code loads with its Skill tool,
+  skills the user runs as `/name` commands, and `SKILL.md` reads recorded
+  without file content. Each load shows how the skill was loaded and the size
+  of its `SKILL.md` when the bb server can read the file.
+- Available skills mark the skills that are loaded in the thread.
+
 ## 0.1.2 - 2026-09-29
 
 ### Added

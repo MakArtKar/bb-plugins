@@ -32,6 +32,29 @@ async function withAppTest(run: (app: CapturedPluginApp, render: typeof renderSl
   }
 }
 
+test('loaded skills list Skill tool and /command loads with SKILL.md sizes, and mark them in the inventory', async () => {
+  await withAppTest(async (app, renderSlot, fireEvent) => {
+    const filePath = '/home/u/.claude/skills/ship/SKILL.md';
+    const slot = renderSlot(app.threadPanelActions[0]!, { threadId: 'thr_test', params: null }, {
+      rpc: { inspect: () => ({ provider: 'claude-code', updatedAt: Date.now(), usage: null, entries: [], notices: [], source: 'BB normalized thread events', compacted: false,
+        skillLoads: [
+          { name: 'ship', filePath, via: 'command', tokens: 1234, description: 'Land accepted work' },
+          { name: 'anthropic-skills:docx', filePath: '', via: 'skill-tool', tokens: null, description: null },
+        ],
+        skills: [{ id: 'ship', name: 'ship', description: 'Land accepted work', filePath, scope: 'provider-user', pluginId: null }, { id: 'other', name: 'other', description: null, filePath: '/other/SKILL.md', scope: 'plugin', pluginId: 'x' }] }) },
+    });
+    try {
+      fireEvent.click(await slot.findByRole('button', { name: /Loaded skills/ }));
+      assert.ok(await slot.findByText(`Typed as /command · ≈ ${(1234).toLocaleString()} tokens in SKILL.md`));
+      assert.ok(await slot.findByText('Skill tool · size unknown'));
+      assert.ok(await slot.findByText('Not in this provider’s skill inventory.'));
+      fireEvent.click(await slot.findByRole('button', { name: /Available skills/ }));
+      assert.ok(await slot.findByText('provider-user · loaded'));
+      assert.ok(await slot.findByText('x · available'));
+    } finally { slot.lifecycle.unmount(); }
+  });
+});
+
 test('panel filters, sorts and pages entries, and renders skill inventory', async () => {
   await withAppTest(async (app, renderSlot, fireEvent) => {
     const slot = renderSlot(app.threadPanelActions[0]!, { threadId: 'thr_test', params: null }, {

@@ -6,6 +6,25 @@ import './app.css';
 
 type Report = z.infer<typeof rpcContract.inspect.output>;
 const number = (n: number) => n.toLocaleString();
+type LoadedSkill = { key: string; name: string; filePath: string; how: string; size: string; description: string | null; preview: string | null };
+const loadedVia = { 'skill-tool': 'Skill tool', command: 'Typed as /command', 'file-read': 'File read' } as const;
+
+// One row per skill: loads recorded without skill text (Skill tool, /command, file read) first,
+// then reads whose result shows the skill text.
+export function loadedSkillList(report: Pick<Report, 'entries' | 'skillLoads'> | null): LoadedSkill[] {
+  const rows = new Map<string, LoadedSkill>();
+  for (const load of report?.skillLoads ?? []) {
+    const key = load.filePath || load.name;
+    if (!rows.has(key)) rows.set(key, { key, name: load.name, filePath: load.filePath, how: loadedVia[load.via],
+      size: load.tokens === null ? 'size unknown' : `≈ ${number(load.tokens)} tokens in SKILL.md`, description: load.description, preview: null });
+  }
+  for (const entry of report?.entries ?? []) {
+    const skill = entry.loadedSkill;
+    if (skill && !rows.has(skill.filePath)) rows.set(skill.filePath, { key: skill.filePath, name: skill.name, filePath: skill.filePath,
+      how: 'Read observed', size: `≈ ${number(entry.tokens)} result tokens`, description: null, preview: entry.preview });
+  }
+  return [...rows.values()];
+}
 
 export function ContextHealth({ threadId }: { threadId: string }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -59,7 +78,8 @@ export function ContextHealth({ threadId }: { threadId: string }) {
   const visibleEntries = filtered.slice(0, entryLimit);
   const filteredTokens = filtered.reduce((sum, entry) => sum + entry.tokens, 0);
   useEffect(() => { setEntryLimit(25); }, [query, category, entrySort, source, threadId]);
-  const loadedSkills = [...new Map((report?.entries ?? []).filter(e => e.loadedSkill).map(e => [e.loadedSkill!.filePath, e])).values()];
+  const loadedSkills = useMemo(() => loadedSkillList(report), [report]);
+  const loadedPaths = new Set(loadedSkills.map(s => s.filePath).filter(Boolean));
   const usage = report?.usage;
   const percent = usage && usage.modelContextWindow > 0 ? 100 * usage.usedTokens / usage.modelContextWindow : null;
   const matchingSkills = (report?.skills ?? []).filter(s => `${s.name} ${s.description ?? ''} ${s.pluginId ?? ''}`.toLowerCase().includes(skillQuery.toLowerCase()));
@@ -126,14 +146,14 @@ export function ContextHealth({ threadId }: { threadId: string }) {
       </> : <p className="ch-empty">No recorded text is available in this inspection window.</p>}
       </> : view === 'loaded' ? <>
       <div className="ch-section-heading"><h2>Loaded skills</h2><span className="ch-muted">{loadedSkills.length}</span></div>
-      <p className="ch-muted">Skill contents observed in recorded tool results. This does not guarantee they remain in the current context. Estimates are already included in tool results.</p>
-      <div className="ch-entries">{loadedSkills.map(entry => <details key={entry.loadedSkill!.filePath}><summary><span className="ch-entry-title">{entry.loadedSkill!.name}<small>Read observed · ≈ {number(entry.tokens)} result tokens</small></span></summary><div className="ch-entry-body"><p className="ch-source">{entry.loadedSkill!.filePath}</p><pre>{entry.preview}</pre></div></details>)}</div>
+      <p className="ch-muted">Skills seen loading in this context: Skill tool calls, /skill commands, and reads of SKILL.md files, latest first. This does not guarantee they remain in the current context. SKILL.md sizes are not part of the recorded-content totals.</p>
+      <div className="ch-entries">{loadedSkills.map(skill => <details key={skill.key}><summary><span className="ch-entry-title">{skill.name}<small>{skill.how} · {skill.size}</small></span></summary><div className="ch-entry-body">{skill.description && <p>{skill.description}</p>}<p className="ch-source">{skill.filePath || 'Not in this provider’s skill inventory.'}</p>{skill.preview && <pre>{skill.preview}</pre>}</div></details>)}</div>
       {!loadedSkills.length && <p role="status" className="ch-empty">No skill loads could be verified in this inspection window.{report.provider === 'codex' && source === 'shared' ? ' Try Codex session detail for additional recorded evidence.' : ''}</p>}
       </> : <>
       <div className="ch-section-heading"><h2>Available skills</h2><span className="ch-muted">{report.skills.length}</span></div>
       <p className="ch-muted">Current inventory for this provider. Availability does not mean a skill is loaded; excluded from token totals.</p>
       <input type="search" aria-label="Search available skills" placeholder="Search skills and plugins…" value={skillQuery} onChange={e => setSkillQuery(e.target.value)} />
-      <div className="ch-entries">{matchingSkills.map(s => <details key={s.id}><summary><span className="ch-entry-title">{s.name}<small>{s.pluginId || s.scope} · available</small></span></summary><div className="ch-entry-body"><p>{s.description || 'No description available.'}</p><p className="ch-source">{s.filePath}</p></div></details>)}</div>
+      <div className="ch-entries">{matchingSkills.map(s => <details key={s.id}><summary><span className="ch-entry-title">{s.name}<small>{s.pluginId || s.scope} · {loadedPaths.has(s.filePath) ? 'loaded' : 'available'}</small></span></summary><div className="ch-entry-body"><p>{s.description || 'No description available.'}</p><p className="ch-source">{s.filePath}</p></div></details>)}</div>
       {matchingSkills.length === 0 && <p role="status" className="ch-empty">{skillQuery ? 'No skills match this search.' : 'No skills are available in this inventory.'}</p>}
       </>}
       <details className="ch-coverage"><summary>Data coverage &amp; accuracy</summary><ul>{report.notices.map(n => <li key={n}>{n}</li>)}</ul>{report.source && <p className="ch-source">Source: {report.source}</p>}</details>

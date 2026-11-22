@@ -7,11 +7,21 @@ export const entrySchema = z.object({
   preview: z.string(),
   loadedSkill: z.object({ name: z.string(), filePath: z.string() }).optional(),
 });
+// Skill loads that leave no skill text in recorded results: a Claude Code Skill tool call,
+// a /skill command typed by the user, or a file read recorded without its content.
+export const skillLoadSchema = z.object({
+  name: z.string(), filePath: z.string(),
+  via: z.enum(['skill-tool', 'command', 'file-read']),
+  tokens: z.number().nonnegative().nullable(),
+  description: z.string().nullable(),
+});
 export const breakdownSchema = z.object({
   entries: z.array(entrySchema), notices: z.array(z.string()),
   source: z.string().nullable(), compacted: z.boolean(),
+  skillLoads: z.array(skillLoadSchema).optional(),
 });
 export type Entry = z.infer<typeof entrySchema>;
+export type SkillLoad = z.infer<typeof skillLoadSchema>;
 export type Breakdown = z.infer<typeof breakdownSchema>;
 export const hostContract = defineRpcContract({
   inspect: {

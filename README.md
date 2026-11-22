@@ -18,6 +18,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-clean-answers](bb-plugin-clean-answers) | Shows the agent's answers rewritten in plainer language by a cheap Claude model. A checkbox in the thread header switches between the rewrite and the original. |
 | [bb-plugin-whiteboard](bb-plugin-whiteboard) | Opens `.excalidraw` files as editable Excalidraw whiteboards and adds a Whiteboard tab to the thread right panel. Boards are plain files, so agents can draw on them too. |
 | [bb-plugin-modify-inplace](bb-plugin-modify-inplace) | Adds "Modify inplace" to the text-selection menu of agent replies: a small chat with the thread's agent changes the selected fragment in place instead of writing a new message. |
+| [bb-plugin-context-health](bb-plugin-context-health) | Fork of [Context Health](https://github.com/MacHatter1/bb-context-health): a thread panel with context usage, recorded content, and the skills that are available and loaded. The fork also shows skills that Claude Code loads with its Skill tool or a `/skill` command. |
 
 ## Install
 

@@ -1,6 +1,14 @@
+import { readFile, stat } from 'node:fs/promises';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { hostContract, rpcContract, type Breakdown } from './contract.ts';
-import { readSharedContext, relevantSkills } from './shared.ts';
+import { readSharedContext, relevantSkills, resolveSkillLoads } from './shared.ts';
+
+const MAX_SKILL_FILE_BYTES = 1_000_000;
+// Skill files of plugins and of threads on this machine are readable here; others report no size.
+async function readSkillFile(filePath: string) {
+  if ((await stat(filePath)).size > MAX_SKILL_FILE_BYTES) throw new Error('Skill file too large.');
+  return readFile(filePath, 'utf8');
+}
 export { rpcContract } from './contract.ts';
 
 export default function plugin(bb: BbPluginApi) {
@@ -35,6 +43,7 @@ export default function plugin(bb: BbPluginApi) {
         skills = relevantSkills(inventory.skills, thread.providerId);
         if (skills.length > 1500) breakdown.notices.push('Skill inventory limited to 1,500 entries.');
       } catch (error) { breakdown.notices.push(`Skill inventory unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+      if (breakdown.skillLoads?.length) breakdown.skillLoads = await resolveSkillLoads(breakdown.skillLoads, skills, readSkillFile);
       return { ...breakdown, skills: skills.slice(0, 1500), provider: thread.providerId, usage: timeline.contextWindowUsage ?? null, updatedAt: Date.now() };
     },
   });

@@ -1,3 +1,8 @@
+> **Fork.** This copy in `bb-plugins` adds Claude Code skill loads (Skill tool
+> calls, `/skill` commands, `SKILL.md` reads) to Loaded skills. The original is
+> [MacHatter1/bb-context-health](https://github.com/MacHatter1/bb-context-health)
+> v0.1.2 (MIT). See `CHANGELOG.md`, "Unreleased".
+
 <div align="center">
 
 <img src="assets/logo.svg" width="96" height="96" alt="Context Health logo">

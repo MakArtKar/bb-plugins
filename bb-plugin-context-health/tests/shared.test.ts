@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
-import { analyzeEvents, readSharedContext, relevantSkills } from '../src/shared.ts';
+import { analyzeEvents, readSharedContext, relevantSkills, resolveSkillLoads } from '../src/shared.ts';
 type Event = Awaited<ReturnType<BbPluginApi['sdk']['threads']['events']['list']>>[number];
 type Item = Extract<Event, { type: 'item/completed' }>['data']['item'];
 function completed(seq: number, item: Item, turnId = 'turn-1'): Event {
@@ -93,5 +93,47 @@ test('normalized reads preserve paths with spaces and recognise reordered frontm
   ], 0, false);
   assert.deepEqual(result.entries.filter(e => e.loadedSkill).map(e => e.loadedSkill), [
     { name: 'review', filePath }, { name: 'review', filePath },
+  ]);
+});
+
+test('Claude Code Skill tool calls, /skill commands and SKILL.md file reads are recorded as skill loads', () => {
+  const request: Event = { id: 'r1', seq: 1, threadId: 'thr_test', createdAt: 1, scope: {kind: 'thread'}, type: 'client/turn/requested', data: { direction: 'outbound', requestId: 'cmd', source: 'tell', initiator: 'user', senderThreadId: null, systemMessageKind: 'unlabeled', systemMessageSubject: null, input: [{type:'text',text:'/ship now',mentions:[]}], target: {kind:'new-turn'}, request: {method:'turn/start',params:{}}, execution: {model:'test',serviceTier:'default',reasoningLevel:'medium',permissionMode:'auto',source:'client/turn/requested'} } };
+  const accepted: Event = {id:'a2',seq:2,threadId:'thr_test',createdAt:2,scope:{kind:'turn',turnId:'turn-1'},type:'turn/input/accepted',data:{providerThreadId:'session',clientRequestId:'cmd'}};
+  const result = analyzeEvents([
+    request, accepted,
+    completed(3, {id:'skill',type:'toolCall',tool:'Skill',arguments:{skill:'bb-global-skills:browser-automation'},result:'Launching skill: bb-global-skills:browser-automation',status:'completed'}),
+    completed(4, {id:'failed',type:'toolCall',tool:'Skill',arguments:{skill:'broken'},error:'Unknown skill',status:'failed'}),
+    completed(5, {id:'read',type:'fileRead',path:'/home/u/.claude/skills/review/SKILL.md',status:'completed'}),
+    completed(6, {id:'readme',type:'fileRead',path:'/repo/README.md',status:'completed'}),
+    completed(7, {id:'child',type:'fileRead',path:'/skills/child/SKILL.md',status:'completed',parentToolCallId:'agent'}),
+  ], 0, false);
+  assert.deepEqual(result.skillLoads?.map(l => [l.via, l.name, l.filePath]), [
+    ['file-read', 'review', '/home/u/.claude/skills/review/SKILL.md'],
+    ['skill-tool', 'bb-global-skills:browser-automation', ''],
+    ['command', 'ship', ''],
+  ]);
+  assert.ok(result.notices.includes('1 items had no supported text payload and were excluded from estimates.'), 'only the README read is unsupported');
+});
+
+test('skill loads resolve against the inventory, drop non-skill commands, dedupe, and size SKILL.md files', async () => {
+  const base = { description: 'Does things', manageable: false, registrySkillId: null, provider: null };
+  const skills = [
+    { ...base, id: 'b', name: 'browser-automation', filePath: '/plugins/browser-automation/skills/browser-automation/SKILL.md', pluginId: 'browser-automation', scope: 'plugin' as const },
+    { ...base, id: 's', name: 'ship', filePath: '/home/u/.claude/skills/ship/SKILL.md', pluginId: null, scope: 'provider-user' as const },
+  ];
+  const load = (name: string, via: 'skill-tool' | 'command' | 'file-read', filePath = '') => ({ name, via, filePath, tokens: null, description: null });
+  const resolved = await resolveSkillLoads([
+    load('bb-global-skills:browser-automation', 'skill-tool'),
+    load('ship', 'command'),
+    load('clear', 'command'),
+    load('ship', 'skill-tool'),
+    load('anthropic-skills:docx', 'skill-tool'),
+    load('review', 'file-read', '/elsewhere/review/SKILL.md'),
+  ], skills, async filePath => { if (filePath.startsWith('/elsewhere')) throw new Error('ENOENT'); return 'x'.repeat(400); });
+  assert.deepEqual(resolved.map(l => [l.name, l.via, l.filePath, l.tokens, l.description]), [
+    ['bb-global-skills:browser-automation', 'skill-tool', skills[0].filePath, 100, 'Does things'],
+    ['ship', 'command', skills[1].filePath, 100, 'Does things'],
+    ['anthropic-skills:docx', 'skill-tool', '', null, null],
+    ['review', 'file-read', '/elsewhere/review/SKILL.md', null, null],
   ]);
 });
