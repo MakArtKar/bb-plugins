@@ -21,6 +21,7 @@ import type { rpcContract } from "./server";
 import { Checkbox } from "@/components/ui/checkbox";
 import { interceptCopy } from "@/lib/copy";
 import { MessageBinder, observeMessages, type BoundMessage } from "@/lib/dom";
+import { useMessageLinks, type MessageLinks } from "@/lib/message-links";
 import { assistantRowKey, UPDATES_CHANNEL, type RewriteItem, type UpdatePayload } from "@/lib/rows";
 import "./app.css";
 
@@ -111,17 +112,21 @@ function SkillLink({ skill }: { skill: SkillFile | null }) {
 function Rewrite({
   item,
   skill,
+  links,
   onRetry,
 }: {
   item: RewriteItem | undefined;
   skill: SkillFile | null;
+  links: MessageLinks;
   onRetry: () => void;
 }) {
   if (!item || item.status === "skipped") return null;
   if (hasText(item)) {
     return (
       <div>
-        <Markdown content={item.text} />
+        <div onClickCapture={links.onClickCapture}>
+          <Markdown content={item.text} experimental_document={links.document} />
+        </div>
         <Caption>
           {item.status === "running" ? "Clean answer · rewriting…" : "Clean answer"}
           <SkillLink skill={skill} />
@@ -147,6 +152,7 @@ function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile 
   const rpc = useRpc<typeof rpcContract>();
   const pluginId = experimental_usePluginId();
   const owner = useId();
+  const links = useMessageLinks(threadId);
   const [items, setItems] = useState<ReadonlyMap<string, RewriteItem>>(() => new Map(finished.get(threadId)));
   const [messages, setMessages] = useState<BoundMessage[]>([]);
   const binder = useRef<MessageBinder | null>(null);
@@ -274,7 +280,7 @@ function CleanOverlay({ threadId, skill }: { threadId: string; skill: SkillFile 
     <>
       {messages.map(({ rowId, container }) =>
         createPortal(
-          <Rewrite item={items.get(rowId)} skill={skill} onRetry={() => retry(rowId)} />,
+          <Rewrite item={items.get(rowId)} skill={skill} links={links} onRetry={() => retry(rowId)} />,
           container,
           rowId,
         ),
