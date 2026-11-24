@@ -85,7 +85,7 @@ const jobSchema = z.object({
   elapsed: z.string(),
   timeLimit: z.string(),
   timeLeft: z.string(),
-  /** Slurm ISO time without zone (cluster-local), or null when unknown. */
+  /** Slurm time as ISO UTC (`2026-11-24T22:39:43Z`), or null when unknown. */
   start: z.string().nullable(),
   end: z.string().nullable(),
   reason: z.string(),
@@ -518,8 +518,17 @@ const num = (value: string | undefined) => {
   const parsed = Number(value);
   return value === undefined || value === "" || !Number.isFinite(parsed) ? null : parsed;
 };
+/** collect.sh runs squeue and sacct with TZ=UTC, so a zoneless Slurm time is UTC. */
 const time = (value: string | undefined) =>
-  value === undefined || value === "" || value === "N/A" || value === "Unknown" ? null : value;
+  value === undefined || value === "" || value === "N/A" || value === "Unknown"
+    ? null
+    : /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(value)
+      ? `${value}Z`
+      : value;
+
+/** A job time for CLI and Telegram text: `2026-11-24 22:39 UTC`. */
+const utcText = (iso: string | null, unknown = "?") =>
+  iso === null ? unknown : iso.replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d):\d\dZ$/, "$1 $2 UTC");
 
 /** A host status as stored; `backgroundOff` is derived when a snapshot is served. */
 type StoredStatus = Omit<HostStatus, "backgroundOff">;
@@ -942,7 +951,7 @@ export default async function plugin(bb: BbPluginApi) {
       [
         `${job.name} (#${job.id}) · ${job.partition} · ${job.state}`,
         `Nodes: ${job.nodeCount}${job.nodeList ? ` (${job.nodeList})` : ""}${job.gres ? ` · ${job.gres.replace(/^gres\//, "")} per node` : ""}`,
-        `Started: ${job.start ?? "?"} · ends ${job.end ?? "?"} (limit ${job.timeLimit})`,
+        `Started: ${utcText(job.start)} · ends ${utcText(job.end)} (limit ${job.timeLimit})`,
         job.script ? `Script: ${job.script}` : job.workDir ? `Submitted from: ${job.workDir}` : "",
       ]
         .filter(Boolean)
@@ -1706,11 +1715,11 @@ GPUMON_PY
       for (const job of host.jobs) {
         if (job.state !== "PENDING") {
           lines.push(
-            `  job ${job.id} ${job.name} ${job.state} on ${job.nodeCount} node(s) ${job.nodeList}; ends ${job.end ?? "?"} (left ${job.timeLeft})`,
+            `  job ${job.id} ${job.name} ${job.state} on ${job.nodeCount} node(s) ${job.nodeList}; ends ${utcText(job.end)} (left ${job.timeLeft})`,
           );
         } else {
           lines.push(
-            `  job ${job.id} ${job.name} ${job.state} (${job.reason}); starts ${job.start ?? "unknown"}; ${job.nodeCount} node(s) for ${job.timeLimit}`,
+            `  job ${job.id} ${job.name} ${job.state} (${job.reason}); starts ${utcText(job.start, "unknown")}; ${job.nodeCount} node(s) for ${job.timeLimit}`,
           );
         }
         if (job.script || job.workDir) {

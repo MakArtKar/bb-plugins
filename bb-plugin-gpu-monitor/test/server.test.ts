@@ -148,7 +148,8 @@ describe("node board", () => {
     await plugin(t.bb);
     const refreshed = await t.cli(["refresh"]);
     expect(refreshed.exitCode).toBe(0);
-    expect(refreshed.stdout).toContain("job 2390711 a7r101 RUNNING on 1 node(s) i8015");
+    // squeue runs with TZ=UTC: its zoneless times are stored and printed as UTC.
+    expect(refreshed.stdout).toContain("job 2390711 a7r101 RUNNING on 1 node(s) i8015; ends 2026-11-18 09:23 UTC");
     expect(refreshed.stdout).toContain("alpha-ivan [cluster] up");
     // The board costs no extra connection: one per login alias, one per node.
     expect(readFileSync(join(t.dir, "calls.log"), "utf8").trim().split("\n").sort()).toEqual(["alpha-egor", "alpha-ivan", "i8015", "i8037"]);
@@ -179,6 +180,7 @@ describe("node board", () => {
     expect(await t.harness.behavior.callRpc("snapshot", null)).toMatchObject({ hosts: [{ alias: "alpha-egor" }, { alias: "alpha-ivan" }] });
     const egor = snapshot.hosts.find((host) => host.alias === "alpha-egor")!;
     expect(egor.jobs[0]!.gpus).toHaveLength(8);
+    expect([egor.jobs[0]!.start, egor.jobs[0]!.end]).toEqual(["2026-11-11T09:23:25Z", "2026-11-18T09:23:25Z"]);
     expect(egor.nodeReads.map((read) => [read.node, read.error, read.gpuError, read.gpuApps?.length])).toEqual([
       ["i8015", null, null, 0],
       ["i8037", null, null, 1],

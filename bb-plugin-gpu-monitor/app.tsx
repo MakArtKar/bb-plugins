@@ -53,8 +53,9 @@ function useSnapshot() {
   };
 }
 
-// Slurm prints cluster-local times without a zone; the Dresden clusters and
-// most machines share the viewer's zone, so parse them as local time.
+// The server stores Slurm times as UTC with a `Z` (squeue runs with TZ=UTC),
+// so they show in the viewer's zone wherever the viewer is. A snapshot saved
+// before that change has zoneless times; they parse as local time.
 function parseSlurmTime(value: string | null): Date | null {
   if (value === null) return null;
   const date = new Date(value);
