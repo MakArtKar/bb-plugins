@@ -227,6 +227,23 @@ describe("node board", () => {
     expect(egor.jobs[0]!.error).toBeNull();
   });
 
+  it("reports a login node without a writable temp dir as not checked, not as a broken workspace", async () => {
+    const t = setup();
+    const file = join(t.dir, "alpha-ivan.collect");
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8") +
+        ["MNT\tlogin2\t/data/horse\tlustre\tunchecked\t4\t\t/data/horse", "MNT\tlogin2\t/data/quokka\t-\tabsent\t2\t\t/data/quokka", ""].join("\n"),
+    );
+    await plugin(t.bb);
+    const text = (await t.cli(["refresh"])).stdout;
+    expect(text).toContain("workspaces: not checked on login2 (no writable /dev/shm or /tmp there)");
+    expect(text).not.toContain("MISSING");
+    const snapshot = JSON.parse((await t.cli(["status", "--json"])).stdout) as Snapshot;
+    const ivan = snapshot.hosts.find((host) => host.alias === "alpha-ivan")!;
+    expect(ivan.mounts[0]!.mounts.map((mount) => mount.state)).toEqual(["unchecked", "absent"]);
+  });
+
   it("loads a snapshot saved by the version before the node board", async () => {
     const t = setup();
     // As stored on the live server: a paused account, a holder whose node was not read.

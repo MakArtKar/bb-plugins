@@ -107,8 +107,11 @@ const mountSchema = z.object({
   fsType: z.string().nullable(),
   /** Where the filesystem is mounted; differs from `path` when reached via symlinks. */
   mountPoint: z.string().nullable(),
-  /** ok: statfs answered; hang: statfs timed out; error: statfs failed; absent: not mounted. */
-  state: z.enum(["ok", "hang", "error", "absent"]),
+  /**
+   * ok: statfs answered; hang: statfs timed out; error: statfs failed; absent: not mounted;
+   * unchecked: mounted, but the node had no writable temp dir for the check.
+   */
+  state: z.enum(["ok", "hang", "error", "absent", "unchecked"]),
   ms: z.number().nullable(),
   usedPercent: z.number().nullable(),
 });
@@ -455,10 +458,13 @@ function nodeHopArgs(target: Target, configArgs: string[], persistSeconds: numbe
  * `readlink`, which never touches the target filesystem. statfs runs in the background with all fds detached: a broken
  * Lustre mount leaves it in D state, which no signal (or `timeout`) can end,
  * so the script reports "hang" after 5 s and leaves the process behind.
+ * The result goes through a file in /dev/shm (RAM), else /tmp: a full root
+ * disk on a login node must not look like a hang. When neither takes a file,
+ * the path is "unchecked".
  */
 function mountSnippet(paths: string[]): string {
   const list = paths.map((path) => `'${path.replace(/'/g, "")}'`).join(" ");
-  return `_mt=$(mktemp -d 2>/dev/null || echo /tmp/.gpumon.$$); mkdir -p "$_mt"
+  return `_mt=$(mktemp -d /dev/shm/.gpumon.XXXXXX 2>/dev/null || mktemp -d 2>/dev/null || echo /tmp/.gpumon.$$); mkdir -p "$_mt" 2>/dev/null
 for p in ${list}; do
   r="$p"; t=$(awk -v m="$p" '$2==m{print $3; exit}' /proc/mounts)
   if [ -z "$t" ] && [ -d "$p" ]; then
@@ -470,7 +476,8 @@ for p in ${list}; do
     done
   fi
   st=absent; o=""; s=$(date +%s%N); f="$_mt/$(basename "$p")"
-  if [ -n "$t" ]; then
+  if [ -n "$t" ] && ! { : >"$f"; } 2>/dev/null; then st=unchecked
+  elif [ -n "$t" ]; then
     ( stat -f -c '%a %b' "$r" >"$f" 2>/dev/null; echo "rc=$?" >>"$f" ) </dev/null >/dev/null 2>&1 &
     i=0; while [ $i -lt 50 ] && ! grep -q '^rc=' "$f" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
     if ! grep -q '^rc=' "$f" 2>/dev/null; then st=hang
@@ -496,7 +503,7 @@ function parseMounts(stdout: string): { node: string | null; mounts: Mount[] } {
       path: f[2] ?? "",
       fsType: f[3] && f[3] !== "-" ? f[3] : null,
       mountPoint: f[3] && f[3] !== "-" ? (f[7] ?? null) : null,
-      state: state === "ok" || state === "hang" || state === "error" ? state : "absent",
+      state: state === "ok" || state === "hang" || state === "error" || state === "unchecked" ? state : "absent",
       ms: num(f[5]),
       usedPercent:
         avail !== undefined && total !== undefined && total > 0 && Number.isFinite(avail)
@@ -1686,12 +1693,15 @@ GPUMON_PY
             .map((m) => `${m.path.split("/").pop()}${m.state === "absent" ? "" : ` (${m.state})`}`),
         }))
         .filter((entry) => entry.bad.length > 0);
-      if (host.mounts.length > 0) {
-        lines.push(
-          broken.length === 0
-            ? `  workspaces: ok on ${host.mounts.length} node(s) (${[...offered].map((p) => p.split("/").pop()).join(", ")})`
-            : `  workspaces: MISSING ${broken.map((entry) => `${entry.node}: ${entry.bad.join(", ")}`).join("; ")}`,
-        );
+      const unchecked = host.mounts.filter((node) => node.mounts.some((m) => m.state === "unchecked")).map((node) => node.node);
+      const checked = host.mounts.length - unchecked.length;
+      if (broken.length > 0) {
+        lines.push(`  workspaces: MISSING ${broken.map((entry) => `${entry.node}: ${entry.bad.join(", ")}`).join("; ")}`);
+      } else if (checked > 0) {
+        lines.push(`  workspaces: ok on ${checked} node(s) (${[...offered].map((p) => p.split("/").pop()).join(", ")})`);
+      }
+      if (unchecked.length > 0) {
+        lines.push(`  workspaces: not checked on ${unchecked.join(", ")} (no writable /dev/shm or /tmp there)`);
       }
       for (const job of host.jobs) {
         if (job.state !== "PENDING") {

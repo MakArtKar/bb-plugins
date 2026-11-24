@@ -300,7 +300,7 @@ function ProcessTree({ processes }: { processes: Proc[] }) {
   );
 }
 
-type MountVerdict = "ok" | "slow" | "missing" | "hang" | "error" | "na";
+type MountVerdict = "ok" | "slow" | "missing" | "hang" | "error" | "unchecked" | "na";
 
 const fsName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
 
@@ -312,6 +312,7 @@ const fsName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
 function mountVerdict(mount: Mount, loginMounts: Mount[] | null): MountVerdict {
   if (mount.state === "hang") return "hang";
   if (mount.state === "error") return "error";
+  if (mount.state === "unchecked") return "unchecked";
   if (mount.state === "absent") {
     const onLogin = loginMounts?.find((candidate) => candidate.path === mount.path);
     return onLogin && onLogin.state !== "absent" ? "missing" : "na";
@@ -340,6 +341,7 @@ const VERDICT_STYLE: Record<MountVerdict, { label: string; className: string }> 
   missing: { label: "✗ missing", className: "font-medium text-red-600 dark:text-red-400" },
   hang: { label: "⏳ hangs", className: "font-medium text-red-600 dark:text-red-400" },
   error: { label: "✗ error", className: "font-medium text-red-600 dark:text-red-400" },
+  unchecked: { label: "?", className: "text-amber-600 dark:text-amber-400" },
   na: { label: "—", className: "text-muted-foreground" },
 };
 
@@ -350,7 +352,8 @@ function MountCell({ mount, verdict }: { mount: Mount | undefined; verdict: Moun
     mount.path,
     mount.fsType ? `${mount.fsType}${mount.mountPoint && mount.mountPoint !== mount.path ? ` at ${mount.mountPoint}` : ""}` : "not mounted",
     verdict === "na" ? "not offered on this cluster" : null,
-    mount.ms !== null && mount.state !== "absent" ? `statfs ${mount.ms} ms` : null,
+    verdict === "unchecked" ? "not checked: the node has no writable /dev/shm or /tmp (disk full?)" : null,
+    mount.ms !== null && mount.state !== "absent" && mount.state !== "unchecked" ? `statfs ${mount.ms} ms` : null,
     mount.usedPercent !== null ? `${mount.usedPercent}% used` : null,
   ]
     .filter(Boolean)
@@ -389,15 +392,27 @@ function MountReport({ host }: { host: HostStatus }) {
   const paths = [...new Set(host.mounts.flatMap((node) => node.mounts.map((mount) => mount.path)))];
   const login = host.mounts.find((node) => node.role === "login")?.mounts ?? null;
   const problems = mountProblems(host);
+  const unchecked = host.mounts.filter((node) => node.mounts.some((mount) => mount.state === "unchecked")).map((node) => node.node);
+  const checked = host.mounts.length - unchecked.length;
   return (
     <div className="rounded-md border border-border bg-background/50 p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">Nodes</span>
-        <span className={cn("text-xs", problems.length > 0 ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}>
-          {problems.length > 0
-            ? `${problems.length} node${problems.length === 1 ? "" : "s"} with missing or broken filesystems`
-            : `all offered filesystems mounted on ${host.mounts.length} node${host.mounts.length === 1 ? "" : "s"}`}
-        </span>
+        {(problems.length > 0 || checked > 0) && (
+          <span className={cn("text-xs", problems.length > 0 ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}>
+            {problems.length > 0
+              ? `${problems.length} node${problems.length === 1 ? "" : "s"} with missing or broken filesystems`
+              : `all offered filesystems mounted on ${checked} node${checked === 1 ? "" : "s"}`}
+          </span>
+        )}
+        {unchecked.length > 0 && (
+          <span
+            className="text-xs text-amber-600 dark:text-amber-400"
+            title="The check needs a small temp file; neither /dev/shm nor /tmp took one (disk full?)"
+          >
+            not checked on {unchecked.join(", ")}: no writable temp dir
+          </span>
+        )}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-xs">

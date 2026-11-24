@@ -207,7 +207,10 @@ For the login node and every node of a running job, the plugin checks the
 workspace filesystems (`/data/horse`, `/data/cat`, `/data/quokka` by default).
 A path counts as mounted when it is a mount point or its top-level symlinks
 point into one (Alpha: `/data/quokka/ws-db -> /mnt/quokka/...`). `statfs`
-runs with a 5 s limit, so a hung Lustre mount shows as `hang`. A filesystem
+runs with a 5 s limit, so a hung Lustre mount shows as `hang`. The check
+writes a small temp file to `/dev/shm`, else `/tmp`; when neither is writable
+(a full root disk on a login node), the path shows as `unchecked` and the
+status line says `workspaces: not checked on <node>`. A filesystem
 that the login node also lacks is not offered on that cluster (cat: Capella
 only; quokka: Alpha only) and is not reported. The status line
 `workspaces: MISSING <node>: <fs>` lists real problems.
