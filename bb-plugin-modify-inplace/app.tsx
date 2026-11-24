@@ -30,6 +30,7 @@ import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport
 import { interceptCopy } from "@/lib/copy";
 import { MessageBinder, observeMessages, rowKeyOf, WINDOW_ATTR, type BoundMessage } from "@/lib/dom";
 import { assistantRowKey } from "@/lib/edits";
+import { ThreadFileOpener, useMessageLinks } from "@/lib/message-links";
 import { usePortalScopeProps } from "@/lib/portal-scope";
 import { MENTION_PROVIDER, parseUpdate, UPDATES_CHANNEL, type EditedMessage } from "@/lib/shared";
 import {
@@ -143,10 +144,15 @@ function EditedReply({
   onRevert: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const links = useMessageLinks(item.threadId);
   const link = "cursor-pointer underline decoration-dotted underline-offset-2 hover:text-foreground";
   return (
     <div>
-      {showingOriginal || cleaned ? null : <Markdown content={item.text ?? ""} />}
+      {showingOriginal || cleaned ? null : (
+        <div onClickCapture={links.onClickCapture}>
+          <Markdown content={item.text ?? ""} experimental_document={links.document} />
+        </div>
+      )}
       <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
         <PencilIcon className="size-3.5" />
         <span title={item.summary ?? undefined}>
@@ -805,6 +811,7 @@ function Overlay() {
 export default definePluginApp((app) => {
   app.slots.messageAction({ id: "modify-inplace", title: "Modify inplace", run: runAction });
   app.slots.experimental_appOverlay({ id: "modify-inplace", component: Overlay });
+  app.slots.experimental_threadHeaderAction({ id: "modify-inplace-file-opener", title: "Modify inplace file links", component: ThreadFileOpener });
   app.slots.threadPanelAction({
     id: PANEL_ACTION,
     title: "Modify inplace",
