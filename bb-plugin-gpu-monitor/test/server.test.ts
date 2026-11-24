@@ -148,7 +148,8 @@ describe("node board", () => {
     await plugin(t.bb);
     const refreshed = await t.cli(["refresh"]);
     expect(refreshed.exitCode).toBe(0);
-    expect(refreshed.stdout).toContain("job 2390711 a7r101 RUNNING on 1 node(s) i8015");
+    // squeue runs with TZ=UTC: its zoneless times are stored and printed as UTC.
+    expect(refreshed.stdout).toContain("job 2390711 a7r101 RUNNING on 1 node(s) i8015; ends 2026-11-18 09:23 UTC");
     expect(refreshed.stdout).toContain("alpha-ivan [cluster] up");
     // The board costs no extra connection: one per login alias, one per node.
     expect(readFileSync(join(t.dir, "calls.log"), "utf8").trim().split("\n").sort()).toEqual(["alpha-egor", "alpha-ivan", "i8015", "i8037"]);
@@ -179,6 +180,7 @@ describe("node board", () => {
     expect(await t.harness.behavior.callRpc("snapshot", null)).toMatchObject({ hosts: [{ alias: "alpha-egor" }, { alias: "alpha-ivan" }] });
     const egor = snapshot.hosts.find((host) => host.alias === "alpha-egor")!;
     expect(egor.jobs[0]!.gpus).toHaveLength(8);
+    expect([egor.jobs[0]!.start, egor.jobs[0]!.end]).toEqual(["2026-11-11T09:23:25Z", "2026-11-18T09:23:25Z"]);
     expect(egor.nodeReads.map((read) => [read.node, read.error, read.gpuError, read.gpuApps?.length])).toEqual([
       ["i8015", null, null, 0],
       ["i8037", null, null, 1],
@@ -225,6 +227,23 @@ describe("node board", () => {
     // The mount check of the same command still parses (not mounted on this machine).
     expect(egor.mounts.find((entry) => entry.node === "i8015")!.mounts.map((mount) => mount.state)).toEqual(["absent", "absent", "absent"]);
     expect(egor.jobs[0]!.error).toBeNull();
+  });
+
+  it("reports a login node without a writable temp dir as not checked, not as a broken workspace", async () => {
+    const t = setup();
+    const file = join(t.dir, "alpha-ivan.collect");
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8") +
+        ["MNT\tlogin2\t/data/horse\tlustre\tunchecked\t4\t\t/data/horse", "MNT\tlogin2\t/data/quokka\t-\tabsent\t2\t\t/data/quokka", ""].join("\n"),
+    );
+    await plugin(t.bb);
+    const text = (await t.cli(["refresh"])).stdout;
+    expect(text).toContain("workspaces: not checked on login2 (no writable /dev/shm or /tmp there)");
+    expect(text).not.toContain("MISSING");
+    const snapshot = JSON.parse((await t.cli(["status", "--json"])).stdout) as Snapshot;
+    const ivan = snapshot.hosts.find((host) => host.alias === "alpha-ivan")!;
+    expect(ivan.mounts[0]!.mounts.map((mount) => mount.state)).toEqual(["unchecked", "absent"]);
   });
 
   it("loads a snapshot saved by the version before the node board", async () => {
