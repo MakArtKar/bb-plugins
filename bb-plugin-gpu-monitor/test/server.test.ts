@@ -409,7 +409,7 @@ describe("reservations", () => {
     expect((await t.cli(["reserve", "i8015"], "thr_a")).stdout).toContain("Warning: i8015 is DEGRADED (7 of 8 GPUs visible).");
     expect((await t.cli(["reserve", "i9999"], "thr_a")).stdout).toContain("Warning: i9999 is not on the node board");
     const busy = await t.cli(["reserve", "i8037"], "thr_c");
-    expect(busy.stdout).toContain("Warning: i8037 already runs GPU processes of the holder account (alpha-egor: python train.py --config dflash.yaml)");
+    expect(busy.stdout).toContain("Warning: i8037 already runs processes of the holder account (alpha-egor: python train.py --config dflash.yaml)");
     expect((await t.cli(["reserve", "i8037"], "thr_c")).stdout).not.toContain("Warning");
     await t.cli(["release", "i8037"], "thr_c");
     expect((await t.cli(["reserve"], "thr_a")).exitCode).toBe(1);

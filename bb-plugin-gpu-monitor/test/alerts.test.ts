@@ -102,6 +102,16 @@ describe("holder end alert", () => {
     expect(run([ending([])], ready).telegram).toEqual([]);
     expect(run([clusterHost("dresden-alpha-egor", [{ node: "i8015", timeLeft: "6:30:00", apps: [app()] }])], ready).telegram).toEqual([]);
   });
+
+  it("stays quiet for a job whose whole time limit is shorter than holderWarnHours", () => {
+    // 2026-11-24: an eval job (1 h), two trainings (5 h) and a bench job (6 h)
+    // each got this alert minutes after they started.
+    for (const timeLimit of ["1:00:00", "5:00:00", "6:00:00"]) {
+      const host = clusterHost("dresden-alpha-ivan", [{ node: "i8006", timeLeft: "0:36:00", apps: [app()] }]);
+      host.jobs[0]!.timeLimit = timeLimit;
+      expect(run([host], ready).telegram).toEqual([]);
+    }
+  });
 });
 
 describe("unreachable host alert", () => {

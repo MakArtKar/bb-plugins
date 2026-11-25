@@ -46,12 +46,17 @@ polls (no extra SSH connections):
 - `health`: `ok`, `degraded` (fewer GPUs visible than allocated, nvidia-smi
   error text or error values, or no answer from nvidia-smi within 20 s on
   the node), `unknown` (the node was not read).
-- `busy`: `idle`, `ours` (GPU processes of the account that holds the node),
-  `foreign` (other users, or GPU load or more than 2.5 GB of GPU memory
+- `busy`: `idle`, `ours` (GPU processes of the account that holds the node,
+  or, with idle GPUs, a process of that account that does work without them
+  yet: `no GPU use yet: <command>`, for example a dispatcher that waits for
+  the GPUs, a pipeline between two stages, a test before a training; the
+  batch script, `sleep`, `tail`, shells at a prompt, tmux and screen do not
+  count), `foreign` (other users, or GPU load or more than 2.5 GB of GPU memory
   without a visible process), `unknown` (no process list; always so on plain
   machines, where processes are not read).
 - The holder job, when it ends (`holderEndsAt`), and a flag when that is
-  within `holderWarnHours` (6).
+  within `holderWarnHours` (6). A job whose whole time limit is that short
+  (an eval or bench job) never gets the flag: its end is planned.
 - `free`: data younger than about two background intervals, health `ok`,
   idle in two polls at least `idleConfirmMinutes` (4) apart, not reserved.
 
@@ -85,8 +90,8 @@ through `~/.agents/clis/send-telegram`, at most one per `alertCooldownHours`
 
 - a node of a holder job became degraded (the thread that reserved it gets a
   message too; nothing is cancelled);
-- a holder job ends within `holderWarnHours` while GPU processes run on its
-  nodes;
+- a holder job ends within `holderWarnHours` while processes run on its
+  nodes (not for a job whose whole time limit is that short);
 - a host stayed unreachable for `downAlertMinutes` (20), and once more when
   it answers again. Hosts that are already down when alerts first run are
   taken as known.

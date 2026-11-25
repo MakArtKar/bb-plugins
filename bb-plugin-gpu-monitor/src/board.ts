@@ -20,7 +20,7 @@ export const boardNodeSchema = z.object({
   holder: z.object({ jobId: z.string(), name: z.string(), timeLeft: z.string() }).nullable(),
   /** ISO time; null when the job reports no usable time limit. */
   holderEndsAt: z.string().nullable(),
-  /** The holder ends within `holderWarnHours`. */
+  /** The holder ends within `holderWarnHours`; never for a job whose whole time limit is that short. */
   holderEndsSoon: z.boolean(),
   gpuModel: z.string().nullable(),
   /** GPUs the job allocated on this node; null when unknown. */
@@ -184,6 +184,38 @@ function nodeHealth(
     : { health: "ok", healthReason: null };
 }
 
+/**
+ * Commands that do no work of their own: waits, shells at a prompt, terminal
+ * multiplexers and the tools people watch a node with.
+ */
+const IDLE_COMMAND =
+  /^(?:\S*\/)?(?:sleep|tail|wait|cat|tmux|screen|nvidia-smi|nvtop|watch|top|htop|ps|less|more)(?=[\s:]|$)|^-?(?:\S*\/)?(?:ba|z|da|k|tc|c|fi)?sh(?:\s+-[a-z]+)*$/;
+/** The job's own batch script, which a holder job keeps alive with `sleep`. */
+const BATCH_SCRIPT = /\/slurm_script(?:\s|$)/;
+/** procs.py prints `[comm]` for a process without a command line: one that exited (a zombie). */
+const NO_COMMAND = /^\[[^\]]*\]$/;
+/** `bash /data/.../.run/pool.sh dispatch` -> `bash pool.sh dispatch`. */
+const withoutDirs = (command: string) => command.replace(/(?:\/[^\s/]+)+\/([^\s/]+)/g, "$1");
+
+/**
+ * A process of the holder account that works on the node without the GPUs
+ * yet: a dispatcher that waits for the GPUs, a pipeline between two stages,
+ * a test run before a training. The node is in use then, although its GPUs
+ * are idle. Null when the job runs only its batch script, waits and shells.
+ */
+export function cpuWork(jobs: Job[], node: string): string | null {
+  const work = jobs
+    .flatMap((job) => job.processes)
+    .filter((proc) => {
+      const command = proc.command.trim();
+      return proc.node === node && !BATCH_SCRIPT.test(command) && !IDLE_COMMAND.test(command) && !NO_COMMAND.test(command);
+    })
+    .sort((a, b) => a.depth - b.depth || b.ageSeconds - a.ageSeconds);
+  if (work.length === 0) return null;
+  const count = work.reduce((sum, proc) => sum + proc.count, 0);
+  return `${shortCommand(withoutDirs(work[0]!.command))}${count > 1 ? ` (+${count - 1} more)` : ""}`;
+}
+
 function nodeOccupancy(machine: boolean, read: NodeRead | null, gpus: Gpu[]): Pick<BoardNode, "busy" | "occupant"> {
   const apps = read?.gpuApps ?? null;
   if (apps !== null && apps.some((app) => app.mine)) return { busy: "ours", occupant: describeProcesses(apps) };
@@ -233,8 +265,17 @@ function describeNode(
   const processes = [...(read?.gpuApps ?? [])].sort((a, b) => b.gpuMiB - a.gpuMiB);
   const sortedRead = read === null ? null : { ...read, gpuApps: read.gpuApps === null ? null : processes };
   const health = nodeHealth(machine, read, sorted.length, expected);
-  const occupancy = nodeOccupancy(machine, sortedRead, sorted);
+  const gpuOccupancy = nodeOccupancy(machine, sortedRead, sorted);
+  // Idle GPUs with a working process of the holder account: in use all the same.
+  const work = gpuOccupancy.busy === "idle" ? cpuWork(jobs, node) : null;
+  const occupancy: Pick<BoardNode, "busy" | "occupant"> =
+    work === null ? gpuOccupancy : { busy: "ours", occupant: `no GPU use yet: ${work}` };
   const idle = !stale && health.health === "ok" && occupancy.busy === "idle";
+  // A job whose whole time limit fits in the warning window ends soon from its
+  // start on: its end is planned, not news.
+  const limit = holder === null ? null : parseSlurmDuration(holder.job.timeLimit);
+  const warnMs = options.holderWarnHours * 3600_000;
+  const shortJob = limit !== null && limit * 1000 <= warnMs;
   const idleSince = idle ? (options.idleSince[nodeKey(host.alias, node)] ?? host.checkedAt) : null;
   return {
     node,
@@ -249,7 +290,7 @@ function describeNode(
             timeLeft: endsAt === null ? "unknown" : formatSpan(endsAt - options.now),
           },
     holderEndsAt: endsAt === null ? null : new Date(endsAt).toISOString(),
-    holderEndsSoon: endsAt !== null && endsAt - options.now <= options.holderWarnHours * 3600_000,
+    holderEndsSoon: endsAt !== null && !shortJob && endsAt - options.now <= warnMs,
     gpuModel: sorted[0]?.name.replace(/^NVIDIA /, "") || null,
     gpusExpected: expected,
     gpusSeen: sorted.length,

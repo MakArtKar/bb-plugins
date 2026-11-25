@@ -148,6 +148,14 @@ describe("holder end", () => {
     expect(nodeOf({ node: "i8015", timeLeft: "5:59:00" }, { holderWarnHours: 2 }).holderEndsSoon).toBe(false);
   });
 
+  it("does not flag a job whose whole time limit fits in holderWarnHours", () => {
+    const host = clusterHost("dresden-alpha", [{ node: "i8038", timeLeft: "5:54:00" }]);
+    host.jobs[0]!.timeLimit = "6:00:00";
+    expect(boardOf([host])[0]).toMatchObject({ holderEndsSoon: false, holder: { timeLeft: "5h 53m" } });
+    host.jobs[0]!.timeLimit = "6:30:00";
+    expect(boardOf([host])[0]!.holderEndsSoon).toBe(true);
+  });
+
   it("has no end when the job reports no usable limit", () => {
     const host = clusterHost("dresden-alpha", [{ node: "i8015", timeLeft: "UNLIMITED" }]);
     host.jobs[0]!.timeLimit = "UNLIMITED";
@@ -185,6 +193,73 @@ describe("free nodes", () => {
     expect(nodeOf({ node: "i8015", apps: [app()] }).free).toBe(false);
     const reservation: Reservation = { node: "i8015", threadId: "thr_a", note: "", since: minutesAgo(5), expiresAt: minutesAgo(-60), source: "cli" };
     expect(nodeOf({ node: "i8015" }, { reservations: [reservation] })).toMatchObject({ free: false, reservation });
+  });
+
+  describe("work without the GPUs", () => {
+    const proc = (step: string, depth: number, command: string, ageSeconds = 600) => ({
+      node: "i8010",
+      step,
+      depth,
+      count: 1,
+      pid: 1000 + depth,
+      ageSeconds,
+      gpuMiB: 0,
+      descendants: 0,
+      cwd: "",
+      command,
+    });
+    const holder = [
+      proc("batch", 0, "bash /var/spool/slurmd/job2397901/slurm_script"),
+      proc("batch", 1, "sleep 3600"),
+    ];
+    const nodeWith = (processes: ReturnType<typeof proc>[], options = {}) => {
+      const host = clusterHost("dresden-alpha-ivan", [{ node: "i8010", jobId: "2397901", jobName: "ldlm-holder-7d30" }]);
+      host.jobs[0]!.processes = processes;
+      return boardOf([host], options)[0]!;
+    };
+
+    it("keeps a node with a dispatcher of the holder account from being free", () => {
+      // 2026-11-24 22:42: i8010 was handed to a waiting thread while the
+      // colleague's dispatcher already ran there and started a training 10 min later.
+      const node = nodeWith([
+        ...holder,
+        proc("extern", 0, "bash /data/horse/ws/ivkl506h-ldlm/pool-20261124/source-6ca506f33cd7/.run/pool_20261124.sh dispatch 6ca506f 2397901"),
+        proc("extern", 1, "sleep 60", 30),
+      ]);
+      expect(node).toMatchObject({
+        busy: "ours",
+        occupant: "no GPU use yet: bash pool_20261124.sh dispatch 6ca506f 2397901",
+        free: false,
+        idleSince: null,
+      });
+    });
+
+    it("counts a CPU stage of a batch job and a waiting pipeline script", () => {
+      expect(nodeWith([...holder.slice(0, 1), proc("batch", 1, "python prepare_data.py --shards 64")]).free).toBe(false);
+      expect(nodeWith([...holder, proc("extern", 0, "bash /data/horse/ws/x/after_lin.sh"), proc("extern", 1, "sleep 300")]).occupant).toBe(
+        "no GPU use yet: bash after_lin.sh",
+      );
+    });
+
+    it("leaves a node free with only the holder script, waits, shells, multiplexers and exited processes", () => {
+      const node = nodeWith([
+        ...holder,
+        proc("extern", 0, "tmux: server"),
+        proc("extern", 1, "-bash"),
+        proc("extern", 1, "/bin/bash -l"),
+        proc("extern", 0, "tail -f /data/horse/ws/x/logs/train.log"),
+        proc("extern", 0, "nvidia-smi -l 5"),
+        proc("0", 0, "sleep infinity"),
+        proc("extern", 0, "[python3]"),
+      ]);
+      expect(node).toMatchObject({ busy: "idle", occupant: null, free: true });
+    });
+
+    it("leaves GPU occupancy as it is when the GPUs are in use", () => {
+      const host = clusterHost("dresden-alpha-ivan", [{ node: "i8010", apps: [app({ user: "ivkl506h" })] }]);
+      host.jobs[0]!.processes = [proc("extern", 0, "bash pool.sh dispatch")];
+      expect(boardOf([host])[0]).toMatchObject({ busy: "ours", occupant: "ivkl506h: python train.py --config dflash.yaml" });
+    });
   });
 
   it("shows a reservation past its time only while the account's processes run", () => {

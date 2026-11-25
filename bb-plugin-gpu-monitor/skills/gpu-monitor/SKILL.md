@@ -43,7 +43,10 @@ What the board says:
 - health `ok`; `degraded` (fewer GPUs visible than allocated, or nvidia-smi
   reports errors or hangs): do not launch there, and move a run that is on
   it; `unknown` (the node could not be read).
-- busy `idle`; `ours` (GPU processes of the holder account); `foreign` (other
+- busy `idle`; `ours` (GPU processes of the holder account, or
+  `no GPU use yet: <command>`: a process of that account works on the node
+  without the GPUs, such as a colleague's dispatcher that is about to start
+  a training, or a script that waits between two stages); `foreign` (other
   users, or GPU load or memory without a visible process); `unknown`.
 - `FREE`: fresh data, health ok, idle in two polls at least
   `idleConfirmMinutes` (4) apart, not reserved. Only these are handed out.
@@ -51,7 +54,8 @@ What the board says:
   never free. Look at `bb gpu-monitor status`: when the host is `PAUSED` or
   shows `background off`, tell the user the reason; otherwise
   `bb gpu-monitor refresh <alias>` reads it again.
-- `ENDS SOON`: the holder job ends within `holderWarnHours` (6).
+- `ENDS SOON`: the holder job ends within `holderWarnHours` (6). A job whose
+  whole time limit is that short never shows it.
 
 Rules:
 
@@ -177,8 +181,9 @@ job or host:
 - A node of a holder job became `degraded`: the message names the node, the
   holder job, the alias and what was seen. The thread that reserved the node
   gets a `[gpu-monitor]` message too. Nothing is cancelled.
-- A holder job ends within `holderWarnHours` (6) while GPU processes still
-  run on its nodes.
+- A holder job ends within `holderWarnHours` (6) while processes still run
+  on its nodes. A job whose whole time limit is that short (an eval or bench
+  job) gets no such alert.
 - A host stayed unreachable for `downAlertMinutes` (20), with the reason the
   monitor has; one more message when it answers again. Hosts that are
   already down when alerts first run are not announced; their recovery is.
