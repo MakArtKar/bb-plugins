@@ -63,9 +63,11 @@ Rules:
   (the pace readings, see `slow`) once there are 10 min of them; before that,
   all steps over wandb's run time. The `limit` event needs the attempt rate
   measured for 30 min.
-- The message is sent with `bb.sdk.threads.send` in the `queue-if-active`
-  mode: an idle thread starts a turn; a thread in a turn gets the message
-  after that turn.
+- The message is sent with `bb.sdk.threads.send` in the `steer-if-active`
+  mode: an idle thread starts a turn; a thread in a turn gets the message in
+  that turn, at its next step. Behind the turn (`queue-if-active`), events
+  waited up to 89 min and came in after the agent had already acted on the
+  run. A thread that cannot take a message into its turn gets it queued.
 - `stalled`, `slow` and `limit` need a reading taken in the same check. A
   wandb API or SSH host that does not answer never produces an event.
 - `slow` (`src/pace.ts`): the typical rate is the average step rate since the

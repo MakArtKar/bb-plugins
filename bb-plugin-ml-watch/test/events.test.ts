@@ -56,7 +56,13 @@ type ThreadState = { archivedAt?: number | null; deletedAt?: number | null };
 type Sent = { threadId: string; mode: string; input: Array<{ type: string; text: string; mentions: unknown[] }> };
 
 async function setup(
-  options: { settings?: Record<string, string | number | boolean>; threads?: Record<string, ThreadState>; beforeSend?: () => Promise<void> } = {},
+  options: {
+    settings?: Record<string, string | number | boolean>;
+    threads?: Record<string, ThreadState>;
+    beforeSend?: () => Promise<void>;
+    /** The answer of threads.send; default: sent. */
+    send?: (request: Sent) => Promise<{ ok: true; delivery: string }>;
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "mlw-events-"));
   const sentFile = join(dir, "sent.txt");
@@ -73,9 +79,9 @@ async function setup(
           if (!thread) throw new Error(`thread ${threadId} not found`);
           return { id: threadId, archivedAt: null, deletedAt: null, ...thread };
         },
-        send: async () => {
+        send: async (request: Sent) => {
           await options.beforeSend?.();
-          return { ok: true, delivery: "sent" };
+          return options.send ? options.send(request) : { ok: true, delivery: "sent" };
         },
       },
     },
@@ -132,7 +138,7 @@ describe("crashed and finished", () => {
       [
         {
           threadId: "thr_owner",
-          mode: "queue-if-active",
+          mode: "steer-if-active",
           input: [
             {
               type: "text",
@@ -161,6 +167,23 @@ describe("crashed and finished", () => {
     expect(text).toContain("thread: thr_owner");
     expect(text).toContain("on crash: Resume from the last checkpoint.");
     expect(text).toMatch(/event crashed at \S+ — thread: sent; telegram: Notification sent/);
+  });
+
+  it("goes into a running turn; a turn that refuses it gets the event queued behind it", async () => {
+    // 2026-11-21: behind a turn of 89 min, six events came in after the agent had acted on the runs.
+    const { add, show, harness } = await setup({
+      send: async (request) => {
+        if (request.mode === "steer-if-active") throw new Error("Thread is stopping");
+        return { ok: true, delivery: "queued" };
+      },
+    });
+    wandbRuns.a = { state: "crashed", step: 50, runtimeSec: 600 };
+    const id = await add(["--name", "refused", "--wandb", "me/p/a"]);
+    expect((harness.sdk.callsTo("threads.send") as Array<[Sent]>).map(([request]) => request.mode)).toEqual([
+      "steer-if-active",
+      "queue-if-active",
+    ]);
+    expect((await show(id)).events[0]).toMatchObject({ kind: "crashed", thread: "queued" });
   });
 
   it("a finish tells the thread what to do next; Telegram only with notifyFinished", async () => {

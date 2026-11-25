@@ -439,12 +439,21 @@ export default async function plugin(bb: BbPluginApi) {
   async function tellThread(threadId: string, text: string): Promise<string> {
     const blocked = await threadBlock(threadId);
     if (blocked) return blocked;
+    const input = [{ type: "text" as const, text, mentions: [] }];
     try {
-      // Behind a running turn, not into it: the event gets a turn of its own.
-      const sent = await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
+      // Into a running turn, not behind it: a turn can last an hour or more,
+      // and an agent that waits in it for this run must hear of the event now.
+      // An idle thread starts a turn of its own.
+      const sent = await bb.sdk.threads.send({ threadId, mode: "steer-if-active", input });
       return sent.delivery;
-    } catch (error) {
-      return `failed: ${errorText(error)}`;
+    } catch {
+      // A turn that cannot take the message now (stopping, host away): queue it behind the turn.
+      try {
+        const sent = await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input });
+        return sent.delivery;
+      } catch (error) {
+        return `failed: ${errorText(error)}`;
+      }
     }
   }
 
