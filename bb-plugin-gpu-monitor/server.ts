@@ -673,7 +673,7 @@ export default async function plugin(bb: BbPluginApi) {
     holderWarnHours: {
       type: "number",
       label: "Holder end warning (hours)",
-      description: "Flag a holder job on the node board, and alert when GPU processes still run in it, this long before it ends.",
+      description: "Flag a holder job on the node board, and alert when processes still run in it, this long before it ends. A job whose whole time limit is this short gets neither.",
       default: 6,
     },
     downAlertMinutes: {
@@ -1880,7 +1880,7 @@ GPUMON_PY
                 : entry.busy === "foreign"
                   ? `${node} is in use (${entry.occupant})`
                   : entry.busy === "ours" && !result.renewed
-                    ? `${node} already runs GPU processes of the holder account (${entry.occupant}); keep the reservation only if they are yours`
+                    ? `${node} already runs processes of the holder account (${entry.occupant}); keep the reservation only if they are yours`
                     : entry.stale
                     ? `the data for ${node} is stale; refresh before you rely on it (\`bb gpu-monitor refresh ${entry.alias}\`)`
                     : null,

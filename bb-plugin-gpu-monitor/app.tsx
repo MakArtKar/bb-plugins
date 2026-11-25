@@ -864,7 +864,7 @@ function NodeUse({ node, titles, now }: { node: BoardNode; titles: Record<string
             : "No GPU process; free once a second poll confirms it",
         ]
       : node.busy === "ours"
-        ? ["ours", "info", "GPU processes of the monitored account"]
+        ? ["ours", "info", "Processes of the monitored account: on the GPUs, or working without them yet"]
         : node.busy === "foreign"
           ? ["foreign", "warn", "GPU use by other users"]
           : ["unknown", "muted", "Occupancy could not be read"];
