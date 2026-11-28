@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -651,6 +651,38 @@ describe("stalled, slow and time limit", () => {
     expect(r.warnings).toEqual([]);
     expect(told()).toEqual([]);
     expect(telegrams()).toEqual([]);
+  });
+
+  it("stalled: a silent log counts only after it was seen growing", async () => {
+    const { dir, add, cli, show, told, telegrams } = await setup();
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
+    // A script that wrote one line and waits for another run: quiet, not stalled.
+    const waiterLog = join(dir, "early.log");
+    writeFileSync(waiterLog, "[early] waiting for step 3250 of train\n");
+    const waiter = await add(["--name", "waiter", "--host", "local", "--pid", String(sleeper.pid), "--log", waiterLog]);
+    utimesSync(waiterLog, minutesAgo(45), minutesAgo(45));
+    await cli(["check", waiter]);
+    await cli(["check", waiter]);
+    expect(await show(waiter)).toMatchObject({ status: "running", warnings: [], events: [] });
+
+    // A training log that grew at two checks and then went silent: stalled.
+    const trainLog = join(dir, "train.log");
+    writeFileSync(trainLog, "step 1\n");
+    const train = await add(["--name", "train", "--host", "local", "--pid", String(sleeper.pid), "--log", trainLog]);
+    appendFileSync(trainLog, "step 2\n");
+    await cli(["check", train]);
+    utimesSync(trainLog, minutesAgo(45), minutesAgo(45));
+    await cli(["check", train]);
+    expect((await show(train)).events).toEqual([]);
+    appendFileSync(trainLog, "step 3\n");
+    await cli(["check", train]);
+    utimesSync(trainLog, minutesAgo(45), minutesAgo(45));
+    await cli(["check", train]);
+    sleeper.kill();
+    expect((await show(train)).warnings).toEqual(["log not written for 45 min"]);
+    expect(told().map((m) => m.text)).toEqual([expect.stringContaining(`[ml-watch] train (${train}): stalled — log not written for 45 min`)]);
+    expect(telegrams()).toHaveLength(1);
   });
 
   it("stalled: a run with --no-thread-notify stays out of Telegram, its crash does not", async () => {

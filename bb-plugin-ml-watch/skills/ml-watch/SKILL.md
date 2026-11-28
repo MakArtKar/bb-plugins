@@ -89,7 +89,7 @@ Read the log, fix the cause, resume from the last checkpoint.
 |---|---|---|
 | `crashed` | the status becomes `crashed` | yes, unless you set it by hand |
 | `finished` | the status becomes `finished` | only with `notifyFinished` |
-| `stalled` | no wandb heartbeat or log write for 30 min; again every 2 h while it lasts, three notices at most | yes, unless the run has `--no-thread-notify` |
+| `stalled` | no wandb heartbeat for 30 min, or, without wandb, no log write for 30 min after the monitor saw the log grow at two checks of this attempt (a script that wrote one line and waits is not stalled); again every 2 h while it lasts, three notices at most | yes, unless the run has `--no-thread-notify` |
 | `slow` | for 30 min the step rate is 1.5x below the run's own typical rate (wandb runs only). A validation phase of about 30 min or more also looks like this | yes |
 | `will hit the time limit` | the ETA at this attempt's own step rate, measured for 30 min, is longer than the Slurm time left | yes |
 

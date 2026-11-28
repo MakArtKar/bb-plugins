@@ -121,14 +121,26 @@ describe("resolveStatus", () => {
     expect(resolve({ pidAlive: false, pidAt: "2026-09-27T11:55:00.000Z", wandb: ended }, { wandb: true, pid: true }).status).toBe("crashed");
   });
   it("reports a stall only for a live run", () => {
-    // A silent log of a run without wandb is a stall.
-    const live = resolve({ slurm: slurm("RUNNING"), logAgeSec: 45 * 60 }, { slurm: true });
+    // A silent log of a run without wandb is a stall, once the log was seen growing.
+    const writing = { since: null, checks: 2 };
+    const live = resolve({ slurm: slurm("RUNNING"), logAgeSec: 45 * 60, logGrowth: writing }, { slurm: true });
     expect(live).toMatchObject({ status: "running", stall: { source: "log", minutes: 45 }, warnings: ["log not written for 45 min"] });
-    expect(resolve({ slurm: slurm("RUNNING"), logAgeSec: 20 * 60 }, { slurm: true }).stall).toBeNull();
+    expect(resolve({ slurm: slurm("RUNNING"), logAgeSec: 20 * 60, logGrowth: writing }, { slurm: true }).stall).toBeNull();
     // The same old log under a queued job or an ended run is not.
-    expect(resolve({ slurm: slurm("PENDING"), logAgeSec: 45 * 60 }, { slurm: true }).stall).toBeNull();
-    expect(resolve({ exitMarker: 1, logAgeSec: 45 * 60 }).stall).toBeNull();
+    expect(resolve({ slurm: slurm("PENDING"), logAgeSec: 45 * 60, logGrowth: writing }, { slurm: true }).stall).toBeNull();
+    expect(resolve({ exitMarker: 1, logAgeSec: 45 * 60, logGrowth: writing }).stall).toBeNull();
     expect(resolve({ wandb: wandb("crashed", 10, "2026-09-27T10:00:00.000Z") }, { wandb: true }).stall).toBeNull();
+  });
+  it("a log that was not seen growing in this attempt is quiet, not stalled", () => {
+    // 2026-11-28: a script waiting for step 3250 of another run wrote one line
+    // and nothing for 31 min, and Telegram got "ML run stalled".
+    const quiet = (logGrowth: Observed["logGrowth"], since?: string) =>
+      resolve({ slurm: slurm("RUNNING"), logAgeSec: 45 * 60, logGrowth }, { slurm: true, since });
+    expect(quiet(null)).toMatchObject({ status: "running", stall: null, warnings: [] });
+    expect(quiet({ since: null, checks: 1 }).stall).toBeNull();
+    // Growth counted for an earlier attempt does not count for this one.
+    expect(quiet({ since: "2026-09-27T09:00:00.000Z", checks: 5 }, "2026-09-27T11:00:00.000Z").stall).toBeNull();
+    expect(quiet({ since: "2026-09-27T11:00:00.000Z", checks: 2 }, "2026-09-27T11:00:00.000Z").stall).toEqual({ source: "log", minutes: 45 });
   });
 });
 
