@@ -72,6 +72,12 @@ export const observedSchema = z.object({
   logAgeSec: z.number().nullable(),
   /** Log size in bytes at the last probe. */
   logSize: z.number().nullable().default(null),
+  /**
+   * Checks of the attempt that started at `since` (`observeSince`) that found
+   * the log larger than at the check before. A log stall needs two: a script
+   * that wrote one line and waits in silence has not stopped writing.
+   */
+  logGrowth: z.object({ since: z.string().nullable(), checks: z.number() }).nullable().default(null),
   wandb: wandbObservationSchema.nullable(),
   gpus: z.array(gpuSchema),
   gpuSource: z.enum(["wandb", "nvidia-smi"]).nullable(),
@@ -92,6 +98,7 @@ export const emptyObserved = (): Observed => ({
   logTail: null,
   logAgeSec: null,
   logSize: null,
+  logGrowth: null,
   wandb: null,
   gpus: [],
   gpuSource: null,

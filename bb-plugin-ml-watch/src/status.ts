@@ -24,6 +24,9 @@ type Input = {
 const SLURM_FAILED = /^(FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|CANCELLED|PREEMPTED|BOOT_FAIL|DEADLINE|REVOKED|SPECIAL_EXIT)/;
 const SLURM_WAITING = /^(PENDING|CONFIGURING|REQUEUED|REQUEUE_HOLD|REQUEUE_FED|RESV_DEL_HOLD|SUSPENDED|RESIZING)/;
 
+/** Checks that must find the log grown before its silence counts as a stall. */
+export const LOG_STALL_WRITES = 2;
+
 const withError = (reason: string, error: string | null) => (error ? `${reason}: ${error}` : reason);
 
 export function resolveStatus(input: Input): Resolved {
@@ -90,7 +93,13 @@ export function resolveStatus(input: Input): Resolved {
     const age = now - Date.parse(o.wandb.heartbeatAt);
     if (age > stallMs) stall = { source: "wandb", minutes: Math.round(age / 60_000) };
   }
-  if (!stall && !input.hasWandb && o.logAgeSec !== null && o.logAgeSec * 1000 > stallMs) {
+  // A silent log is a stall only after the log was seen growing in this
+  // attempt: a script that wrote one line and waits (for a checkpoint, for
+  // another run) never stopped writing.
+  const growth = o.logGrowth;
+  const sameAttempt = growth !== null && (growth.since === null ? null : Date.parse(growth.since)) === (input.since ?? null);
+  const logWrites = sameAttempt ? growth.checks : 0;
+  if (!stall && !input.hasWandb && o.logAgeSec !== null && o.logAgeSec * 1000 > stallMs && logWrites >= LOG_STALL_WRITES) {
     stall = { source: "log", minutes: Math.round(o.logAgeSec / 60) };
   }
   if (stall) warnings.push(stallText(stall));

@@ -25,7 +25,7 @@ one Telegram message through `$AGENTS_HOME/clis/send-telegram`.
 |---|---|---|
 | `crashed` | the status becomes `crashed` | unless it was set with `update --status` |
 | `finished` | the status becomes `finished` | with the `notifyFinished` setting |
-| `stalled` | a live run has no wandb heartbeat (or, without wandb, no log write) for `stallMinutes`; again every 2 h while it lasts, three notices at most | unless the run has `--no-thread-notify` |
+| `stalled` | a live run has no wandb heartbeat (or, without wandb, no log write) for `stallMinutes`; again every 2 h while it lasts, three notices at most. A log counts only after two checks of the attempt found it grown: a script that wrote one line and waits for a checkpoint or another run is quiet, not stalled | unless the run has `--no-thread-notify` |
 | `slow` | the step rate stays `slowFactor` times below the run's own typical rate for `slowMinutes` | always |
 | `limit` | the ETA at the attempt's own step rate (`attemptRate` in `src/progress.ts`), measured for 30 min, is longer than the Slurm time left | always |
 

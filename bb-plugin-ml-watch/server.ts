@@ -98,7 +98,7 @@ export default async function plugin(bb: BbPluginApi) {
     stallMinutes: {
       type: "number",
       label: "Stalled after (min)",
-      description: "A live run with no wandb heartbeat or log write for this long is reported as stalled, and again every 2 h while it lasts (three notices at most).",
+      description: "A live run with no wandb heartbeat or log write for this long is reported as stalled, and again every 2 h while it lasts (three notices at most). A log counts only after two checks found it growing, so a script that waits in silence is not stalled.",
       default: 30,
     },
     slowFactor: {
@@ -261,6 +261,9 @@ export default async function plugin(bb: BbPluginApi) {
       }
       // Markers and errors before the baseline belong to an earlier attempt.
       const fresh = (offset: number | undefined) => r.logBaseline === null || (offset ?? 0) >= r.logBaseline;
+      const grew = o.logSize !== null && size !== null && size > o.logSize;
+      const counted = o.logGrowth?.since === r.observeSince ? o.logGrowth.checks : 0;
+      o.logGrowth = { since: r.observeSince, checks: counted + (grew ? 1 : 0) };
       o.logAgeSec = result.logAgeSec;
       o.logSize = size;
       o.exitMarker = result.exitMarker !== undefined && fresh(result.exitOffset) ? result.exitMarker : null;
@@ -292,6 +295,7 @@ export default async function plugin(bb: BbPluginApi) {
       o.logTail = null;
       o.logAgeSec = null;
       o.logSize = null;
+      o.logGrowth = null;
     }
     if (what.logChanged) {
       r.logBaseline = null;
