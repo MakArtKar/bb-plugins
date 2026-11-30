@@ -95,6 +95,7 @@ describe("scores and the feed rule", () => {
     expect(guessCategory({ source: "luma", title: "LangChain x hackers&wizards Hackathon" })).toBe("hackathon");
     expect(guessCategory({ source: "ra", title: "SOUL ALLNIGHTER" })).toBe("party");
     expect(guessCategory({ source: "luma", title: "Music Bingo Holiday Edition" })).toBe("fun");
+    expect(guessCategory({ source: "luma", title: "Настольные Игры" })).toBe("fun");
     expect(guessCategory({ source: "luma", title: "Something else" })).toBe("meetup");
     expect(guessCategory({ source: "web", title: "Something else", category: "music" })).toBe("music");
   });
@@ -162,6 +163,9 @@ describe("views, filters, digest", () => {
     expect(digest.deadlineIds).toEqual(["h"]);
     expect(digest.text).toContain("Новые события для тебя");
     expect(digest.text).toContain("через 2 дн.");
+    // A deadline of an event the agent did not rate as a top pick stays out of Telegram.
+    expect(buildDigest([{ ...hack, score: 2, eff: 2 }], now).deadlineIds).toEqual([]);
+    expect(buildDigest([{ ...hack, score: 2, eff: 2, state: "saved" }], now).deadlineIds).toEqual(["h"]);
     const again = buildDigest([{ ...hack, digestedAt: "x", remindedAt: "x" }, yoga, berlin], now);
     expect(again.text).toBe("");
   });

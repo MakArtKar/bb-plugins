@@ -509,7 +509,7 @@ const CATEGORY_RULES: Array<[Category, RegExp]> = [
   ["career", /\b(career|karriere|recruiting|hiring|job ?fair|jobmesse|internship|talent|open day|company visit|office hours|vc drinks|founders?|investor|pitch)\b/i],
   ["party", /\b(party|rave|club ?night|afterparty|after ?hours|all night|dj|techno|house music|disco|soir[ée]e|mixer|drinks|aperitivo|apéro)\b/i],
   ["music", /\b(concert|konzert|live music|festival|gig|orchestra|orchester|jazz|open air|tour)\b/i],
-  ["fun", /\b(stand-?up|comedy|quiz|bingo|board ?games?|spieleabend|brettspiel|karaoke|trivia|improv|poker|game night|стендап|квиз|настол)\b/i],
+  ["fun", /\b(stand-?up|comedy|quiz|bingo|board ?games?|spieleabend|brettspiel|karaoke|trivia|improv|poker|game night)\b|стендап|квиз|настольн|мафия/i],
   ["culture", /\b(exhibition|ausstellung|museum|vernissage|kino|cinema|film|movie|theater|theatre|market|markt|flohmarkt|book|lesung|reading|gallery|galerie|art|weihnachtsmarkt)\b/i],
   ["sport", /\b(run|running|lauf|marathon|volleyball|tennis|football|fußball|hike|hiking|wanderung|bouldern|climbing|padel|cycling|ski|sport)\b/i],
   ["meetup", /\b(meetup|meet-up|talks?|networking|reading group|study group|community|stammtisch|get-together|user group|lecture|vortrag|seminar)\b/i],
@@ -715,7 +715,7 @@ export function priceText(view: Pick<EventView, "free" | "price" | "approval" | 
 export function lineOf(view: EventView): string {
   const bits = [view.id, stars(view.eff) + (view.score === undefined ? "?" : ""), whenText(view), whereText(view), `[${view.category}]`, view.title];
   const tail = [view.source, priceText(view), view.deadlineIn !== null ? `deadline ${view.deadline} (${view.deadlineLabel ?? "deadline"})` : "", view.state !== "none" ? view.state : "", view.reg ? `reg:${view.reg.status}` : ""].filter(Boolean);
-  return `${bits.join("  ")}  (${tail.join("; ")})`;
+  return `${bits.join("  ")}  (${tail.join("; ")})  ${view.url}`;
 }
 
 /** The Google Calendar "new event" link with the event filled in. */
@@ -739,8 +739,9 @@ export const REMIND_DAYS = 3;
 export type Digest = { text: string; newIds: string[]; deadlineIds: string[] };
 
 /**
- * The text for Telegram: top new events once (only ones the agent rated), deadlines once when three days
- * or fewer remain, and on Thursdays the picks for the weekend.
+ * The text for Telegram: top new events once (only ones the agent rated),
+ * deadlines once when three days or fewer remain (saved events and the
+ * agent's top picks), and on Thursdays the picks for the weekend.
  */
 export function buildDigest(views: readonly EventView[], now: Date): Digest {
   const today = localDate(now);
@@ -752,7 +753,7 @@ export function buildDigest(views: readonly EventView[], now: Date): Digest {
     .sort(byDate(today))
     .slice(0, 4);
   const deadlines = open
-    .filter((view) => view.deadlineIn !== null && view.deadlineIn <= REMIND_DAYS && !view.remindedAt && (view.state === "saved" || view.state === "going" || (view.fits && view.eff >= 2)) && view.reg?.status !== "registered")
+    .filter((view) => view.deadlineIn !== null && view.deadlineIn <= REMIND_DAYS && !view.remindedAt && (view.state === "saved" || view.state === "going" || (view.fits && view.score === 3)) && view.reg?.status !== "registered")
     .sort((a, b) => a.deadline!.localeCompare(b.deadline!))
     .slice(0, 4);
   const sections: string[] = [];

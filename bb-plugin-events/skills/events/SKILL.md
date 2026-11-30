@@ -17,7 +17,8 @@ with `bb events`. Every command has `--help` and `--json`.
 - **Trips** are a city and dates. Events there get their own block; events
   elsewhere on those days get an "overlaps a trip" mark.
 - **Deadlines** (register, apply, submit) show on their own tab. The morning
-  Telegram digest reminds once, three days before.
+  Telegram digest reminds once, three days before, for saved events and for
+  events you scored 3.
 
 ## Daily routine
 
@@ -26,8 +27,8 @@ Run these steps in order. The user is not there: do not ask questions.
 1. `bb events fetch`. If a source failed, go on; name it in your last message.
 2. Sync the trips (see "Trips").
 3. `bb events profile show`. Read the profile and what the user saved and hid.
-4. `bb events triage`, then rate everything it printed with one or two
-   `bb events rate` calls. Repeat while events wait, at most 4 rounds.
+4. `bb events triage` prints up to 40 events. Read them and rate them with
+   one `bb events rate` call. Repeat while events wait, at most 8 rounds.
 5. Search the web for today's topic (see "Web search") and add what you find.
 6. Once a week (Monday): if the user saved or hid at least 5 events since the
    notes were written, rewrite the notes in 3–6 lines with
@@ -42,6 +43,12 @@ Do not send Telegram messages yourself: the morning digest calls
 ## Triage
 
 Score against the profile, not against the event's quality in general.
+
+Triage is your judgement of each event, one by one. Do not write a script, a
+loop or a keyword rule that produces ratings: the plugin already gives every
+event a keyword-based default score, and your work is the part a rule cannot
+do. The command refuses more than 40 ratings a call, a score of 1–3 without
+its own reason, and one reason repeated for several events.
 
 | Score | Meaning | Examples for this user |
 |---|---|---|
@@ -60,6 +67,8 @@ Score against the profile, not against the event's quality in general.
   example `хакатон по LLM-агентам в часе езды`. Not a retelling of the title.
 - When the title is not enough, open the event's page. Do it for at most 10
   events per run.
+- Two sources sometimes list one event under different names. Keep the
+  better page and rate the other 0 with the reason `дубль <id>`.
 - When you learn a deadline (applications close, early tickets end), set it:
   `bb events edit <id> --deadline 2027-01-15 --deadline-label "заявка"`.
 
@@ -67,7 +76,8 @@ Score against the profile, not against the event's quality in general.
 bb events rate 'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды' 'e77a1=0' 'e9x2c=2||митап с докладами про inference'
 ```
 
-An empty category keeps the guess. Rate 20–40 events per call.
+An empty category keeps the guess. A score of 0 needs no reason. To score
+again after the profile changed: `bb events retriage <id>...` or `--all`.
 
 ## Web search
 
@@ -137,7 +147,8 @@ you to register:
 | `fetch [--source a,b]` | Read the sources now; prints what each found. |
 | `sources` | The sources, what each covers, how the last run went. |
 | `triage [--limit N]` | Events that wait for a score, most relevant first. |
-| `rate '<id>=<score>\|<category>\|<why>' ...` | Score events. |
+| `rate '<id>=<score>\|<category>\|<why>' ...` | Score up to 40 events you have read. |
+| `retriage <id>... \| --all` | Clear scores so that events wait for triage again. |
 | `list [--zone ..] [--category ..] [--search ..] [--new] [--all] [--days N]` | The feed as the page shows it. |
 | `show <id>` | One event in full. |
 | `add --title --url --start ...` | Add an event found on the web. |

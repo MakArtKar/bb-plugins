@@ -89,7 +89,9 @@ const CONFIG_KEY = "config";
 const KEEP_PAST_DAYS = 3;
 const KEEP_SAVED_DAYS = 60;
 const SNAPSHOT_LIMIT = 1500;
-const TRIAGE_DEFAULT = 60;
+const TRIAGE_DEFAULT = 40;
+/** Ratings per `bb events rate` call: a batch an agent has read, not a generated list. */
+const RATE_MAX = 40;
 
 const DEFAULT_HOW_TO = [
   "1. Luma: работай через вкладку Luma, где я вошёл, в браузере bb на MacBook, через интерфейс, одно событие за короткий заход. Рецепт и скрипты — в заметке памяти проекта `neurips-paris-2026-events` и в `neurips-paris-2026/scripts/`; готовые ответы для анкет — в `neurips-paris-2026/README.md`, раздел «Form answers». Не вызывай `api.luma.com/event/register` напрямую.",
@@ -283,7 +285,7 @@ export default async function plugin(bb: BbPluginApi) {
     const facts = [view.source, view.host, priceText(view), view.guests ? `${view.guests} going` : "", view.tags?.length ? `tags: ${view.tags.join(", ")}` : "", view.tripId ? "during a trip" : "", view.conflictTripId ? "overlaps a trip" : ""]
       .filter(Boolean)
       .join("; ");
-    return `${view.id} | ${whenText(view)} | ${whereText(view)} | [${view.category}?] ${view.title} | ${facts}${view.description ? ` | ${view.description.slice(0, 220)}` : ""}`;
+    return `${view.id} | ${whenText(view)} | ${whereText(view)} | [${view.category}?] ${view.title} | ${facts}${view.description ? ` | ${view.description.slice(0, 220)}` : ""} | ${view.url}`;
   }
 
   // --- fetch -----------------------------------------------------------------
@@ -619,16 +621,17 @@ export default async function plugin(bb: BbPluginApi) {
                 .filter(needsTriage)
                 .sort((a, b) => triageRank(a) - triageRank(b) || byDate(day)(a, b));
               const shown = waiting.slice(0, options.limit ?? TRIAGE_DEFAULT);
-              const text = shown.length ? `${shown.map(triageLine).join("\n")}\n${waiting.length} wait in total. Rate: bb events rate '<id>=<0-3>|<category>|<why>' ...` : "Nothing waits for triage.";
+              const text = shown.length ? `${shown.map(triageLine).join("\n")}\n${waiting.length} wait in total. Read these, then rate them in one call: bb events rate '<id>=<0-3>|<category>|<why>' ... (a reason of its own for every score 1–3)` : "Nothing waits for triage.";
               return reply(options.json, { total: waiting.length, events: shown }, text);
             }),
         }),
         rate: cliCommand({
-          summary: "Score events: bb events rate 'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды' 'e77a1=0'",
+          summary: "Score events you have read: bb events rate 'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды' 'e77a1=0'",
+          description: `At most ${RATE_MAX} events per call. A score of 1–3 needs its own reason; one reason repeated for several events is refused. Ratings are a judgement of each event against the profile: do not produce them with a script or a keyword rule (the default score already is one).`,
           positionals: [
             {
               name: "ratings",
-              description: "<id>=<score>[|<category>[|<why>]] — score 0 hide, 1 maybe, 2 good, 3 do not miss; category may be empty to keep the guess; why is one short line in Russian (max 200 chars)",
+              description: "<id>=<score>[|<category>[|<why>]] — score 0 hide, 1 maybe, 2 good, 3 do not miss; category may be empty to keep the guess; why is one short line in Russian that says what the user gets (10–200 chars, required for 1–3)",
               required: true,
               variadic: true,
             },
@@ -637,37 +640,72 @@ export default async function plugin(bb: BbPluginApi) {
           run: ({ positionals, options }) =>
             guard(() =>
               serialized(async () => {
+                if (positionals.ratings.length > RATE_MAX) {
+                  throw new EventsError(`${positionals.ratings.length} ratings in one call; the limit is ${RATE_MAX}`, "too_many", "Read the events and rate them in batches. Do not generate ratings with a script.");
+                }
                 const now = new Date();
-                const changed: Event[] = [];
+                type Parsed = { event: Event; score: number; category: string; why: string };
+                const parsed: Parsed[] = [];
                 const errors: string[] = [];
                 for (const rating of positionals.ratings) {
                   const split = rating.indexOf("=");
-                  const [scoreText = "", categoryText = "", ...why] = rating.slice(split + 1).split("|");
+                  const [scoreText = "", categoryText = "", ...rest] = rating.slice(split + 1).split("|");
                   const score = Number(scoreText.trim());
                   const category = categoryText.trim().toLowerCase();
+                  const why = rest.join("|").trim().slice(0, 200);
                   try {
-                    if (split < 1 || !Number.isInteger(score) || score < 0 || score > 3) throw new EventsError(`expected <id>=<0-3>[|category[|why]], got "${rating.slice(0, 60)}"`, "bad_rating");
+                    if (split < 1 || scoreText.trim() === "" || !Number.isInteger(score) || score < 0 || score > 3) throw new EventsError(`expected <id>=<0-3>[|category[|why]], got "${rating.slice(0, 60)}"`, "bad_rating");
                     if (category && !(CATEGORIES as readonly string[]).includes(category)) throw new EventsError(`unknown category "${category}"`, "bad_category", `One of: ${CATEGORIES.join(", ")}.`);
                     const event = find(rating.slice(0, split));
-                    changed.push(
-                      put({
-                        ...event,
-                        score,
-                        category: category ? (category as Event["category"]) : event.category,
-                        why: why.join("|").trim().slice(0, 200) || undefined,
-                        triagedAt: now.toISOString(),
-                      }),
-                    );
+                    if (score >= 1 && why.length < 10) throw new EventsError(`${event.id}: a score of ${score} needs a reason of at least 10 characters`, "no_why", "Say what the user gets from this event.");
+                    parsed.push({ event, score, category, why });
                   } catch (error) {
                     if (!(error instanceof EventsError)) throw error;
                     errors.push(`${error.message}${error.hint ? ` (${error.hint})` : ""}`);
                   }
                 }
+                // One reason for several events is a template, not a judgement.
+                const uses = new Map<string, number>();
+                for (const item of parsed) if (item.why) uses.set(item.why.toLowerCase(), (uses.get(item.why.toLowerCase()) ?? 0) + 1);
+                const changed: Event[] = [];
+                for (const item of parsed) {
+                  if (item.why && (uses.get(item.why.toLowerCase()) ?? 0) >= 3) {
+                    errors.push(`${item.event.id}: the reason "${item.why.slice(0, 40)}" repeats for ${uses.get(item.why.toLowerCase())} events (write what this one gives the user)`);
+                    continue;
+                  }
+                  changed.push(
+                    put({
+                      ...item.event,
+                      score: item.score,
+                      category: item.category ? (item.category as Event["category"]) : item.event.category,
+                      why: item.why || undefined,
+                      triagedAt: now.toISOString(),
+                    }),
+                  );
+                }
                 if (changed.length) save(changed);
                 const left = upcoming().filter(needsTriage).length;
                 const text = [`Rated ${changed.length}. ${left} still wait for triage.`, ...errors.map((line) => `skipped: ${line}`)].join("\n");
-                if (errors.length && !changed.length) throw new PluginCliError(errors.join("; "), { code: "bad_rating" });
+                if (errors.length && !changed.length) throw new PluginCliError(errors.slice(0, 8).join("; "), { code: "bad_rating" });
                 return reply(options.json, { rated: changed.length, left, errors }, text);
+              }),
+            ),
+        }),
+        retriage: cliCommand({
+          summary: "Clear triage scores so that events wait for triage again: bb events retriage <id>... | --all",
+          positionals: [{ name: "ids", description: "Event ids", variadic: true }],
+          options: { all: { type: "boolean", description: "Every upcoming event with a triage score" }, ...json },
+          run: ({ positionals, options }) =>
+            guard(() =>
+              serialized(async () => {
+                const ids = splitIds(positionals.ids ?? []);
+                if (!options.all && ids.length === 0) throw new EventsError("pass event ids or --all", "no_ids");
+                const day = today();
+                const picked = options.all ? [...events.values()].filter((event) => event.score !== undefined && isUpcoming(event, day)) : ids.map(find);
+                const changed = picked.map((event) => put({ ...event, score: undefined, why: undefined, triagedAt: undefined }));
+                if (changed.length) save(changed);
+                const left = upcoming().filter(needsTriage).length;
+                return reply(options.json, { cleared: changed.length, left }, `Cleared ${changed.length} scores. ${left} wait for triage.`);
               }),
             ),
         }),
