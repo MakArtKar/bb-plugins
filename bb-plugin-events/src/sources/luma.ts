@@ -7,6 +7,13 @@ import { clip, type Source, type SourceCtx } from "./types";
 
 const API = "https://api.lu.ma/discover/get-paginated-events";
 const PAGE = 50;
+// Luma answers HTTP 429 after about 120 requests a minute. One run makes
+// about 25 list requests and at most DETAILS_MAX page requests, paced.
+const PAUSE_MS = 600;
+const DETAIL_PAUSE_MS = 1000;
+
+/** Luma said "rate limit": ask nothing more in this run. */
+export const isRateLimit = (error: unknown) => error instanceof Error && error.message.includes("HTTP 429");
 
 type Entry = {
   api_id: string;
@@ -41,9 +48,9 @@ async function read(ctx: SourceCtx, params: Record<string, string>, pages: numbe
     out.push(...(body.entries ?? []));
     if (!body.has_more || !body.next_cursor) break;
     cursor = body.next_cursor;
-    await ctx.pause(400);
+    await ctx.pause(PAUSE_MS);
   }
-  await ctx.pause(400);
+  await ctx.pause(PAUSE_MS);
   return out;
 }
 
@@ -99,8 +106,8 @@ export async function lumaEvent(ctx: SourceCtx, slug: string): Promise<RawEvent 
 }
 
 /** Event pages read for descriptions in one run, and how long that may take. */
-const DETAILS_MAX = 110;
-const DETAILS_UNTIL_MS = 75_000;
+const DETAILS_MAX = 40;
+const DETAILS_UNTIL_MS = 80_000;
 
 const at = (name: string) => {
   const city = findCity(name);
@@ -125,14 +132,25 @@ export const luma: Source = {
     };
     const offline = (event: RawEvent) => !event.online;
 
+    // One failed list must not lose the others; a rate limit ends the run early.
+    let stopped = false;
+    let firstError: string | null = null;
+    const list = async (params: Record<string, string>, pages: number, accept?: (event: RawEvent) => boolean) => {
+      if (stopped) return;
+      try {
+        keep(await read(ctx, params, pages), accept);
+      } catch (error) {
+        firstError ??= error instanceof Error ? error.message : String(error);
+        if (isRateLimit(error)) stopped = true;
+      }
+    };
+
     const home = { latitude: String(ctx.home.lat), longitude: String(ctx.home.lon) };
-    keep(await read(ctx, home, 2));
-    for (const name of ["Hamburg", "Hannover"]) keep(await read(ctx, at(name), 2), offline);
-    for (const name of ["Berlin", "München", "Köln", "Frankfurt"]) keep(await read(ctx, { ...at(name), discover_category_api_id: "cat-ai" }, 1), offline);
-    keep(await read(ctx, { ...home, query: "hackathon" }, 1));
-    for (const name of ["Berlin", "München", "Amsterdam", "Paris", "London", "Zürich", "Copenhagen"]) {
-      keep(await read(ctx, { ...at(name), query: "hackathon" }, 1), offline);
-    }
+    await list(home, 2);
+    for (const name of ["Hamburg", "Hannover"]) await list(at(name), 2, offline);
+    for (const name of ["Berlin", "München", "Köln", "Frankfurt"]) await list({ ...at(name), discover_category_api_id: "cat-ai" }, 1, offline);
+    await list({ ...home, query: "hackathon" }, 1);
+    for (const name of ["Berlin", "München", "Amsterdam", "Paris", "London", "Zürich", "Copenhagen"]) await list({ ...at(name), query: "hackathon" }, 1, offline);
     for (const trip of ctx.trips) {
       const city = findCity(trip.city);
       const lat = trip.lat ?? city?.lat;
@@ -145,11 +163,16 @@ export const luma: Source = {
       if (trip.from > addDays(ctx.today, 45)) continue;
       const from = addDays(trip.from, -1);
       const to = addDays(trip.to, 1);
-      keep(await read(ctx, { latitude: String(lat), longitude: String(lon) }, 4), (event) => {
+      await list({ latitude: String(lat), longitude: String(lon) }, 4, (event) => {
         const days = daysOf(event);
         return !event.online && days.from <= to && days.to >= from;
       });
     }
+    if (firstError) {
+      if (found.size === 0) throw new Error(firstError);
+      ctx.note(stopped ? "Luma's rate limit cut the lists short; the next run reads the rest" : `some lists failed: ${firstError}`);
+    }
+
     // Descriptions: events the feed shows first, then the rest; never twice.
     const need = [...found.values()].filter((event) => {
       const stored = ctx.stored(event.key);
@@ -159,17 +182,18 @@ export const luma: Source = {
     let opened = 0;
     let failed = 0;
     for (const event of need) {
-      if (opened >= DETAILS_MAX || failed >= 4 || ctx.elapsed() > DETAILS_UNTIL_MS) break;
-      opened++;
+      if (stopped || opened >= DETAILS_MAX || failed >= 4 || ctx.elapsed() > DETAILS_UNTIL_MS) break;
       try {
         const detail = await lumaEvent(ctx, event.url.split("/").pop() ?? "");
         if (detail?.description) event.description = detail.description;
-      } catch {
-        failed++;
+        opened++;
+      } catch (error) {
+        if (isRateLimit(error)) stopped = true;
+        else failed++;
       }
-      await ctx.pause(350);
+      await ctx.pause(DETAIL_PAUSE_MS);
     }
-    if (need.length > opened) ctx.note(`${need.length - opened} events have no description yet; the next run reads them`);
+    if (need.length > opened) ctx.note(`${need.length - opened} events have no description yet${stopped ? " (Luma's rate limit)" : ""}; the next runs read them, ${DETAILS_MAX} a run`);
     if (failed) ctx.note(`${failed} event pages did not open`);
     return [...found.values()];
   },

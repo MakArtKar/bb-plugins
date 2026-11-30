@@ -25,7 +25,7 @@ export async function runSources(options: {
   only?: readonly string[];
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
-  stored?: (key: string) => { description?: string; score?: number } | undefined;
+  stored?: (key: string) => { description?: string; score?: number; folded?: boolean } | undefined;
 }): Promise<RunResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const today = localDate(options.now);

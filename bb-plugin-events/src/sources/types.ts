@@ -17,7 +17,7 @@ export type SourceCtx = {
   /** Something worth a line in the fetch report (a skipped page, a parse miss). */
   note(message: string): void;
   /** What storage already holds for a source key: enough to skip work that is done. */
-  stored(key: string): { description?: string; score?: number } | undefined;
+  stored(key: string): { description?: string; score?: number; /** A duplicate folded into another event. */ folded?: boolean } | undefined;
   /** Milliseconds since this source started. */
   elapsed(): number;
 };

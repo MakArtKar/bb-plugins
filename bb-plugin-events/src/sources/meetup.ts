@@ -2,7 +2,7 @@
 // Many groups only mirror an event that lives on Luma: such an event names
 // its Luma page, the Luma event is read too, and the two are folded into one.
 import { addDays, countryCode, localDate, lumaLinks, pageKey, type RawEvent } from "../model";
-import { lumaEvent } from "./luma";
+import { isRateLimit, lumaEvent } from "./luma";
 import { clip, type Source, type SourceCtx } from "./types";
 
 type Ref = { __ref: string };
@@ -90,7 +90,11 @@ export const meetup: Source = {
     }
     // The Luma originals of mirrored events, so that the Luma page is the one kept.
     const wanted = new Map<string, RawEvent>();
-    for (const event of found.values()) for (const link of event.sameAs ?? []) if (!wanted.has(pageKey(link))) wanted.set(pageKey(link), event);
+    for (const event of found.values()) {
+      // A mirror folded into its Luma event earlier needs no second request.
+      if (ctx.stored(event.key)?.folded) continue;
+      for (const link of event.sameAs ?? []) if (!wanted.has(pageKey(link))) wanted.set(pageKey(link), event);
+    }
     let read = 0;
     for (const [page, mirror] of wanted) {
       if (read >= LUMA_MAX || ctx.elapsed() > 80_000) break;
@@ -100,10 +104,14 @@ export const meetup: Source = {
         const day = localDate(mirror.start, mirror.tz);
         // A link to some other event of the group is not a mirror.
         if (original && localDate(original.start, original.tz) >= addDays(day, -1) && localDate(original.start, original.tz) <= addDays(day, 1)) found.set(original.key, original);
-      } catch {
+      } catch (error) {
+        if (isRateLimit(error)) {
+          ctx.note("Luma's rate limit: mirrored events stay as Meetup pages until a later run");
+          break;
+        }
         ctx.note(`Luma page ${page} did not open`);
       }
-      await ctx.pause(350);
+      await ctx.pause(1000);
     }
     return [...found.values()];
   },

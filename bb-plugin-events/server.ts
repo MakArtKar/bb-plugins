@@ -321,7 +321,7 @@ export default async function plugin(bb: BbPluginApi) {
         signal: stop.signal,
         stored: (key) => {
           const event = events.get(keptAs.get(key) ?? key);
-          return event ? { description: event.description, score: event.score } : undefined;
+          return event ? { description: event.description, score: event.score, folded: keptAs.has(key) } : undefined;
         },
       });
       return serialized(async () => {
