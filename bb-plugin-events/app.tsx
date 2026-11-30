@@ -198,11 +198,12 @@ type Actions = {
 };
 
 function DateBlock({ view, today }: { view: EventView; today: string }) {
-  const running = view.from < today && view.to >= today;
-  const day = running ? today : view.from;
+  // An event that already runs (a long online hackathon) shows its last day.
+  const running = view.from < today && view.to > today;
+  const day = running ? view.to : view.from < today ? today : view.from;
   return (
     <div className="w-11 shrink-0 text-center leading-tight">
-      <div className="text-[11px] uppercase text-muted-foreground">{running ? "идёт" : weekdayName(day)}</div>
+      <div className="text-[11px] uppercase text-muted-foreground">{running ? "до" : weekdayName(day)}</div>
       <div className="text-xl font-semibold tabular-nums">{Number(day.slice(8, 10))}</div>
       <div className="text-[11px] uppercase text-muted-foreground">{monthName(day)}</div>
     </div>
@@ -347,6 +348,8 @@ function groupByDate(views: readonly EventView[], today: string, trips: readonly
     const trip = view.tripId ? trips.find((item) => item.id === view.tripId) : undefined;
     const day = sortDay(view, today);
     if (trip) add(`trip:${trip.id}`, `✈ Поездка: ${trip.city}, ${dateRange(trip.from, trip.to)}${trip.label ? ` · ${trip.label}` : ""}`, `${trip.from < today ? today : trip.from}~`, view);
+    // Long events that started before today would bury this week's list.
+    else if (view.from < today && view.to > today) add("running", "Уже идут", `${today}~`, view);
     else if (day <= sunday) add("week", `Эта неделя · ${dateRange(today, sunday)}`, today, view);
     else if (day <= nextSunday) add("next", `Следующая неделя · ${dateRange(addDays(sunday, 1), nextSunday)}`, addDays(sunday, 1), view);
     else {
@@ -354,6 +357,7 @@ function groupByDate(views: readonly EventView[], today: string, trips: readonly
       add(`m:${month}`, `${MONTHS_FULL[Number(month.slice(5)) - 1]}${month.slice(0, 4) === today.slice(0, 4) ? "" : ` ${month.slice(0, 4)}`}`, `${month}-00`, view);
     }
   }
+  groups.get("running")?.items.sort((a, b) => a.to.localeCompare(b.to) || b.eff - a.eff);
   return [...groups.values()].sort((a, b) => a.order.localeCompare(b.order));
 }
 
