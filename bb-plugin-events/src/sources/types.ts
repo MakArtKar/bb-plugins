@@ -1,6 +1,6 @@
 // What a source gets and returns. A source is one site or API; it returns the
 // events it sees now and never touches storage.
-import type { Home, RawEvent, Trip } from "../model";
+import type { Calendar, Home, RawEvent, Trip } from "../model";
 
 export type SourceCtx = {
   now: Date;
@@ -9,6 +9,8 @@ export type SourceCtx = {
   home: Home;
   /** Trips that are not over. */
   trips: readonly Trip[];
+  /** Organisers' calendars the user follows. */
+  calendars: readonly Calendar[];
   signal: AbortSignal;
   json<T = unknown>(url: string, init?: RequestInit): Promise<T>;
   text(url: string, init?: RequestInit): Promise<string>;

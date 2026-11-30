@@ -91,6 +91,15 @@ confs.tech (online conferences) and the agent's web search. `bb events add
 --url https://luma.com/<slug>` reads a Luma page from its address alone. An
 online event shows Berlin time and needs a score of 2 to be in the feed.
 
+## Followed calendars
+
+`bb events calendar add <event id | luma.com address | cal-… id>`, the
+"Следить за организатором" button of an open card, and the form in Settings
+add a Luma calendar to the config (at most 40). The Luma source then reads
+`api.lu.ma/calendar/get-items` for each (one request, 25 calendars a run) and
+keeps the events in Europe and the online ones, tagged `followed`. Such an
+event gets a default score of 2, so it reaches triage wherever it is.
+
 ## The feed rule
 
 The farther the event, the higher the score it needs (`fitsFeed` in

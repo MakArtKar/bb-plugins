@@ -1,9 +1,9 @@
 // The sources, and one run over them.
-import { localDate, lumaLinks, rawEventSchema, type Home, type RawEvent, type SourceRun, type Trip } from "../model";
+import { localDate, lumaLinks, rawEventSchema, type Calendar, type Home, type RawEvent, type SourceRun, type Trip } from "../model";
 import { aideadlines } from "./aideadlines";
 import { confs } from "./confs";
 import { devpost } from "./devpost";
-import { luma, lumaEvent } from "./luma";
+import { luma, lumaCalendar, lumaEvent } from "./luma";
 import { meetup } from "./meetup";
 import { mlh } from "./mlh";
 import { ra } from "./ra";
@@ -22,6 +22,7 @@ type CtxOptions = {
   now: Date;
   home: Home;
   trips: readonly Trip[];
+  calendars?: readonly Calendar[];
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   stored?: (key: string) => { description?: string; score?: number; folded?: boolean } | undefined;
@@ -50,6 +51,7 @@ function makeCtx(options: CtxOptions, limitMs: number): { ctx: SourceCtx; notes:
     today,
     home: options.home,
     trips: options.trips.filter((trip) => trip.to >= today),
+    calendars: options.calendars ?? [],
     signal,
     json: async <T>(url: string, init?: RequestInit) => (await (await request(url, init, "application/json")).json()) as T,
     text: async (url, init) => (await request(url, init, "text/html,application/xhtml+xml,*/*")).text(),
@@ -79,6 +81,11 @@ export async function readLumaPage(url: string, options: CtxOptions): Promise<Ra
   if (!slug) return null;
   const event = await lumaEvent(makeCtx(options, REQUEST_MS).ctx, slug);
   return event ? rawEventSchema.parse(event) : null;
+}
+
+/** The Luma calendar behind an address: a calendar page (`luma.com/<slug>`) or one of its events. */
+export async function readLumaCalendar(address: string, options: CtxOptions): Promise<{ id: string; name: string; slug?: string } | null> {
+  return lumaCalendar(makeCtx(options, REQUEST_MS).ctx, address);
 }
 
 export async function runSources(options: CtxOptions & { only?: readonly string[] }): Promise<RunResult> {

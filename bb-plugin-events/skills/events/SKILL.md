@@ -20,6 +20,8 @@ with `bb events`. Every command has `--help` and `--json`.
   conferences with 2, or anything with 3; beyond Europe only 3.
 - **Trips** are a city and dates. Events there get their own block; events
   elsewhere on those days get an "overlaps a trip" mark.
+- **Followed calendars** are organisers on Luma whose every event comes in,
+  in Europe and online: `bb events calendar`.
 - **Deadlines** (register, apply, submit) show on their own tab. The morning
   Telegram digest reminds once, three days before, for saved events and for
   events you scored 3.
@@ -144,6 +146,27 @@ bb events add --title "Nordic Probabilistic AI School 2027" --url https://probab
 venue's local time (`--tz` for a zone other than Europe/Berlin). Pass
 `--online` for online events and `--free` for free ones.
 
+## Followed calendars
+
+Luma's catalogue lists no online events, and a good organiser's next event
+may be in a city the plugin does not read. A followed calendar fixes both:
+with every fetch all its upcoming events come in, the ones in Europe and the
+online ones.
+
+- Follow a calendar when its organiser runs events on the user's topics again
+  and again: a lab's talks, a paper reading group, a hackathon series, a
+  research community. Not after one event, and not a venue or a fund whose
+  calendar is mostly about something else.
+- `bb events calendar add <event id>` follows the organiser of an event of
+  the feed. `bb events calendar add https://luma.com/<calendar or event>`
+  follows the calendar behind an address.
+- Add at most 3 a week, and remove one whose events you scored 0 three times
+  in a row: `bb events calendar remove <cal-id>`. `bb events calendar list`
+  shows them; the limit is 40.
+- On Tuesdays look for such calendars: search for online talk series and
+  reading groups on diffusion models, LLM inference and efficient ML that
+  publish on Luma.
+
 ## Trips
 
 Trips come from the memory of the `daily` project (notes about trips, tickets
@@ -204,6 +227,7 @@ you to register:
 | `script-path luma-registrations` | The path of the script that reads the Luma registrations. |
 | `remove <id>...` | Delete events (a source may bring them back; prefer `mark hidden`). |
 | `trip list\|add\|remove` | Trips. |
+| `calendar list\|add\|remove` | Organisers' calendars on Luma whose every event comes in. |
 | `profile show\|set` | The interest profile and the user's saves and hides. |
 | `digest [--mark]` | Text for Telegram; empty when there is nothing to say. |
 | `status` | Counts. |

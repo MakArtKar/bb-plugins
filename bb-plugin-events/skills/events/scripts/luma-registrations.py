@@ -41,7 +41,7 @@ const result = await p.evaluate(async () => {
       out.push({
         api_id: event.api_id, slug: event.url, name: event.name, start_at: event.start_at, end_at: event.end_at,
         timezone: event.timezone, location_type: event.location_type, city: geo.city, country_code: geo.country_code,
-        coordinate: event.coordinate, calendar: (entry.calendar || {}).name, hosts: (entry.hosts || []).map((h) => h.name).slice(0, 1),
+        coordinate: event.coordinate, calendar: (entry.calendar || {}).name, calendar_id: (entry.calendar || {}).api_id, hosts: (entry.hosts || []).map((h) => h.name).slice(0, 1),
         is_free: (entry.ticket_info || {}).is_free, approval: guest.approval_status || null, hosting: Boolean(entry.host_info || entry.manager_info),
       });
     }
@@ -112,6 +112,8 @@ def to_registration(item):
         "online": online,
         "host": host[:120] if host else None,
         "free": item.get("is_free"),
+        "calendarId": item.get("calendar_id") if calendar and calendar != "Personal" else None,
+        "calendarName": calendar[:120] if calendar and calendar != "Personal" and item.get("calendar_id") else None,
         "status": status,
     }
     return {key: value for key, value in registration.items() if value is not None}
