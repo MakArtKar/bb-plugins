@@ -11,6 +11,9 @@
 // - Events live in the plugin's SQLite database, one JSON row each; the
 //   config (home, interest profile, trips, last fetch) lives under one kv key.
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
@@ -32,11 +35,14 @@ import {
   isUpcoming,
   lineOf,
   localDate,
+  lumaLinks,
   matches,
   mergeEvents,
+  pageKey,
   priceText,
   profileSchema,
   rawEventSchema,
+  registrationSchema,
   REG_STATUSES,
   resolveDate,
   sourceRunSchema,
@@ -54,7 +60,7 @@ import {
   type RawEvent,
   type Trip,
 } from "./src/model";
-import { runSources, SOURCES } from "./src/sources/index";
+import { readLumaPage, runSources, SOURCES } from "./src/sources/index";
 
 export type { Category, Config, Event, EventView, Profile, State, Trip, Zone } from "./src/model";
 
@@ -747,18 +753,30 @@ export default async function plugin(bb: BbPluginApi) {
             ),
         }),
         add: cliCommand({
-          summary: "Add an event found on the web: bb events add --title ... --url ... --start 2027-03-06 --city Berlin --category conference",
-          options: { ...eventOptions, title: { ...eventOptions.title, required: true }, url: { ...eventOptions.url, required: true }, start: { ...eventOptions.start, required: true }, ...json },
+          summary: "Add an event found on the web: bb events add --url ... --title ... --start 2027-03-06 --city Berlin --category conference; a Luma page needs only --url",
+          description: "For a luma.com (or lu.ma) event page the title, the time, the place and the text are read from the page, so pass only --url and your --score, --why, --about. For any other page --title and --start are required.",
+          options: { ...eventOptions, url: { ...eventOptions.url, required: true }, ...json },
           run: ({ options }) =>
-            guard(() =>
-              serialized(async () => {
-                const now = new Date();
-                const url = z.string().url().parse(options.url);
-                const key = `web:${createHash("sha1").update(url.replace(/[?#].*$/, "").replace(/\/$/, "").toLowerCase()).digest("hex").slice(0, 16)}`;
+            guard(async () => {
+              const now = new Date();
+              const url = z.string().url().parse(options.url);
+              // Read the page before the write queue: a slow site must not hold other writes.
+              const fromLuma = lumaLinks(url).length && !(options.title && options.start) ? await readLumaPage(url, { now, home: config.home, trips: config.trips, signal: stop.signal }).catch(() => null) : null;
+              if (!fromLuma && !(options.title && options.start)) {
+                throw new EventsError(lumaLinks(url).length ? "the Luma page could not be read" : "--title and --start are required for this page", "missing_fields", "Pass --title and --start (YYYY-MM-DD or YYYY-MM-DDTHH:MM).");
+              }
+              return serialized(async () => {
                 const stamp = now.toISOString();
-                const known = [...events.values()].find((event) => event.key === key || event.url === url || event.alt?.includes(url));
-                const base: Event = known ?? { key, source: "web", id: idFor(key), url, title: options.title!, start: parseWhen(options.start!, options.tz), online: false, state: "none", firstSeen: stamp, lastSeen: stamp };
-                const event = applyOptions({ ...base, lastSeen: stamp }, options, now);
+                const key = fromLuma?.key ?? `web:${createHash("sha1").update(pageKey(url)).digest("hex").slice(0, 16)}`;
+                const page = pageKey(url);
+                const known = events.get(keptAs.get(key) ?? key) ?? [...events.values()].find((event) => [event.url, ...(event.alt ?? [])].some((other) => pageKey(other) === page));
+                const base: Event =
+                  known ??
+                  (fromLuma
+                    ? { ...fromLuma, id: idFor(key), state: "none", firstSeen: stamp, lastSeen: stamp }
+                    : { key, source: "web", id: idFor(key), url, title: options.title!, start: parseWhen(options.start!, options.tz), online: false, state: "none", firstSeen: stamp, lastSeen: stamp });
+                // The address of a known event stays: `--url` only found it.
+                const event = applyOptions({ ...base, lastSeen: stamp }, { ...options, url: known || fromLuma ? undefined : options.url }, now);
                 const stored = put(event);
                 // The same event may already be here from a source: then the two become one.
                 const folded = dedupe(now);
@@ -766,8 +784,8 @@ export default async function plugin(bb: BbPluginApi) {
                 const kept = events.get(keptAs.get(stored.key) ?? stored.key) ?? stored;
                 const note = kept.key !== stored.key ? `Already known: folded into ${kept.id}.\n` : folded.removed.length ? `Folded ${folded.removed.length} duplicate(s) into it.\n` : "";
                 return reply(options.json, kept, `${note}${known ? "Updated" : "Added"} ${lineOf(viewOf(kept, config, now))}`);
-              }),
-            ),
+              });
+            }),
         }),
         edit: cliCommand({
           summary: "Change an event's fields, score, category or deadline",
@@ -808,18 +826,94 @@ export default async function plugin(bb: BbPluginApi) {
             note: { type: "string", description: "A short note, e.g. 'нужно подтвердить телефон' (max 200 chars)" },
             ...json,
           },
-          run: ({ positionals, options }) =>
+          run: ({ positionals, options }, ctx) =>
             guard(() =>
               serialized(async () => {
                 const event = find(positionals.id);
                 const next = put({
                   ...event,
-                  reg: options.status === "none" ? undefined : { status: options.status, threadId: event.reg?.threadId, note: options.note?.slice(0, 200), at: new Date().toISOString() },
+                  reg: options.status === "none" ? undefined : { status: options.status, threadId: event.reg?.threadId, note: options.note?.slice(0, 200), at: new Date().toISOString(), by: ctx.threadId ? "agent" : "user" },
                 });
                 save([next]);
                 return reply(options.json, next, `${next.id} registration: ${options.status}`);
               }),
             ),
+        }),
+        "reg-sync": cliCommand({
+          summary: "Apply the user's own list of registrations on a site: bb events reg-sync --site luma --data '<json>'",
+          description:
+            "The list must be the whole list of upcoming registrations on that site: an event whose status came from an earlier sync and that is no longer in it loses the status. An event the feed does not have yet is added. A registered event becomes 'going', a pending or waitlisted one 'saved'. The script scripts/luma-registrations.py of the events skill reads the list from the signed-in browser and calls this command.",
+          options: {
+            site: { type: "enum", values: ["luma"], required: true, description: "The site the list is from" },
+            data: { type: "string", required: true, description: "JSON array of {key, url, title, start, end?, tz?, city?, country?, lat?, lon?, online?, host?, status}; status is registered, pending, waitlist or declined; at most 300 items" },
+            ...json,
+          },
+          run: ({ options }) =>
+            guard(() =>
+              serialized(async () => {
+                let input: unknown;
+                try {
+                  input = JSON.parse(options.data);
+                } catch {
+                  throw new EventsError("--data is not JSON", "bad_data");
+                }
+                const list = z.array(registrationSchema).max(300).parse(input);
+                const now = new Date();
+                const stamp = now.toISOString();
+                const day = localDate(now);
+                const byPage = new Map<string, Event>();
+                for (const event of events.values()) for (const url of [event.url, ...(event.alt ?? [])]) byPage.set(pageKey(url), event);
+                const seen = new Set<string>();
+                const changed = new Map<string, Event>();
+                const lines: string[] = [];
+                let added = 0;
+                for (const { status, ...raw } of list) {
+                  let event = events.get(keptAs.get(raw.key) ?? raw.key) ?? byPage.get(pageKey(raw.url));
+                  const fresh = !event;
+                  if (!event) {
+                    if (!isUpcoming(raw, day)) continue;
+                    event = put({ ...raw, source: options.site, id: idFor(raw.key), state: "none", firstSeen: stamp, lastSeen: stamp });
+                    added++;
+                  }
+                  seen.add(event.key);
+                  // Registering shows interest; a hidden event stays hidden.
+                  const state = status === "registered" && (event.state === "none" || event.state === "saved") ? "going" : (status === "pending" || status === "waitlist") && event.state === "none" ? "saved" : event.state;
+                  if (!fresh && event.reg?.status === status && event.reg.by === options.site && state === event.state) continue;
+                  if (event.reg?.status !== status) lines.push(`${event.id} ${status}: ${event.title}`);
+                  const next = put({ ...event, state, reg: { status, at: event.reg?.status === status ? event.reg.at : stamp, by: options.site, threadId: event.reg?.threadId, note: event.reg?.status === status ? event.reg.note : undefined } });
+                  changed.set(next.key, next);
+                }
+                // The list is whole: a status this site gave earlier and no longer gives is gone (the user cancelled).
+                let cleared = 0;
+                for (const event of [...events.values()]) {
+                  if (event.reg?.by !== options.site || seen.has(event.key) || !isUpcoming(event, day)) continue;
+                  const next = put({ ...event, reg: undefined });
+                  changed.set(next.key, next);
+                  lines.push(`${event.id} no longer registered: ${event.title}`);
+                  cleared++;
+                }
+                const folded = dedupe(now);
+                save([...changed.values(), ...folded.changed].filter((item) => events.has(item.key)).map((item) => events.get(item.key)!), folded.removed);
+                const counts = { registered: 0, pending: 0, waitlist: 0, declined: 0 };
+                for (const item of list) counts[item.status]++;
+                const summary = `${list.length} registrations on ${options.site}: ${counts.registered} registered, ${counts.pending} pending, ${counts.waitlist} on a waitlist${counts.declined ? `, ${counts.declined} declined` : ""}. ${lines.length} changed, ${added} new in the feed, ${cleared} cleared.`;
+                return reply(options.json, { total: list.length, counts, changed: lines.length, added, cleared }, [summary, ...lines].join("\n"));
+              }),
+            ),
+        }),
+        "script-path": cliCommand({
+          summary: 'Print the path of a helper script of the events skill: python3 "$(bb events script-path luma-registrations)"',
+          positionals: [{ name: "name", description: "luma-registrations (reads the user's Luma registrations through the bb desktop browser)", required: true }],
+          options: json,
+          run: ({ positionals, options }) =>
+            guard(async () => {
+              if (!/^[a-z0-9-]+$/.test(positionals.name)) throw new EventsError(`no script ${positionals.name}`, "script_not_found", "The only script is luma-registrations.");
+              // The server runs from the plugin directory, or from its dist/ when bundled.
+              const here = dirname(fileURLToPath(import.meta.url));
+              const path = [here, join(here, "..")].map((base) => join(base, "skills", "events", "scripts", `${positionals.name}.py`)).find((candidate) => existsSync(candidate));
+              if (!path) throw new EventsError(`no script ${positionals.name}`, "script_not_found", "The only script is luma-registrations.");
+              return reply(options.json, { path }, path);
+            }),
         }),
         remove: cliCommand({
           summary: "Delete events (a source may bring them back; use `mark hidden` to keep them away)",

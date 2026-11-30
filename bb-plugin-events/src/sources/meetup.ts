@@ -24,17 +24,21 @@ type MeetupEvent = {
 /** Luma originals read in one run. */
 const LUMA_MAX = 20;
 
-/** [location slug, keywords]. An empty keyword is the city's general feed. */
-const SEARCHES: Array<[string, string]> = [
+/** [location slug, keywords, online only]. An empty keyword is the city's general feed. */
+const SEARCHES: Array<[string, string, boolean?]> = [
   ["de--Bremen", ""],
   ["de--Bremen", "AI"],
   ["de--Hamburg", "machine learning"],
   ["de--Hamburg", "AI"],
   ["de--Hamburg", "hackathon"],
   ["de--Hannover", "AI"],
+  // Online events on the user's topics, from groups anywhere.
+  ["de--Bremen", "LLM", true],
+  ["de--Bremen", "diffusion models", true],
+  ["de--Bremen", "machine learning paper", true],
 ];
 
-export function parseMeetup(html: string, searchCity?: string): RawEvent[] {
+export function parseMeetup(html: string, searchCity?: string, onlineOnly = false): RawEvent[] {
   const match = /<script id="__NEXT_DATA__" type="application\/json">(.*?)<\/script>/s.exec(html);
   if (!match) return [];
   const state = (JSON.parse(match[1]!) as { props?: { pageProps?: { __APOLLO_STATE__?: Record<string, unknown> } } }).props?.pageProps?.__APOLLO_STATE__ ?? {};
@@ -48,8 +52,8 @@ export function parseMeetup(html: string, searchCity?: string): RawEvent[] {
     const venue = deref<Venue>(event.venue);
     const group = deref<{ name?: string | null }>(event.group);
     const online = event.eventType === "ONLINE";
-    // Online meetups come from anywhere and are rarely worth a slot in the feed.
-    if (online) continue;
+    // The city searches are about places to go to; online events come from their own searches.
+    if (online !== onlineOnly) continue;
     const fee = event.feeSettings?.amount;
     out.push({
       key: `meetup:${event.id}`,
@@ -58,8 +62,8 @@ export function parseMeetup(html: string, searchCity?: string): RawEvent[] {
       title: event.title.trim().slice(0, 240),
       start: new Date(event.dateTime).toISOString(),
       end: event.endTime ? new Date(event.endTime).toISOString() : undefined,
-      city: venue?.city ?? searchCity,
-      country: countryCode(venue?.country) ?? (venue?.city ? undefined : "DE"),
+      city: online ? undefined : (venue?.city ?? searchCity),
+      country: online ? undefined : (countryCode(venue?.country) ?? (venue?.city ? undefined : "DE")),
       venue: clip(venue?.name, 160),
       online,
       host: clip(group?.name, 120),
@@ -76,13 +80,13 @@ export function parseMeetup(html: string, searchCity?: string): RawEvent[] {
 export const meetup: Source = {
   id: "meetup",
   title: "Meetup",
-  covers: "Bremen in general; AI, ML and hackathon meetups in Bremen, Hamburg and Hannover",
+  covers: "Bremen in general; AI, ML and hackathon meetups in Bremen, Hamburg and Hannover; online meetups about LLMs, diffusion models and ML papers",
   async fetch(ctx: SourceCtx) {
     const found = new Map<string, RawEvent>();
-    for (const [location, keywords] of SEARCHES) {
-      const query = new URLSearchParams({ location, source: "EVENTS", ...(keywords ? { keywords } : {}) });
+    for (const [location, keywords, onlineOnly] of SEARCHES) {
+      const query = new URLSearchParams({ location, source: "EVENTS", ...(keywords ? { keywords } : {}), ...(onlineOnly ? { eventType: "online" } : {}) });
       try {
-        for (const event of parseMeetup(await ctx.text(`https://www.meetup.com/find/?${query}`), location.split("--")[1])) found.set(event.key, event);
+        for (const event of parseMeetup(await ctx.text(`https://www.meetup.com/find/?${query}`), location.split("--")[1], Boolean(onlineOnly))) found.set(event.key, event);
       } catch (error) {
         ctx.note(`${location} "${keywords}": ${error instanceof Error ? error.message : String(error)}`);
       }

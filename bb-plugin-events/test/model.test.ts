@@ -317,3 +317,11 @@ describe("source parsers", () => {
     expect(events[0]).toMatchObject({ key: "aideadlines:icml27", title: "ICML 2027", start: "2027-07-06", country: "AT", deadline: "2027-01-23", deadlineLabel: "Abstract Submission" });
   });
 });
+
+describe("online events", () => {
+  it("shows an online event in the home zone, whatever zone its host is in", () => {
+    const talk = viewOf(event({ title: "LLM inference talk", online: true, tz: "America/Los_Angeles", start: "2026-12-03T02:00:00.000Z", score: 2 }), config, now);
+    expect(talk).toMatchObject({ zone: "online", from: "2026-12-03", time: "03:00", fits: true });
+    expect(viewOf(event({ title: "LLM inference talk", online: true, start: "2026-12-03T18:00:00.000Z", score: 1 }), config, now).fits).toBe(false);
+  });
+});

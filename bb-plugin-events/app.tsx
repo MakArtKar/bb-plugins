@@ -31,6 +31,7 @@ import {
   weekdayName,
   whereText,
   ZONE_LABEL,
+  zoneOf,
   type Category,
   type EventView,
   type Filter,
@@ -306,7 +307,7 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
           <div className="mt-2 space-y-2">
             {view.description && view.about ? <p className="text-xs text-muted-foreground">Текст организатора: {view.description}</p> : null}
             <div className="text-xs text-muted-foreground">
-              {[view.host ? `Организатор: ${view.host}` : "", view.venue ? `Место: ${view.venue}` : "", view.time && multiDay ? `Начало: ${view.time}` : "", view.end && !multiDay && localTime(view.end, view.tz) ? `до ${localTime(view.end, view.tz)}` : ""]
+              {[view.host ? `Организатор: ${view.host}` : "", view.venue ? `Место: ${view.venue}` : "", view.time && multiDay ? `Начало: ${view.time}` : "", view.end && !multiDay && localTime(view.end, zoneOf(view)) ? `до ${localTime(view.end, zoneOf(view))}` : ""]
                 .filter(Boolean)
                 .join(" · ")}
             </div>

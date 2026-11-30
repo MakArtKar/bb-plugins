@@ -29,16 +29,20 @@ with `bb events`. Every command has `--help` and `--json`.
 Run these steps in order. The user is not there: do not ask questions.
 
 1. `bb events fetch`. If a source failed, go on; name it in your last message.
-2. Sync the trips (see "Trips").
-3. `bb events profile show`. Read the profile and what the user saved and hid.
-4. `bb events triage` prints up to 40 events. Read them and rate them with
+2. Check what the user registered for by hand:
+   `python3 "$(bb events script-path luma-registrations)"`. It prints one
+   summary line. If it says the computer or the browser is not reachable, go
+   on.
+3. Sync the trips (see "Trips").
+4. `bb events profile show`. Read the profile and what the user saved and hid.
+5. `bb events triage` prints up to 40 events. Read them and rate them with
    one `bb events rate` call. Repeat while events wait, at most 8 rounds.
-5. Search the web for today's topic (see "Web search") and add what you find.
-6. Once a week (Monday): if the user saved or hid at least 5 events since the
+6. Search the web for today's topic (see "Web search") and add what you find.
+7. Once a week (Monday): if the user saved or hid at least 5 events since the
    notes were written, rewrite the notes in 3–6 lines with
    `bb events profile set --notes "..."`. Write patterns ("skips paid club
    nights", "likes VC evenings for researchers"), not single events.
-7. Answer in Russian in 3–6 lines: how many new events, the top three with
+8. Answer in Russian in 3–6 lines: how many new events, the top three with
    links, deadlines within a week, sources that failed.
 
 Do not send Telegram messages yourself: the morning digest calls
@@ -63,6 +67,12 @@ its own reason and description, and a text repeated for several events.
 
 - Distance is not your concern: the feed rule handles it. Score a great
   hackathon in Lisbon 3; the page shows it as "worth a trip".
+- The user wants relevant online events too: research talks, paper reading
+  groups, lab webinars and online hackathons on their topics. Score them like
+  any other event; the feed shows online events from 2. An online event in
+  the middle of the night in Berlin is worth less (times in the list are
+  Berlin time for online events). A sales webinar or a "learn AI in an hour"
+  course is 0.
 - Fix the category when the guess is wrong: `career`, `hackathon`,
   `conference` (also schools and workshops), `meetup`, `party`, `music`
   (concerts, festivals), `fun` (stand-up, quizzes, board games), `culture`,
@@ -104,7 +114,7 @@ Germany). Search the web for those, one topic a day, at most 4 searches and
 | Day | Topic |
 |---|---|
 | Mon | In-person hackathons in Germany and Europe in the next 3 months: lablab.ai, taikai.network, hackathon.com, Junction, {Tech: Europe}, university hackathons (hackaTUM, TUM.ai Makeathon, HackZurich, START Hack) |
-| Tue | ML summer and winter schools, workshops and PhD events in Europe with open applications (ELLIS, MLSS, OxML, EEML, M2L, Nordic Probabilistic AI School), travel grants and volunteer calls of ML conferences |
+| Tue | ML summer and winter schools, workshops and PhD events in Europe with open applications (ELLIS, MLSS, OxML, EEML, M2L, Nordic Probabilistic AI School), travel grants and volunteer calls of ML conferences; online research talks and reading groups on diffusion models and LLM inference in the next 2 weeks (Luma lists no online events: search `site:luma.com` with the topic and "online") |
 | Wed | Bremen in the next 2 weeks: concerts, city festivals, markets, exhibitions, talks at the universities (Constructor University, Uni Bremen), BREMEN.AI and Digital Hub events |
 | Thu | Hamburg and Bremen this weekend: concerts, parties, stand-up, exhibitions; Partiful links (`site:partiful.com`) |
 | Fri | Russian-speaking stand-up and concerts in Germany (kontramarka.de and similar), quizzes and board-game evenings in Bremen and Hamburg |
@@ -114,6 +124,13 @@ Germany). Search the web for those, one topic a day, at most 4 searches and
 Add only events you checked on their own page: the date, the city, the price.
 Skip an event when one of them is unclear. Past events and events already in
 the feed are refused or merged by the command.
+
+A Luma page needs only its address; the command reads the rest from the page:
+
+```sh
+bb events add --url https://luma.com/abc123 --score 2 --why "онлайн-доклад про ускорение инференса LLM" \
+  --about "Часовой онлайн-доклад инженера лаборатории X о спекулятивном декодировании, потом вопросы."
+```
 
 ```sh
 bb events add --title "Nordic Probabilistic AI School 2027" --url https://probabilistic.ai/ \
@@ -146,6 +163,17 @@ For a city the plugin does not know, pass `--country`, `--lat` and `--lon`.
 
 ## Registration
 
+`python3 "$(bb events script-path luma-registrations)"` (the script is
+`scripts/luma-registrations.py` in this skill's directory) reads the user's own
+list of upcoming events on Luma through the bb browser on the user's computer
+(it has the Luma sign-in) and stores the statuses with `bb events reg-sync`:
+registered, pending, waitlist. An event the feed did not have is added. It
+only reads, makes one request, and needs the computer to be on. Run it in the
+daily routine, and before you register the user anywhere: an event with a
+status needs no second registration. Other sites (Meetup, Devpost) are not
+checked; when the user says they registered there, record it with
+`bb events reg`.
+
 The page has a "Зарегистрируй меня" button. It starts a thread with the
 event and the user's rules. When you work in such a thread, or the user asks
 you to register:
@@ -172,6 +200,8 @@ you to register:
 | `edit <id> [...]` | Change fields, score, category, deadline. |
 | `mark saved\|going\|hidden\|none <id>...` | The user's decision. |
 | `reg <id> --status ...` | How a registration went. |
+| `reg-sync --site luma --data '<json>'` | Apply the user's whole list of registrations on a site; the script calls it. |
+| `script-path luma-registrations` | The path of the script that reads the Luma registrations. |
 | `remove <id>...` | Delete events (a source may bring them back; prefer `mark hidden`). |
 | `trip list\|add\|remove` | Trips. |
 | `profile show\|set` | The interest profile and the user's saves and hides. |

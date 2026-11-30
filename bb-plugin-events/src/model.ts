@@ -126,6 +126,8 @@ export const eventSchema = rawEventSchema.extend({
       threadId: z.string().optional(),
       note: z.string().max(200).optional(),
       at: z.string(),
+      /** Where the status came from: the user's own list on a site, or someone who typed it. */
+      by: z.enum(["luma", "agent", "user"]).optional(),
     })
     .optional(),
   firstSeen: z.string(),
@@ -136,6 +138,10 @@ export const eventSchema = rawEventSchema.extend({
   remindedAt: z.string().optional(),
 });
 export type Event = z.infer<typeof eventSchema>;
+
+/** One line of the user's own list of registrations on a site. */
+export const registrationSchema = rawEventSchema.omit({ source: true }).extend({ status: z.enum(["registered", "pending", "waitlist", "declined"]) });
+export type Registration = z.infer<typeof registrationSchema>;
 
 export const tripSchema = z.object({
   id: z.string(),
@@ -183,7 +189,7 @@ export function defaultConfig(): Config {
     home: { city: "Bremen", country: "DE", lat: 53.0793, lon: 8.8017 },
     profile: {
       professional:
-        "PhD student and ML researcher: diffusion models, efficient LLM inference, speculative decoding, distillation. Wants ML/AI hackathons, research meetups and reading groups, conferences, summer schools, lab and company mixers, career events (internships, grants, full-time), startup and VC evenings for researchers.",
+        "PhD student and ML researcher: diffusion models, efficient LLM inference, speculative decoding, distillation. Wants ML/AI hackathons, research meetups and reading groups, conferences, summer schools, lab and company mixers, career events (internships, grants, full-time), startup and VC evenings for researchers. Online events count too when the topic is close: research talks, paper reading groups, lab webinars, online hackathons.",
       leisure:
         "Clubs and parties, concerts and festivals, stand-up, quizzes and board games (Russian-speaking ones too), exhibitions, cinema, markets and city festivals, volleyball and tennis.",
       notes: "",
@@ -285,10 +291,14 @@ export function resolveDate(input: string, today: string): string {
   return dateSchema.parse(value);
 }
 
-/** First and last calendar day of an event in its own zone. */
-export function daysOf(event: Pick<RawEvent, "start" | "end" | "tz">): { from: string; to: string } {
-  const from = localDate(event.start, event.tz);
-  let to = event.end ? localDate(event.end, event.tz) : from;
+/** The zone an event's times show in: the venue's, or the home zone for an online event. */
+export const zoneOf = (event: Pick<RawEvent, "tz"> & { online?: boolean }) => (event.online ? DEFAULT_TZ : event.tz);
+
+/** First and last calendar day of an event in its own zone (the home zone when it is online). */
+export function daysOf(event: Pick<RawEvent, "start" | "end" | "tz"> & { online?: boolean }): { from: string; to: string } {
+  const tz = zoneOf(event);
+  const from = localDate(event.start, tz);
+  let to = event.end ? localDate(event.end, tz) : from;
   // A night that ends the next morning is one day.
   if (event.end && !isDateOnly(event.start) && !isDateOnly(event.end) && Date.parse(event.end) - Date.parse(event.start) < 20 * 3_600_000) to = from;
   return { from, to: to < from ? from : to };
@@ -787,7 +797,7 @@ export function viewOf(event: Event, config: Pick<Config, "home" | "trips">, now
     ...place,
     from: days.from,
     to: days.to,
-    time: localTime(event.start, event.tz),
+    time: localTime(event.start, zoneOf(event)),
     tripId: trip?.id ?? null,
     conflictTripId: conflict?.id ?? null,
     fresh: now.getTime() - Date.parse(event.firstSeen) < FRESH_MS,
@@ -797,7 +807,7 @@ export function viewOf(event: Event, config: Pick<Config, "home" | "trips">, now
 }
 
 /** Not over yet: its last day is today or later. */
-export function isUpcoming(event: Pick<RawEvent, "start" | "end" | "tz">, today: string): boolean {
+export function isUpcoming(event: Pick<RawEvent, "start" | "end" | "tz"> & { online?: boolean }, today: string): boolean {
   return daysOf(event).to >= today;
 }
 
