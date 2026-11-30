@@ -255,9 +255,11 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
             </Tag>
           ) : null}
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-          <Dot category={view.category} />
-          <span>{[CATEGORY_LABEL[view.category], ...meta].join(" · ")}</span>
+        <div className="mt-0.5 text-xs text-muted-foreground">
+          <span className="mr-1.5 inline-block align-baseline">
+            <Dot category={view.category} />
+          </span>
+          {[CATEGORY_LABEL[view.category], ...meta].join(" · ")}
         </div>
         <div className="mt-1 text-xs">
           <span
