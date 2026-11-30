@@ -102,6 +102,9 @@ export const rawEventSchema = z.object({
   deadlineLabel: z.string().max(60).optional(),
   /** Pages the source itself names as this same event, e.g. the Luma registration link in a Meetup text. */
   sameAs: z.array(z.string().url().max(600)).max(4).optional(),
+  /** The organiser's calendar on the source's site (Luma: `cal-…`), which the user can follow. */
+  calendarId: z.string().max(60).optional(),
+  calendarName: z.string().max(120).optional(),
 });
 export type RawEvent = z.infer<typeof rawEventSchema>;
 
@@ -176,10 +179,26 @@ export const sourceRunSchema = z.object({
 });
 export type SourceRun = z.infer<typeof sourceRunSchema>;
 
+/** An organiser's calendar the user follows: all its events come in, online ones too. */
+export const calendarSchema = z.object({
+  /** Luma's id, `cal-…`. */
+  id: z.string().regex(/^cal-[A-Za-z0-9]+$/, "expected a Luma calendar id (cal-…)"),
+  name: z.string().trim().min(1).max(120),
+  /** The last part of the calendar's address, `luma.com/<slug>`. */
+  slug: z.string().max(80).optional(),
+  by: z.enum(["user", "agent"]).default("user"),
+  addedAt: z.string(),
+});
+export type Calendar = z.infer<typeof calendarSchema>;
+
+/** Calendars followed at once; each is one request a run. */
+export const CALENDARS_MAX = 40;
+
 export const configSchema = z.object({
   home: homeSchema,
   profile: profileSchema,
   trips: z.array(tripSchema),
+  calendars: z.array(calendarSchema).max(CALENDARS_MAX).default([]),
   lastFetch: z.object({ at: z.string(), added: z.number(), sources: z.record(z.string(), sourceRunSchema) }).nullable(),
 });
 export type Config = z.infer<typeof configSchema>;
@@ -195,6 +214,7 @@ export function defaultConfig(): Config {
       notes: "",
     },
     trips: [],
+    calendars: [],
     lastFetch: null,
   };
 }
@@ -559,6 +579,8 @@ export function autoScore(event: Pick<Event, "source" | "title" | "tags" | "cate
   const text = `${event.title} ${(event.tags ?? []).join(" ")}`;
   if (UNFIT.test(text)) return 0;
   if (event.source === "aideadlines") return TOP_VENUES.test(event.title) ? 3 : 2;
+  // An event of a calendar the user follows is worth a look wherever it is.
+  if (event.tags?.includes("followed")) return STRONG.test(text) ? 3 : 2;
   if (STRONG.test(text)) return 3;
   const category = guessCategory(event);
   if (LEISURE.has(category)) return event.tags?.includes("pick") || event.tags?.includes("popular") || (event.guests ?? 0) >= 150 ? 2 : 1;

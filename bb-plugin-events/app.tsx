@@ -223,6 +223,10 @@ type Actions = {
   setState: (id: string, state: State) => void;
   register: (id: string) => void;
   openThread: (threadId: string) => void;
+  /** Follow the organiser's calendar of an event. */
+  follow: (eventId: string) => void;
+  /** Ids of the calendars the user follows. */
+  followed: ReadonlySet<string>;
   busy: string | null;
 };
 
@@ -333,7 +337,16 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
                   <UrlLink href={url}>{new URL(url).host.replace(/^www\./, "")}</UrlLink>
                 </Button>
               ))}
+              {view.calendarId && !actions.followed.has(view.calendarId) ? (
+                <Button size="sm" variant="ghost" onClick={() => actions.follow(view.id)}>
+                  <Icon name="Plus" />
+                  Следить за организатором
+                </Button>
+              ) : null}
             </div>
+            {view.calendarId && actions.followed.has(view.calendarId) ? (
+              <div className="text-xs text-muted-foreground">Вы следите за организатором «{view.calendarName ?? view.host}»: все его события попадают в ленту.</div>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -641,6 +654,66 @@ function ProfileField({ label, hint, value, onSave }: { label: string; hint: str
   );
 }
 
+function Calendars({ snapshot, report }: { snapshot: Snapshot; report: (cause: unknown) => void }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [address, setAddress] = useState("");
+  const [pending, setPending] = useState(false);
+  return (
+    <section className="space-y-2">
+      <h3 className="text-sm font-semibold">Календари организаторов</h3>
+      <p className="text-sm text-muted-foreground">
+        Все события календаря Luma, за которым вы следите, попадают в ленту: в Европе и онлайн. Добавить можно здесь по ссылке или кнопкой «Следить за организатором» в раскрытой карточке; агент тоже пополняет список.
+      </p>
+      {snapshot.calendars.length === 0 ? (
+        <Empty>Пока ни одного календаря.</Empty>
+      ) : (
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+          {snapshot.calendars.map((calendar) => {
+            const count = snapshot.events.filter((view) => view.calendarId === calendar.id).length;
+            return (
+              <li key={calendar.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
+                {calendar.slug ? (
+                  <UrlLink href={`https://luma.com/${calendar.slug}`} className="font-medium hover:underline">
+                    {calendar.name}
+                  </UrlLink>
+                ) : (
+                  <span className="font-medium">{calendar.name}</span>
+                )}
+                <span className="text-xs text-muted-foreground">
+                  событий: {count}
+                  {calendar.by === "agent" ? " · добавил агент" : ""}
+                </span>
+                <span className="flex-1" />
+                <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" aria-label={`Не следить: ${calendar.name}`} onClick={() => rpc.call("unfollowCalendar", { id: calendar.id }).catch(report)}>
+                  <Icon name="Trash2" className="size-4" />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!address.trim() || pending) return;
+          setPending(true);
+          rpc
+            .call("followCalendar", { address: address.trim() })
+            .then(() => setAddress(""), report)
+            .finally(() => setPending(false));
+        }}
+      >
+        <Input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="https://luma.com/… — календарь или любое его событие" aria-label="Адрес календаря Luma" className="min-w-56 flex-1" />
+        <Button type="submit" disabled={!address.trim() || pending}>
+          <Icon name="Plus" />
+          {pending ? "Ищу…" : "Следить"}
+        </Button>
+      </form>
+    </section>
+  );
+}
+
 function Settings({ snapshot, report }: { snapshot: Snapshot; report: (cause: unknown) => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const save = (patch: Partial<Snapshot["profile"]>) => rpc.call("setProfile", patch).catch(report);
@@ -654,6 +727,7 @@ function Settings({ snapshot, report }: { snapshot: Snapshot; report: (cause: un
         <ProfileField label="Отдых" hint="Что нравится из развлечений." value={snapshot.profile.leisure} onSave={(leisure) => save({ leisure })} />
         <ProfileField label="Что агент понял по вашим оценкам" hint="Агент дополняет эту заметку по тому, что вы сохраняете и скрываете. Её можно править." value={snapshot.profile.notes} onSave={(notes) => save({ notes })} />
       </section>
+      <Calendars snapshot={snapshot} report={report} />
       <section className="space-y-2">
         <h3 className="text-sm font-semibold">Источники</h3>
         {sources.length === 0 ? (
@@ -710,8 +784,10 @@ function EventsPage({ subPath }: PluginNavPanelProps) {
           .catch(report)
           .finally(() => setBusy(null));
       },
+      follow: (eventId) => void rpc.call("followCalendar", { eventId }).catch(report),
+      followed: new Set((snapshot?.calendars ?? []).map((calendar) => calendar.id)),
     }),
-    [rpc, nav, busy, report],
+    [rpc, nav, busy, report, snapshot?.calendars],
   );
   const counts = useMemo(() => {
     const events = snapshot?.events ?? [];

@@ -21,6 +21,8 @@ import {
   autoScore,
   buildDigest,
   byDate,
+  calendarSchema,
+  CALENDARS_MAX,
   CATEGORIES,
   configSchema,
   dateSchema,
@@ -53,6 +55,7 @@ import {
   whereText,
   ZONES,
   zonedToInstant,
+  type Calendar,
   type Config,
   type Event,
   type EventView,
@@ -60,7 +63,7 @@ import {
   type RawEvent,
   type Trip,
 } from "./src/model";
-import { readLumaPage, runSources, SOURCES } from "./src/sources/index";
+import { readLumaCalendar, readLumaPage, runSources, SOURCES } from "./src/sources/index";
 
 export type { Category, Config, Event, EventView, Profile, State, Trip, Zone } from "./src/model";
 
@@ -69,6 +72,8 @@ const snapshotSchema = z.object({
   /** Events that are not over, oldest first. */
   events: z.array(eventViewSchema),
   trips: z.array(tripSchema),
+  /** Organisers' calendars the user follows. */
+  calendars: z.array(calendarSchema),
   profile: profileSchema,
   home: homeSchema,
   lastFetch: z.object({ at: z.string(), added: z.number(), sources: z.record(z.string(), sourceRunSchema) }).nullable(),
@@ -87,6 +92,9 @@ export const rpcContract = defineRpcContract({
   refresh: { input: z.object({}).strict(), output: z.object({ started: z.boolean() }) },
   addTrip: { input: z.object({ city: z.string(), from: z.string(), to: z.string(), label: z.string().optional() }).strict(), output: ok },
   removeTrip: { input: z.object({ id: z.string() }).strict(), output: ok },
+  /** Follow the calendar of an event (by event id) or the one behind a Luma address. */
+  followCalendar: { input: z.object({ eventId: z.string().optional(), address: z.string().max(300).optional() }).strict(), output: z.object({ name: z.string() }) },
+  unfollowCalendar: { input: z.object({ id: z.string() }).strict(), output: ok },
   setProfile: { input: profileSchema.partial().strict(), output: ok },
 });
 
@@ -274,6 +282,7 @@ export default async function plugin(bb: BbPluginApi) {
       today: localDate(now),
       events: views.slice(0, SNAPSHOT_LIMIT).map((view) => ({ ...view, description: view.description?.slice(0, 600) })),
       trips: [...config.trips].sort((a, b) => a.from.localeCompare(b.from)),
+      calendars: config.calendars,
       profile: config.profile,
       home: config.home,
       lastFetch: config.lastFetch,
@@ -326,6 +335,7 @@ export default async function plugin(bb: BbPluginApi) {
         now,
         home: config.home,
         trips: config.trips,
+        calendars: config.calendars,
         only,
         signal: stop.signal,
         stored: (key) => {
@@ -396,6 +406,36 @@ export default async function plugin(bb: BbPluginApi) {
 
   const tripLine = (trip: Trip) => `${trip.id}  ${trip.from} … ${trip.to}  ${trip.city}${trip.label ? ` — ${trip.label}` : ""}${trip.lat === undefined ? "  (no coordinates: pass --lat/--lon so that sources can search there)" : ""}`;
 
+  // --- followed calendars --------------------------------------------------------
+  const calendarLine = (calendar: Calendar) => `${calendar.id}  ${calendar.name}${calendar.slug ? `  https://luma.com/${calendar.slug}` : ""}  (added by ${calendar.by})`;
+
+  /**
+   * The calendar a reference names: an event id of the feed (its organiser's
+   * calendar), a Luma calendar id, or a Luma address of a calendar or event.
+   */
+  async function resolveCalendar(reference: string, name: string | undefined): Promise<{ id: string; name: string; slug?: string }> {
+    const value = reference.trim();
+    const key = keyById.get(value);
+    if (key) {
+      const event = events.get(key)!;
+      if (!event.calendarId) throw new EventsError(`${event.id} has no organiser calendar`, "no_calendar", "Only Luma events of a calendar have one; a personal event does not. Pass the calendar's luma.com address instead.");
+      return { id: event.calendarId, name: name ?? event.calendarName ?? event.host ?? event.calendarId };
+    }
+    if (/^cal-[A-Za-z0-9]+$/.test(value)) return { id: value, name: name ?? value };
+    const found = await readLumaCalendar(value, { now: new Date(), home: config.home, trips: config.trips, signal: stop.signal }).catch(() => null);
+    if (!found) throw new EventsError(`no Luma calendar behind "${value.slice(0, 80)}"`, "calendar_not_found", "Pass an event id of the feed, a luma.com address of a calendar or of one of its events, or a cal-… id.");
+    return { ...found, name: name ?? found.name };
+  }
+
+  async function follow(found: { id: string; name: string; slug?: string }, by: Calendar["by"]): Promise<Calendar> {
+    const known = config.calendars.find((calendar) => calendar.id === found.id);
+    if (known) return known;
+    if (config.calendars.length >= CALENDARS_MAX) throw new EventsError(`${CALENDARS_MAX} calendars are followed already`, "too_many", "Remove one with `bb events calendar remove <id>`.");
+    const calendar = calendarSchema.parse({ ...found, by, addedAt: new Date().toISOString() });
+    await saveConfig({ ...config, calendars: [...config.calendars, calendar] });
+    return calendar;
+  }
+
   // --- registration ------------------------------------------------------------
   async function register(id: string): Promise<string> {
     const event = find(id);
@@ -464,6 +504,20 @@ export default async function plugin(bb: BbPluginApi) {
       rpc(() =>
         serialized(async () => {
           await saveConfig({ ...config, trips: config.trips.filter((trip) => trip.id !== id) });
+          return { ok: true as const };
+        }),
+      ),
+    followCalendar: ({ eventId, address }) =>
+      rpc(async () => {
+        const reference = eventId ?? address;
+        if (!reference) throw new EventsError("nothing to follow", "no_reference");
+        const found = await resolveCalendar(reference, undefined);
+        return serialized(async () => ({ name: (await follow(found, "user")).name }));
+      }),
+    unfollowCalendar: ({ id }) =>
+      rpc(() =>
+        serialized(async () => {
+          await saveConfig({ ...config, calendars: config.calendars.filter((calendar) => calendar.id !== id) });
           return { ok: true as const };
         }),
       ),
@@ -887,9 +941,15 @@ export default async function plugin(bb: BbPluginApi) {
                   seen.add(event.key);
                   // Registering shows interest; a hidden event stays hidden.
                   const state = status === "registered" && (event.state === "none" || event.state === "saved") ? "going" : (status === "pending" || status === "waitlist") && event.state === "none" ? "saved" : event.state;
-                  if (!fresh && event.reg?.status === status && event.reg.by === options.site && state === event.state) continue;
+                  if (!fresh && event.reg?.status === status && event.reg.by === options.site && state === event.state && (event.calendarId || !raw.calendarId)) continue;
                   if (event.reg?.status !== status) lines.push(`${event.id} ${status}: ${event.title}`);
-                  const next = put({ ...event, state, reg: { status, at: event.reg?.status === status ? event.reg.at : stamp, by: options.site, threadId: event.reg?.threadId, note: event.reg?.status === status ? event.reg.note : undefined } });
+                  const next = put({
+                    ...event,
+                    calendarId: event.calendarId ?? raw.calendarId,
+                    calendarName: event.calendarName ?? raw.calendarName,
+                    state,
+                    reg: { status, at: event.reg?.status === status ? event.reg.at : stamp, by: options.site, threadId: event.reg?.threadId, note: event.reg?.status === status ? event.reg.note : undefined },
+                  });
                   changed.set(next.key, next);
                 }
                 // The list is whole: a status this site gave earlier and no longer gives is gone (the user cancelled).
@@ -1011,6 +1071,39 @@ export default async function plugin(bb: BbPluginApi) {
                 if (!config.trips.some((trip) => trip.id === positionals.id)) throw new EventsError(`no trip ${positionals.id}`, "trip_not_found", "Run `bb events trip list`.");
                 await saveConfig({ ...config, trips: config.trips.filter((trip) => trip.id !== positionals.id) });
                 return reply(options.json, { removed: positionals.id }, `Removed trip ${positionals.id}.`);
+              }),
+            ),
+        }),
+        "calendar list": cliCommand({
+          summary: "List the organisers' calendars the user follows: all their events come into the feed, online ones too",
+          options: json,
+          run: ({ options }) => guard(async () => reply(options.json, config.calendars, config.calendars.length ? config.calendars.map(calendarLine).join("\n") : "No calendars are followed.")),
+        }),
+        "calendar add": cliCommand({
+          summary: "Follow a Luma calendar: bb events calendar add <event id | luma.com address of a calendar or of its event | cal-… id>",
+          description: `At most ${CALENDARS_MAX} calendars. Follow a calendar when its organiser runs events on the user's topics again and again (a lab's talks, a reading group, a hackathon series). Its events in Europe and its online events then come in with every fetch.`,
+          positionals: [{ name: "calendar", description: "An event id of the feed (follows its organiser), a luma.com address, or a cal-… id", required: true }],
+          options: { name: { type: "string", description: "Name to show, when the page gives none (max 120 chars)" }, ...json },
+          run: ({ positionals, options }, ctx) =>
+            guard(async () => {
+              const found = await resolveCalendar(positionals.calendar, options.name);
+              return serialized(async () => {
+                const had = config.calendars.some((calendar) => calendar.id === found.id);
+                const calendar = await follow(found, ctx.threadId ? "agent" : "user");
+                return reply(options.json, calendar, `${had ? "Already followed" : "Now following"}: ${calendarLine(calendar)}${had ? "" : "\nRun `bb events fetch --source luma` to read its events."}`);
+              });
+            }),
+        }),
+        "calendar remove": cliCommand({
+          summary: "Stop following a calendar (its events already in the feed stay)",
+          positionals: [{ name: "id", description: "Calendar id (cal-…)", required: true }],
+          options: json,
+          run: ({ positionals, options }) =>
+            guard(() =>
+              serialized(async () => {
+                if (!config.calendars.some((calendar) => calendar.id === positionals.id)) throw new EventsError(`calendar ${positionals.id} is not followed`, "calendar_not_found", "Run `bb events calendar list`.");
+                await saveConfig({ ...config, calendars: config.calendars.filter((calendar) => calendar.id !== positionals.id) });
+                return reply(options.json, { removed: positionals.id }, `Stopped following ${positionals.id}.`);
               }),
             ),
         }),

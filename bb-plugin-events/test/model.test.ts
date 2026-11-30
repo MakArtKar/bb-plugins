@@ -113,6 +113,9 @@ describe("scores and the feed rule", () => {
     expect(autoScore({ source: "ra", title: "Some night", category: "party", tags: ["Techno", "popular"] })).toBe(2);
     expect(autoScore({ source: "aideadlines", title: "NeurIPS 2027" })).toBe(3);
     expect(autoScore({ source: "aideadlines", title: "CVPR 2027" })).toBe(2);
+    // An event of a followed calendar is worth a look wherever it is.
+    expect(autoScore({ source: "luma", title: "Community call", tags: ["followed"] })).toBe(2);
+    expect(autoScore({ source: "luma", title: "Yoga morning", tags: ["followed"] })).toBe(0);
   });
 
   it("asks more of an event the farther it is", () => {

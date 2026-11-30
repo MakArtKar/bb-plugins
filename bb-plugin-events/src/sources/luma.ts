@@ -28,7 +28,7 @@ type Entry = {
     geo_address_info?: { city?: string | null; country?: string | null; country_code?: string | null; address?: string | null } | null;
     coordinate?: { latitude: number; longitude: number } | null;
   };
-  calendar?: { name?: string | null } | null;
+  calendar?: { api_id?: string | null; name?: string | null; slug?: string | null } | null;
   hosts?: Array<{ name?: string | null }> | null;
   guest_count?: number | null;
   ticket_info?: {
@@ -81,6 +81,8 @@ function toEvent(entry: Entry): RawEvent | null {
     approval: ticket.require_approval ?? undefined,
     soldOut: ticket.is_sold_out ?? undefined,
     guests: typeof entry.guest_count === "number" ? entry.guest_count : undefined,
+    calendarId: calendar && entry.calendar?.api_id ? entry.calendar.api_id : undefined,
+    calendarName: calendar && entry.calendar?.api_id ? calendar.slice(0, 120) : undefined,
   };
 }
 
@@ -105,6 +107,22 @@ export async function lumaEvent(ctx: SourceCtx, slug: string): Promise<RawEvent 
   return { ...event, description: clip(plainText(detail.data.description_mirror), 700) };
 }
 
+/**
+ * The calendar behind an address: `luma.com/<slug>` of a calendar or of one of
+ * its events, or a bare slug. Null when there is none (a personal event).
+ */
+export async function lumaCalendar(ctx: SourceCtx, address: string): Promise<{ id: string; name: string; slug?: string } | null> {
+  const slug = address.trim().replace(/^https?:\/\/(www\.)?(lu\.ma|luma\.com)\//, "").replace(/[/?#].*$/, "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{1,80}$/.test(slug)) return null;
+  const page = await ctx.json<{ data?: { calendar?: { api_id?: string | null; name?: string | null; slug?: string | null } | null } }>(`https://api.lu.ma/url?url=${encodeURIComponent(slug)}`);
+  const calendar = page.data?.calendar;
+  if (!calendar?.api_id || !calendar.name || calendar.name === "Personal") return null;
+  return { id: calendar.api_id, name: calendar.name.slice(0, 120), slug: calendar.slug ?? undefined };
+}
+
+/** Followed calendars read in one run. */
+const CALENDARS_PER_RUN = 25;
+
 /** Event pages read for descriptions in one run, and how long that may take. */
 const DETAILS_MAX = 40;
 const DETAILS_UNTIL_MS = 80_000;
@@ -118,7 +136,7 @@ const at = (name: string) => {
 export const luma: Source = {
   id: "luma",
   title: "Luma",
-  covers: "everything near home and in trip cities; AI events in big German cities; hackathons in European hubs",
+  covers: "everything near home and in trip cities; AI events in big German cities; hackathons in European hubs; every event of the calendars the user follows, online ones too",
   async fetch(ctx) {
     const found = new Map<string, RawEvent>();
     const keep = (entries: Entry[], accept: (event: RawEvent) => boolean = () => true) => {
@@ -168,6 +186,26 @@ export const luma: Source = {
         return !event.online && days.from <= to && days.to >= from;
       });
     }
+    // Calendars the user follows: every event of theirs, online ones too.
+    for (const calendar of ctx.calendars.slice(0, CALENDARS_PER_RUN)) {
+      if (stopped) break;
+      try {
+        const body = await ctx.json<{ entries?: Entry[] }>(`https://api.lu.ma/calendar/get-items?calendar_api_id=${encodeURIComponent(calendar.id)}&period=future&pagination_limit=${PAGE}`);
+        for (const entry of body.entries ?? []) {
+          const event = toEvent({ ...entry, calendar: entry.calendar ?? { api_id: calendar.id, name: calendar.name } });
+          if (!event) continue;
+          // A followed organiser's event on another continent is not for the feed.
+          if (!event.online && event.country && !EUROPE.has(event.country)) continue;
+          const known = found.get(event.key) ?? event;
+          found.set(event.key, { ...known, tags: [...new Set([...(known.tags ?? []), "followed"])] });
+        }
+      } catch (error) {
+        firstError ??= error instanceof Error ? error.message : String(error);
+        if (isRateLimit(error)) stopped = true;
+      }
+      await ctx.pause(PAUSE_MS);
+    }
+    if (ctx.calendars.length > CALENDARS_PER_RUN) ctx.note(`${ctx.calendars.length - CALENDARS_PER_RUN} followed calendars were not read: the limit is ${CALENDARS_PER_RUN} a run`);
     if (firstError) {
       if (found.size === 0) throw new Error(firstError);
       ctx.note(stopped ? "Luma's rate limit cut the lists short; the next run reads the rest" : `some lists failed: ${firstError}`);
