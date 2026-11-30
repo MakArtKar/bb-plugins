@@ -18,7 +18,15 @@ const SOURCE_MS = 100_000;
 
 export type RunResult = { events: RawEvent[]; runs: Record<string, SourceRun & { notes: string[] }> };
 
-export async function runSources(options: { now: Date; home: Home; trips: readonly Trip[]; only?: readonly string[]; signal?: AbortSignal; fetchImpl?: typeof fetch }): Promise<RunResult> {
+export async function runSources(options: {
+  now: Date;
+  home: Home;
+  trips: readonly Trip[];
+  only?: readonly string[];
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  stored?: (key: string) => { description?: string; score?: number } | undefined;
+}): Promise<RunResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const today = localDate(options.now);
   const picked = SOURCES.filter((source) => !options.only?.length || options.only.includes(source.id));
@@ -60,6 +68,8 @@ export async function runSources(options: { now: Date; home: Home; trips: readon
             );
           }),
         note: (message) => notes.push(message.slice(0, 200)),
+        stored: (key) => options.stored?.(key),
+        elapsed: () => Date.now() - started,
       };
       try {
         const raw = await source.fetch(ctx);

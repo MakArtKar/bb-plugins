@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   autoScore,
+  blurbOf,
   buildDigest,
   calendarLink,
   daysOf,
   defaultConfig,
   fitsFeed,
+  foldDuplicates,
   guessCategory,
+  isDuplicate,
+  lumaLinks,
   matches,
+  mergeEvents,
   placeOf,
   signature,
   tripConflict,
@@ -125,11 +130,95 @@ describe("scores and the feed rule", () => {
 });
 
 describe("duplicates", () => {
+  const luma = event({
+    key: "luma:evt-1",
+    id: "el",
+    source: "luma",
+    url: "https://luma.com/s77skh49",
+    title: "LangChain x hackers&wizards Hackathon: Building with Agent Harnesses (Hamburg)",
+    city: "Hamburg",
+    start: "2026-12-04T16:00:00.000Z",
+    free: true,
+    firstSeen: "2026-11-30T09:00:00.000Z",
+  });
+  const meetup = event({
+    key: "meetup:316675242",
+    id: "em",
+    source: "meetup",
+    url: "https://www.meetup.com/ai-nights/events/316675242/",
+    title: "AI Hackathon Nights Hamburg: Building with Agent Harnesses",
+    city: "Hamburg",
+    start: "2026-12-04T16:00:00.000Z",
+    description: "Bitte Anmeldung ausschließlich über Luma (https://luma.com/s77skh49)!",
+    sameAs: ["https://luma.com/s77skh49"],
+    venue: "Netlight",
+    score: 3,
+    why: "вечерний хакатон по агентам",
+    state: "saved",
+    firstSeen: "2026-11-30T08:00:00.000Z",
+  });
+
   it("gives the same event from two sources one signature", () => {
     const a = signature({ title: "OUT OF ORDER × Twin Flames — R&B All Night Long", start: "2026-12-04T21:00:00.000Z", tz: "Europe/Berlin", city: "Hamburg", online: false });
     const b = signature({ title: "OUT OF ORDER x TWIN FLAMES", start: "2026-12-04T22:00:00.000Z", tz: "Europe/Berlin", city: "Hamburg", online: false });
     expect(a).toBe(b);
     expect(signature({ title: "OUT OF ORDER x TWIN FLAMES", start: "2026-12-11T22:00:00.000Z", city: "Hamburg", online: false })).not.toBe(a);
+  });
+
+  it("finds Luma links in a text", () => {
+    expect(lumaLinks("Anmeldung über [Luma](https://luma.com/s77skh49)! Also https://lu.ma/abc-def?utm=1 and https://luma.com/discover")).toEqual(["https://luma.com/s77skh49", "https://luma.com/abc-def"]);
+    expect(lumaLinks("no links here")).toEqual([]);
+  });
+
+  it("treats a page that names the other page as the same event", () => {
+    expect(isDuplicate(meetup, luma)).toBe(true);
+    expect(isDuplicate(luma, meetup)).toBe(true);
+    // The link alone is not enough when the dates are far apart: it is some other event of the group.
+    expect(isDuplicate({ ...meetup, start: "2026-12-18T16:00:00.000Z" }, luma)).toBe(false);
+  });
+
+  it("matches by day, city, time and title when no page names the other", () => {
+    const plain = { ...meetup, sameAs: undefined, description: undefined, title: "LangChain Hackathon: Building with Agent Harnesses Hamburg" };
+    expect(isDuplicate(plain, luma)).toBe(true);
+    expect(isDuplicate({ ...plain, start: "2026-12-04T19:00:00.000Z" }, luma)).toBe(false);
+    expect(isDuplicate({ ...plain, city: "Berlin" }, luma)).toBe(false);
+    expect(isDuplicate({ ...plain, title: "AI Builders Hamburg" }, luma)).toBe(false);
+    // Two different evenings of one source that share words stay apart.
+    const bingo = event({ key: "luma:b1", source: "luma", title: "Music Bingo Holiday Edition", city: "Hamburg", start: "2026-12-01T17:30:00.000Z" });
+    expect(isDuplicate(bingo, { ...bingo, key: "luma:b2", url: "https://luma.com/b2", title: "Music Bingo Holiday Edition in Bremen", city: "Bremen" })).toBe(false);
+    expect(isDuplicate(bingo, { ...bingo, key: "luma:b3", url: "https://luma.com/b3", title: "Music Trivia Night" })).toBe(false);
+    // One page listed twice is one event.
+    expect(isDuplicate(bingo, { ...bingo, key: "luma:b4" })).toBe(true);
+  });
+
+  it("keeps the Luma page and what only the other page knew", () => {
+    const { changed, removed } = foldDuplicates([meetup, luma, event({ key: "luma:other", id: "eo", title: "AI Safety Open", city: "Hamburg" })]);
+    expect(removed.map((item) => item.key)).toEqual(["meetup:316675242"]);
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatchObject({
+      key: "luma:evt-1",
+      url: "https://luma.com/s77skh49",
+      alt: ["https://www.meetup.com/ai-nights/events/316675242/"],
+      merged: ["meetup:316675242"],
+      venue: "Netlight",
+      score: 3,
+      why: "вечерний хакатон по агентам",
+      state: "saved",
+      free: true,
+      firstSeen: "2026-11-30T08:00:00.000Z",
+    });
+    // Folding again changes nothing.
+    expect(foldDuplicates(changed).removed).toEqual([]);
+    expect(mergeEvents(luma, meetup).description).toContain("Luma");
+  });
+});
+
+describe("short description", () => {
+  it("prefers the agent's text, then the source's, then the genres of a club night", () => {
+    expect(blurbOf({ about: "Вечер докладов.", description: "Long text", source: "luma" })).toBe("Вечер докладов.");
+    expect(blurbOf({ description: "x".repeat(300), source: "luma" })).toHaveLength(240);
+    expect(blurbOf({ source: "ra", tags: ["Techno", "House", "popular"], venue: "Uebel & Gefährlich" })).toBe("Techno, House · клуб Uebel & Gefährlich");
+    expect(blurbOf({ source: "luma" })).toBeNull();
   });
 });
 

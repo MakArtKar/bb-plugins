@@ -100,6 +100,8 @@ export const rawEventSchema = z.object({
   /** Last day to register, apply or submit. */
   deadline: dateSchema.optional(),
   deadlineLabel: z.string().max(60).optional(),
+  /** Pages the source itself names as this same event, e.g. the Luma registration link in a Meetup text. */
+  sameAs: z.array(z.string().url().max(600)).max(4).optional(),
 });
 export type RawEvent = z.infer<typeof rawEventSchema>;
 
@@ -108,6 +110,10 @@ export const eventSchema = rawEventSchema.extend({
   id: z.string(),
   /** Other pages of the same event (another source). */
   alt: z.array(z.string()).max(6).optional(),
+  /** Source keys of duplicates folded into this event; a source that lists them again changes nothing. */
+  merged: z.array(z.string()).max(12).optional(),
+  /** One or two sentences in Russian about what the event is, written at triage. */
+  about: z.string().max(320).optional(),
   /** 0 hide · 1 maybe · 2 good · 3 do not miss. Set by triage; absent = not triaged. */
   score: z.number().int().min(0).max(3).optional(),
   /** One line: why this score. */
@@ -574,17 +580,170 @@ export function fitsFeed(score: number, state: State, zone: Zone, inTrip: boolea
 
 // --- duplicates ---------------------------------------------------------------
 
-const STOP = new Set(["the", "a", "an", "at", "in", "by", "with", "and", "of", "for", "der", "die", "das", "und", "im", "x", "vs", "presents", "live"]);
+const STOP = new Set(["the", "a", "an", "at", "in", "by", "with", "and", "of", "for", "to", "on", "der", "die", "das", "und", "im", "x", "vs", "presents", "live", "edition"]);
 
-/** The same event listed by two sources has the same day, city and first words. */
-export function signature(event: Pick<RawEvent, "title" | "start" | "tz" | "city" | "online">): string {
-  const words = fold(event.title)
+const titleWords = (title: string) =>
+  fold(title)
     .split(" ")
-    .filter((word) => word && !STOP.has(word))
-    .slice(0, 3)
-    .join(" ");
+    .filter((word) => word && !STOP.has(word));
+
+/** The same event listed by two sources often has the same day, city and first words. */
+export function signature(event: Pick<RawEvent, "title" | "start" | "tz" | "city" | "online">): string {
+  const words = titleWords(event.title).slice(0, 3).join(" ");
   const place = event.online ? "online" : fold(findCity(event.city)?.name ?? event.city ?? "");
   return `${localDate(event.start, event.tz)}|${place}|${words}`;
+}
+
+/** Share of common words in two titles, 0–1. */
+export function titleSimilarity(a: string, b: string): number {
+  const one = new Set(titleWords(a));
+  const two = new Set(titleWords(b));
+  if (one.size === 0 || two.size === 0) return 0;
+  let common = 0;
+  for (const word of one) if (two.has(word)) common++;
+  return common / (one.size + two.size - common);
+}
+
+/** A page address without its protocol, `www.`, query and trailing slash; Luma's two domains count as one. */
+export function pageKey(url: string): string {
+  return url
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/^lu\.ma\//, "luma.com/");
+}
+
+/** Luma event links in a text, as `https://luma.com/<slug>`. */
+export function lumaLinks(text: string | undefined | null): string[] {
+  const found = new Set<string>();
+  for (const match of (text ?? "").matchAll(/https?:\/\/(?:www\.)?(?:lu\.ma|luma\.com)\/([A-Za-z0-9][A-Za-z0-9_-]{2,60})(?![A-Za-z0-9_/-])/g)) {
+    const slug = match[1]!;
+    // Sections of the site, not events.
+    if (!["discover", "home", "calendar", "user", "signin", "create", "explore", "pricing", "event"].includes(slug.toLowerCase())) found.add(`https://luma.com/${slug}`);
+  }
+  return [...found].slice(0, 4);
+}
+
+type Dupable = Pick<Event, "key" | "source" | "url" | "title" | "start" | "end" | "tz" | "city" | "online"> & Partial<Pick<Event, "alt" | "sameAs">>;
+
+const SAME_TIME_MS = 45 * 60_000;
+const SIMILAR_TITLES = 0.6;
+const SAME_SOURCE_TITLES = 0.85;
+
+/**
+ * Whether two stored events are one real event. Sure when one names the
+ * other's page. Otherwise both must be on the same day in the same city (or
+ * both online) at about the same time, with titles that share most words; two
+ * listings of one source must match almost word for word.
+ */
+export function isDuplicate(a: Dupable, b: Dupable): boolean {
+  if (a.key === b.key) return false;
+  const day = localDate(a.start, a.tz);
+  // A registration link can only point at the same occasion.
+  const near = Math.abs(daysBetween(day, localDate(b.start, b.tz))) <= 1;
+  const pagesOf = (event: Dupable) => new Set([event.url, ...(event.alt ?? []), ...(event.sameAs ?? [])].map(pageKey));
+  const own = (event: Dupable) => [event.url, ...(event.alt ?? [])].map(pageKey);
+  if (near) {
+    const pagesA = pagesOf(a);
+    const pagesB = pagesOf(b);
+    if (own(b).some((page) => pagesA.has(page)) || own(a).some((page) => pagesB.has(page))) return true;
+  }
+  if (day !== localDate(b.start, b.tz) || a.online !== b.online) return false;
+  if (!a.online && fold(findCity(a.city)?.name ?? a.city ?? "") !== fold(findCity(b.city)?.name ?? b.city ?? "")) return false;
+  const timed = !isDateOnly(a.start) && !isDateOnly(b.start);
+  if (timed && Math.abs(Date.parse(a.start) - Date.parse(b.start)) > SAME_TIME_MS) return false;
+  const similarity = titleSimilarity(a.title, b.title);
+  if (a.source === b.source || !timed) return similarity >= SAME_SOURCE_TITLES;
+  return similarity >= SIMILAR_TITLES || signature(a) === signature(b);
+}
+
+/** Which page stays when two sources list one event: Luma first, a find from the web last. */
+const SOURCE_RANK = ["luma", "devpost", "mlh", "ra", "meetup", "confs", "aideadlines", "web"];
+const rankOf = (source: string) => {
+  const rank = SOURCE_RANK.indexOf(source);
+  return rank < 0 ? SOURCE_RANK.length : rank;
+};
+const STATE_RANK: Record<State, number> = { none: 0, hidden: 1, saved: 2, going: 3 };
+
+/** The event to keep of two duplicates, and the one to fold into it. */
+export function pickPrimary<T extends Pick<Event, "source" | "firstSeen">>(a: T, b: T): [T, T] {
+  const order = rankOf(a.source) - rankOf(b.source) || a.firstSeen.localeCompare(b.firstSeen);
+  return order <= 0 ? [a, b] : [b, a];
+}
+
+/**
+ * Fold `dup` into `keep`: the kept page gains the other page's link and
+ * whatever it lacked (text, venue, price, the user's decision, the score).
+ */
+export function mergeEvents(keep: Event, dup: Event): Event {
+  const pages = [dup.url, ...(dup.alt ?? []), ...(keep.alt ?? [])].filter((url, index, all) => pageKey(url) !== pageKey(keep.url) && all.findIndex((other) => pageKey(other) === pageKey(url)) === index);
+  const scored = keep.score !== undefined ? keep : dup.score !== undefined ? dup : null;
+  return {
+    ...keep,
+    alt: pages.length ? pages.slice(0, 6) : undefined,
+    merged: [...new Set([...(keep.merged ?? []), dup.key, ...(dup.merged ?? [])])].slice(0, 12),
+    description: keep.description ?? dup.description,
+    about: keep.about ?? dup.about,
+    venue: keep.venue ?? dup.venue,
+    host: keep.host ?? dup.host,
+    city: keep.city ?? dup.city,
+    country: keep.country ?? dup.country,
+    lat: keep.lat ?? dup.lat,
+    lon: keep.lon ?? dup.lon,
+    end: keep.end ?? dup.end,
+    price: keep.price ?? (keep.free === undefined ? dup.price : undefined),
+    free: keep.free ?? dup.free,
+    guests: Math.max(keep.guests ?? 0, dup.guests ?? 0) || undefined,
+    deadline: keep.deadline ?? dup.deadline,
+    deadlineLabel: keep.deadline ? keep.deadlineLabel : dup.deadlineLabel,
+    category: keep.category ?? dup.category,
+    score: scored?.score,
+    why: scored?.why,
+    triagedAt: scored?.triagedAt,
+    state: STATE_RANK[dup.state] > STATE_RANK[keep.state] ? dup.state : keep.state,
+    reg: keep.reg ?? dup.reg,
+    firstSeen: keep.firstSeen < dup.firstSeen ? keep.firstSeen : dup.firstSeen,
+    digestedAt: keep.digestedAt ?? dup.digestedAt,
+    remindedAt: keep.remindedAt ?? dup.remindedAt,
+  };
+}
+
+/**
+ * Find duplicates among events and fold them. Returns the events to store
+ * and the ones that went away.
+ */
+export function foldDuplicates(events: readonly Event[]): { changed: Event[]; removed: Event[] } {
+  const byDay = new Map<string, Event[]>();
+  for (const event of events) {
+    const day = localDate(event.start, event.tz);
+    byDay.set(day, [...(byDay.get(day) ?? []), event]);
+  }
+  const current = new Map(events.map((event) => [event.key, event]));
+  const changed = new Map<string, Event>();
+  const removed: Event[] = [];
+  const days = [...byDay.keys()].sort();
+  for (const day of days) {
+    // A link can name the page of an event that starts the evening before or after.
+    const pool = [...(byDay.get(day) ?? []), ...(byDay.get(addDays(day, 1)) ?? [])];
+    for (let i = 0; i < pool.length; i++) {
+      for (let j = i + 1; j < pool.length; j++) {
+        const a = current.get(pool[i]!.key);
+        const b = current.get(pool[j]!.key);
+        if (!a || !b || !isDuplicate(a, b)) continue;
+        const [keep, dup] = pickPrimary(a, b);
+        const merged = mergeEvents(keep, dup);
+        current.set(merged.key, merged);
+        current.delete(dup.key);
+        changed.set(merged.key, merged);
+        changed.delete(dup.key);
+        removed.push(dup);
+      }
+    }
+  }
+  return { changed: [...changed.values()], removed };
 }
 
 // --- the view the page and the CLI use -----------------------------------------
@@ -687,6 +846,15 @@ export function matches(view: EventView, filter: Filter, today: string): boolean
 }
 
 // --- text ------------------------------------------------------------------
+
+/** The short text a card shows: the agent's summary, else the source's own text. */
+export function blurbOf(view: Pick<EventView, "about" | "description" | "tags" | "venue" | "source">): string | null {
+  if (view.about) return view.about;
+  if (view.description) return view.description.length > 240 ? `${view.description.slice(0, 239)}…` : view.description;
+  const genres = (view.tags ?? []).filter((tag) => tag !== "pick" && tag !== "popular");
+  if (view.source === "ra" && (genres.length || view.venue)) return [genres.length ? genres.join(", ") : "", view.venue ? `клуб ${view.venue}` : ""].filter(Boolean).join(" · ");
+  return null;
+}
 
 export const stars = (score: number) => "★".repeat(Math.max(0, Math.min(3, score))) + "☆".repeat(3 - Math.max(0, Math.min(3, score)));
 

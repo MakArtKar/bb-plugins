@@ -16,6 +16,10 @@ export type SourceCtx = {
   pause(ms: number): Promise<void>;
   /** Something worth a line in the fetch report (a skipped page, a parse miss). */
   note(message: string): void;
+  /** What storage already holds for a source key: enough to skip work that is done. */
+  stored(key: string): { description?: string; score?: number } | undefined;
+  /** Milliseconds since this source started. */
+  elapsed(): number;
 };
 
 export type Source = {

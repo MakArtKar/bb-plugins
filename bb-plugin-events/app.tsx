@@ -4,11 +4,16 @@
 // week or by score), "Сохранённые", "Дедлайны", "Поездки", "Настройки" (the
 // interest profile and the sources). The server's "events-changed" signal
 // refreshes the page after every fetch, triage or click.
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { definePluginApp, useBbNavigate, useRealtime, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+//
+// Links to event pages are `UrlLink`s: bb opens them in its own Browser tab
+// beside this page when the client's "Open links in the in-app browser"
+// setting is on, and in the system browser otherwise.
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { definePluginApp, UrlLink, useBbNavigate, useRealtime, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import type { rpcContract, Snapshot } from "./server";
 import {
   addDays,
+  blurbOf,
   byDate,
   calendarLink,
   CATEGORIES,
@@ -42,6 +47,7 @@ const CHANGED = "events-changed";
 const PAGE_PATH = "events";
 const PANEL_ID = "events";
 const FILTERS_KEY = "bb-events:filters";
+const BLURBS_KEY = "bb-events:blurbs";
 
 // Categorical slots (a validated set, light and dark). A category keeps its
 // slot; the label next to the dot carries the meaning, the colour only helps.
@@ -124,6 +130,28 @@ function useStoredFilters(): [Filters, (patch: Partial<Filters>) => void] {
     });
   }, []);
   return [filters, update];
+}
+
+/** Whether cards show the short description; one switch for every tab, remembered on this device. */
+const BlurbContext = createContext<{ show: boolean; setShow: (show: boolean) => void }>({ show: true, setShow: () => undefined });
+
+function useStoredBlurbs() {
+  const [show, setShowState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(BLURBS_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const setShow = useCallback((next: boolean) => {
+    setShowState(next);
+    try {
+      window.localStorage.setItem(BLURBS_KEY, next ? "on" : "off");
+    } catch {
+      // Private mode: the choice lives for this visit only.
+    }
+  }, []);
+  return useMemo(() => ({ show, setShow }), [show, setShow]);
 }
 
 const toFilter = (filters: Filters): Filter => ({
@@ -212,6 +240,8 @@ function DateBlock({ view, today }: { view: EventView; today: string }) {
 
 function EventCard({ view, today, trips, actions, emphasis }: { view: EventView; today: string; trips: readonly Trip[]; actions: Actions; emphasis?: "deadline" }) {
   const [open, setOpen] = useState(false);
+  const blurbs = useContext(BlurbContext);
+  const blurb = blurbOf(view);
   const conflict = view.conflictTripId ? trips.find((trip) => trip.id === view.conflictTripId) : undefined;
   const price = priceText(view);
   const multiDay = view.from !== view.to;
@@ -234,9 +264,9 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
       <DateBlock view={view} today={today} />
       <div className="min-w-0 flex-1 basis-[calc(100%-4rem)] sm:basis-0">
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-          <a href={view.url} target="_blank" rel="noreferrer" className="font-medium leading-snug hover:underline">
+          <UrlLink href={view.url} className="font-medium leading-snug hover:underline">
             {view.title}
-          </a>
+          </UrlLink>
           {view.fresh && view.state === "none" ? <Tag tone="new">новое</Tag> : null}
           {view.state === "going" ? <Tag tone="ok">иду</Tag> : null}
           {view.deadlineIn !== null ? (
@@ -271,9 +301,10 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
           </span>
           {view.why ?? (view.score === undefined ? <span className="text-muted-foreground">ещё не оценено</span> : null)}
         </div>
+        {blurb && (blurbs.show || open) ? <p className={cn("mt-1 text-xs text-muted-foreground", !open && "line-clamp-2")}>{blurb}</p> : null}
         {open ? (
           <div className="mt-2 space-y-2">
-            {view.description ? <p className="text-xs text-muted-foreground">{view.description}</p> : null}
+            {view.description && view.about ? <p className="text-xs text-muted-foreground">Текст организатора: {view.description}</p> : null}
             <div className="text-xs text-muted-foreground">
               {[view.host ? `Организатор: ${view.host}` : "", view.venue ? `Место: ${view.venue}` : "", view.time && multiDay ? `Начало: ${view.time}` : "", view.end && !multiDay && localTime(view.end, view.tz) ? `до ${localTime(view.end, view.tz)}` : ""]
                 .filter(Boolean)
@@ -286,21 +317,19 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
                 </Button>
               )}
               <Button asChild size="sm" variant="outline">
-                <a href={view.url} target="_blank" rel="noreferrer">
+                <UrlLink href={view.url}>
                   <Icon name="ExternalLink" />
                   Открыть
-                </a>
+                </UrlLink>
               </Button>
               <Button asChild size="sm" variant="outline">
-                <a href={calendarLink(view)} target="_blank" rel="noreferrer">
+                <UrlLink href={calendarLink(view)}>
                   <Icon name="Calendar" />В календарь
-                </a>
+                </UrlLink>
               </Button>
               {(view.alt ?? []).map((url) => (
                 <Button key={url} asChild size="sm" variant="ghost">
-                  <a href={url} target="_blank" rel="noreferrer">
-                    {new URL(url).host.replace(/^www\./, "")}
-                  </a>
+                  <UrlLink href={url}>{new URL(url).host.replace(/^www\./, "")}</UrlLink>
                 </Button>
               ))}
             </div>
@@ -392,6 +421,7 @@ function GroupList({ groups, today, trips, actions, emphasis }: { groups: readon
 
 function Feed({ snapshot, actions }: { snapshot: Snapshot; actions: Actions }) {
   const [filters, update] = useStoredFilters();
+  const blurbs = useContext(BlurbContext);
   const { today, events, trips } = snapshot;
   const filter = toFilter(filters);
   const shown = useMemo(() => events.filter((view) => matches(view, filter, today)), [events, today, filters]);
@@ -430,6 +460,9 @@ function Feed({ snapshot, actions }: { snapshot: Snapshot; actions: Actions }) {
           </Chip>
           <Chip active={filters.all} onClick={() => update({ all: !filters.all })} title="Показать и то, что лента отсеяла: слабые для своей дальности и скрытые">
             Показать всё
+          </Chip>
+          <Chip active={blurbs.show} onClick={() => blurbs.setShow(!blurbs.show)} title="Краткое описание под каждым событием">
+            Описания
           </Chip>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -661,6 +694,7 @@ function EventsPage({ subPath }: PluginNavPanelProps) {
   const rpc = useRpc<typeof rpcContract>();
   const { snapshot, error, setError } = useSnapshot();
   const [busy, setBusy] = useState<string | null>(null);
+  const blurbs = useStoredBlurbs();
   const tab = subPath.split("/")[0] ?? "";
   const report = useCallback((cause: unknown) => setError(errorText(cause)), [setError]);
   const actions: Actions = useMemo(
@@ -690,6 +724,7 @@ function EventsPage({ subPath }: PluginNavPanelProps) {
   }, [snapshot]);
 
   return (
+    <BlurbContext.Provider value={blurbs}>
     <div className="ev-root flex h-full min-h-0 flex-col">
       <style>{PALETTE_CSS}</style>
       <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 pt-2">
@@ -744,6 +779,7 @@ function EventsPage({ subPath }: PluginNavPanelProps) {
         </div>
       </div>
     </div>
+    </BlurbContext.Provider>
   );
 }
 

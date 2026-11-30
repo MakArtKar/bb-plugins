@@ -9,7 +9,11 @@ The Events page shows a feed of events worth going to. You keep it current
 with `bb events`. Every command has `--help` and `--json`.
 
 - **Sources** bring events in without a model: `bb events fetch`.
-- **Triage** gives each new event a score 0–3, a category and one line "why".
+- **Triage** gives each new event a score 0–3, a category, one line "why"
+  and a short description ("about").
+- **Duplicates** fold into one event by themselves: a page that names
+  another page (a Meetup text with a Luma link), or the same day, city, time
+  and title. The Luma page stays the main link.
 - **The feed rule** decides what shows: the farther the event, the higher the
   score it needs. Near home and in a trip city a score of 1 is enough; the
   rest of Germany and online need 2; elsewhere in Europe only hackathons and
@@ -48,7 +52,7 @@ Triage is your judgement of each event, one by one. Do not write a script, a
 loop or a keyword rule that produces ratings: the plugin already gives every
 event a keyword-based default score, and your work is the part a rule cannot
 do. The command refuses more than 40 ratings a call, a score of 1–3 without
-its own reason, and one reason repeated for several events.
+its own reason and description, and a text repeated for several events.
 
 | Score | Meaning | Examples for this user |
 |---|---|---|
@@ -65,16 +69,27 @@ its own reason, and one reason repeated for several events.
   `sport`, `other`.
 - "Why" is one short line in Russian that says what the user gets, for
   example `хакатон по LLM-агентам в часе езды`. Not a retelling of the title.
+- "About" is one or two sentences in Russian that say what the event is: the
+  format, the topic, who runs it, what happens there. The page shows it under
+  every card. Take it from the text in the triage line or from the event's
+  page. Do not invent details. When the source gives no text, open the page;
+  if that tells nothing either, say what the title and the host tell.
 - When the title is not enough, open the event's page. Do it for at most 10
   events per run.
-- Two sources sometimes list one event under different names. Keep the
-  better page and rate the other 0 with the reason `дубль <id>`.
+- When two events in the list are one real event that the plugin did not
+  fold, fold them: `bb events merge <keep-id> <duplicate-id>`. Keep the Luma
+  page when there is one.
 - When you learn a deadline (applications close, early tickets end), set it:
   `bb events edit <id> --deadline 2027-01-15 --deadline-label "заявка"`.
 
 ```sh
-bb events rate 'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды' 'e77a1=0' 'e9x2c=2||митап с докладами про inference'
+bb events rate \
+  'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды|Вечер LangChain и hackers&wizards: команды по 3–4 человека собирают агента с нуля и показывают его жюри.' \
+  'e77a1=0' \
+  'e9x2c=2||митап с докладами про inference|Два доклада инженеров AWS про агентов в продакшене и MicroVM, потом нетворкинг.'
 ```
+
+The fields are `<id>=<score>|<category>|<why>|<about>`.
 
 An empty category keeps the guess. A score of 0 needs no reason. To score
 again after the profile changed: `bb events retriage <id>...` or `--all`.
@@ -105,7 +120,7 @@ bb events add --title "Nordic Probabilistic AI School 2027" --url https://probab
   --start 2027-06-14 --end 2027-06-18 --city Copenhagen --country DK --category conference \
   --price "от 300 €" --deadline 2027-03-01 --deadline-label "заявка" \
   --score 3 --why "летняя школа по генеративным моделям, заявки открыты" \
-  --description "Five days of lectures and tutorials on probabilistic ML."
+  --about "Пять дней лекций и практики по вероятностному ML для аспирантов; отбор по заявкам."
 ```
 
 `--start` is `YYYY-MM-DD` for an all-day event or `YYYY-MM-DDTHH:MM` in the
@@ -147,7 +162,9 @@ you to register:
 | `fetch [--source a,b]` | Read the sources now; prints what each found. |
 | `sources` | The sources, what each covers, how the last run went. |
 | `triage [--limit N]` | Events that wait for a score, most relevant first. |
-| `rate '<id>=<score>\|<category>\|<why>' ...` | Score up to 40 events you have read. |
+| `rate '<id>=<score>\|<category>\|<why>\|<about>' ...` | Score up to 40 events you have read. |
+| `merge <keep-id> <duplicate-id>...` | Fold duplicates the plugin missed. |
+| `dedupe` | Find and fold duplicates now; every fetch does it too. |
 | `retriage <id>... \| --all` | Clear scores so that events wait for triage again. |
 | `list [--zone ..] [--category ..] [--search ..] [--new] [--all] [--days N]` | The feed as the page shows it. |
 | `show <id>` | One event in full. |

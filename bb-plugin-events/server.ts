@@ -26,18 +26,19 @@ import {
   eventViewSchema,
   EventsError,
   findCity,
+  foldDuplicates,
   homeSchema,
   isDateOnly,
   isUpcoming,
   lineOf,
   localDate,
   matches,
+  mergeEvents,
   priceText,
   profileSchema,
   rawEventSchema,
   REG_STATUSES,
   resolveDate,
-  signature,
   sourceRunSchema,
   STATES,
   tripSchema,
@@ -131,11 +132,14 @@ export default async function plugin(bb: BbPluginApi) {
   /** Every event by its source key. */
   const events = new Map<string, Event>();
   const keyById = new Map<string, string>();
+  /** Source key of a folded duplicate → key of the event that absorbed it. */
+  const keptAs = new Map<string, string>();
   for (const row of db.prepare(`SELECT key, data FROM events`).all() as Array<{ key: string; data: string }>) {
     try {
       const event = eventSchema.parse(JSON.parse(row.data));
       events.set(event.key, event);
       keyById.set(event.id, event.key);
+      for (const key of event.merged ?? []) keptAs.set(key, event.key);
     } catch {
       bb.log.warn(`skipping unreadable event ${row.key}`);
     }
@@ -186,17 +190,41 @@ export default async function plugin(bb: BbPluginApi) {
     const checked = eventSchema.parse(JSON.parse(JSON.stringify(event)));
     events.set(checked.key, checked);
     keyById.set(checked.id, checked.key);
+    for (const key of checked.merged ?? []) keptAs.set(key, checked.key);
     return checked;
+  }
+
+  function drop(event: Event) {
+    events.delete(event.key);
+    keyById.delete(event.id);
+    for (const key of event.merged ?? []) if (keptAs.get(key) === event.key) keptAs.delete(key);
+  }
+
+  /** Fold duplicates among upcoming events; the caller saves the result. */
+  function dedupe(now: Date): { changed: Event[]; removed: Event[] } {
+    const day = addDays(localDate(now), -1);
+    const result = foldDuplicates([...events.values()].filter((event) => isUpcoming(event, day)));
+    for (const event of result.removed) drop(event);
+    const changed = result.changed.map(put);
+    if (result.removed.length) bb.log.info(`dedupe: folded ${result.removed.length} duplicates`);
+    return { changed, removed: result.removed };
   }
 
   /** Store what the sources returned. New events get an id; known ones keep the user's and the agent's fields. */
   function upsert(raws: readonly RawEvent[], now: Date): { added: Event[]; changed: Event[] } {
     const stamp = now.toISOString();
-    const bySignature = new Map<string, Event>();
-    for (const event of events.values()) bySignature.set(signature(event), event);
     const added: Event[] = [];
     const changed = new Map<string, Event>();
-    for (const raw of raws) {
+    for (const item of raws) {
+      // Without `undefined` keys, so that a list entry never wipes a stored description.
+      const raw = JSON.parse(JSON.stringify(item)) as RawEvent;
+      const owner = keptAs.get(raw.key);
+      if (owner && events.has(owner)) {
+        // A duplicate folded earlier: its listing only shows the event is still on.
+        const kept = put({ ...events.get(owner)!, lastSeen: stamp });
+        changed.set(kept.key, kept);
+        continue;
+      }
       const known = events.get(raw.key);
       if (known) {
         // The agent's category, deadline and description win over the source's.
@@ -205,17 +233,7 @@ export default async function plugin(bb: BbPluginApi) {
         changed.set(next.key, next);
         continue;
       }
-      const twin = bySignature.get(signature(raw));
-      if (twin && twin.source !== raw.source) {
-        if (twin.url !== raw.url && !twin.alt?.includes(raw.url) && (twin.alt?.length ?? 0) < 6) {
-          const next = put({ ...twin, alt: [...(twin.alt ?? []), raw.url], lastSeen: stamp });
-          changed.set(next.key, next);
-          bySignature.set(signature(next), next);
-        }
-        continue;
-      }
       const event = put({ ...raw, id: idFor(raw.key), state: "none", firstSeen: stamp, lastSeen: stamp });
-      bySignature.set(signature(event), event);
       added.push(event);
       changed.set(event.key, event);
     }
@@ -229,10 +247,7 @@ export default async function plugin(bb: BbPluginApi) {
       const kept = event.state === "saved" || event.state === "going" ? KEEP_SAVED_DAYS : KEEP_PAST_DAYS;
       if (!isUpcoming(event, addDays(today, -kept))) removed.push(event);
     }
-    for (const event of removed) {
-      events.delete(event.key);
-      keyById.delete(event.id);
-    }
+    for (const event of removed) drop(event);
     return removed;
   }
 
@@ -251,7 +266,7 @@ export default async function plugin(bb: BbPluginApi) {
     const views = upcoming(now);
     const result: Snapshot = {
       today: localDate(now),
-      events: views.slice(0, SNAPSHOT_LIMIT).map((view) => ({ ...view, description: view.description?.slice(0, 320) })),
+      events: views.slice(0, SNAPSHOT_LIMIT).map((view) => ({ ...view, description: view.description?.slice(0, 600) })),
       trips: [...config.trips].sort((a, b) => a.from.localeCompare(b.from)),
       profile: config.profile,
       home: config.home,
@@ -285,7 +300,7 @@ export default async function plugin(bb: BbPluginApi) {
     const facts = [view.source, view.host, priceText(view), view.guests ? `${view.guests} going` : "", view.tags?.length ? `tags: ${view.tags.join(", ")}` : "", view.tripId ? "during a trip" : "", view.conflictTripId ? "overlaps a trip" : ""]
       .filter(Boolean)
       .join("; ");
-    return `${view.id} | ${whenText(view)} | ${whereText(view)} | [${view.category}?] ${view.title} | ${facts}${view.description ? ` | ${view.description.slice(0, 220)}` : ""} | ${view.url}`;
+    return `${view.id} | ${whenText(view)} | ${whereText(view)} | [${view.category}?] ${view.title} | ${facts}${view.description ? ` | ${view.description.slice(0, 420)}` : " | (no text from the source)"} | ${view.url}`;
   }
 
   // --- fetch -----------------------------------------------------------------
@@ -298,19 +313,33 @@ export default async function plugin(bb: BbPluginApi) {
     if (fetching) return fetching;
     const job = (async (): Promise<FetchReport> => {
       const now = new Date();
-      const result = await runSources({ now, home: config.home, trips: config.trips, only, signal: stop.signal });
+      const result = await runSources({
+        now,
+        home: config.home,
+        trips: config.trips,
+        only,
+        signal: stop.signal,
+        stored: (key) => {
+          const event = events.get(keptAs.get(key) ?? key);
+          return event ? { description: event.description, score: event.score } : undefined;
+        },
+      });
       return serialized(async () => {
-        const { added, changed } = upsert(result.events, now);
+        const upserted = upsert(result.events, now);
+        const folded = dedupe(now);
+        // A new listing that turned out to be a duplicate is not a new event.
+        const added = upserted.added.filter((event) => events.has(event.key));
         for (const event of added) {
           const run = result.runs[event.source];
           if (run) run.added++;
         }
-        const removed = prune(now);
+        const removed = [...folded.removed, ...prune(now)];
+        const changed = [...upserted.changed, ...folded.changed].filter((event) => events.get(event.key) !== undefined).map((event) => events.get(event.key)!);
         save(changed, removed);
         // A partial run keeps the other sources' last results.
         const sources = { ...(only?.length ? config.lastFetch?.sources : {}), ...Object.fromEntries(Object.entries(result.runs).map(([id, run]) => [id, { ok: run.ok, found: run.found, added: run.added, ms: run.ms, error: run.error }])) };
         await saveConfig({ ...config, lastFetch: { at: now.toISOString(), added: added.length, sources } });
-        bb.log.info(`fetch: ${result.events.length} seen, ${added.length} new, ${removed.length} past removed`);
+        bb.log.info(`fetch: ${result.events.length} seen, ${added.length} new, ${folded.removed.length} duplicates folded, ${removed.length - folded.removed.length} past removed`);
         return { at: now.toISOString(), added, sources: result.runs };
       });
     })();
@@ -478,6 +507,7 @@ export default async function plugin(bb: BbPluginApi) {
     "deadline-label": { type: "string", description: "What the deadline is for, e.g. 'заявка', 'ранние билеты' (max 60 chars)" },
     score: { type: "integer", min: 0, max: 3, description: "0 hide, 1 maybe, 2 good, 3 do not miss" },
     why: { type: "string", description: "One short line in Russian: why this score (max 200 chars)" },
+    about: { type: "string", description: "One or two sentences in Russian about what the event is (max 320 chars); '' clears it" },
   } as const;
 
   type EventOptions = { [K in keyof typeof eventOptions]?: (typeof eventOptions)[K]["type"] extends "boolean" ? boolean : (typeof eventOptions)[K]["type"] extends "integer" ? number : string };
@@ -513,6 +543,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (options["deadline-label"] !== undefined) next.deadlineLabel = options["deadline-label"] || undefined;
     if (options.score !== undefined) next.score = options.score;
     if (options.why !== undefined) next.why = options.why || undefined;
+    if (options.about !== undefined) next.about = options.about.trim().slice(0, 320) || undefined;
     if (options.score !== undefined || options.why !== undefined || options.category !== undefined || options.deadline !== undefined) next.triagedAt = now.toISOString();
     return next;
   }
@@ -603,6 +634,7 @@ export default async function plugin(bb: BbPluginApi) {
                 view.host ? `host: ${view.host}` : "",
                 view.venue ? `venue: ${view.venue}` : "",
                 view.why ? `why: ${view.why}` : `not triaged; default score ${autoScore(view)}`,
+                view.about ? `about: ${view.about}` : "",
                 view.description ? `description: ${view.description}` : "",
                 view.reg ? `registration: ${view.reg.status}${view.reg.note ? ` — ${view.reg.note}` : ""}${view.reg.threadId ? ` (thread ${view.reg.threadId})` : ""}` : "",
               ]
@@ -621,17 +653,18 @@ export default async function plugin(bb: BbPluginApi) {
                 .filter(needsTriage)
                 .sort((a, b) => triageRank(a) - triageRank(b) || byDate(day)(a, b));
               const shown = waiting.slice(0, options.limit ?? TRIAGE_DEFAULT);
-              const text = shown.length ? `${shown.map(triageLine).join("\n")}\n${waiting.length} wait in total. Read these, then rate them in one call: bb events rate '<id>=<0-3>|<category>|<why>' ... (a reason of its own for every score 1–3)` : "Nothing waits for triage.";
+              const text = shown.length ? `${shown.map(triageLine).join("\n")}\n${waiting.length} wait in total. Read these, then rate them in one call: bb events rate '<id>=<0-3>|<category>|<why>|<about>' ... (its own reason and short description for every score 1–3)` : "Nothing waits for triage.";
               return reply(options.json, { total: waiting.length, events: shown }, text);
             }),
         }),
         rate: cliCommand({
-          summary: "Score events you have read: bb events rate 'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды' 'e77a1=0'",
-          description: `At most ${RATE_MAX} events per call. A score of 1–3 needs its own reason; one reason repeated for several events is refused. Ratings are a judgement of each event against the profile: do not produce them with a script or a keyword rule (the default score already is one).`,
+          summary: "Score events you have read: bb events rate 'e4k2p9=3|hackathon|хакатон по LLM-агентам в часе езды|Вечер LangChain: команды собирают агента и показывают жюри' 'e77a1=0'",
+          description: `At most ${RATE_MAX} events per call. A score of 1–3 needs its own reason and its own short description; a text repeated for several events is refused. Ratings are a judgement of each event against the profile: do not produce them with a script or a keyword rule (the default score already is one).`,
           positionals: [
             {
               name: "ratings",
-              description: "<id>=<score>[|<category>[|<why>]] — score 0 hide, 1 maybe, 2 good, 3 do not miss; category may be empty to keep the guess; why is one short line in Russian that says what the user gets (10–200 chars, required for 1–3)",
+              description:
+                "<id>=<score>[|<category>[|<why>[|<about>]]] — score 0 hide, 1 maybe, 2 good, 3 do not miss; category may be empty to keep the guess; why is one short line in Russian that says what the user gets (10–200 chars); about is one or two sentences in Russian that say what the event is, from its text only (20–320 chars). Why and about are required for 1–3.",
               required: true,
               variadic: true,
             },
@@ -644,21 +677,23 @@ export default async function plugin(bb: BbPluginApi) {
                   throw new EventsError(`${positionals.ratings.length} ratings in one call; the limit is ${RATE_MAX}`, "too_many", "Read the events and rate them in batches. Do not generate ratings with a script.");
                 }
                 const now = new Date();
-                type Parsed = { event: Event; score: number; category: string; why: string };
+                type Parsed = { event: Event; score: number; category: string; why: string; about: string };
                 const parsed: Parsed[] = [];
                 const errors: string[] = [];
                 for (const rating of positionals.ratings) {
                   const split = rating.indexOf("=");
-                  const [scoreText = "", categoryText = "", ...rest] = rating.slice(split + 1).split("|");
+                  const [scoreText = "", categoryText = "", whyText = "", ...rest] = rating.slice(split + 1).split("|");
                   const score = Number(scoreText.trim());
                   const category = categoryText.trim().toLowerCase();
-                  const why = rest.join("|").trim().slice(0, 200);
+                  const why = whyText.trim().slice(0, 200);
+                  const about = rest.join("|").trim().slice(0, 320);
                   try {
-                    if (split < 1 || scoreText.trim() === "" || !Number.isInteger(score) || score < 0 || score > 3) throw new EventsError(`expected <id>=<0-3>[|category[|why]], got "${rating.slice(0, 60)}"`, "bad_rating");
+                    if (split < 1 || scoreText.trim() === "" || !Number.isInteger(score) || score < 0 || score > 3) throw new EventsError(`expected <id>=<0-3>[|category[|why[|about]]], got "${rating.slice(0, 60)}"`, "bad_rating");
                     if (category && !(CATEGORIES as readonly string[]).includes(category)) throw new EventsError(`unknown category "${category}"`, "bad_category", `One of: ${CATEGORIES.join(", ")}.`);
                     const event = find(rating.slice(0, split));
                     if (score >= 1 && why.length < 10) throw new EventsError(`${event.id}: a score of ${score} needs a reason of at least 10 characters`, "no_why", "Say what the user gets from this event.");
-                    parsed.push({ event, score, category, why });
+                    if (score >= 1 && about.length < 20 && !event.about) throw new EventsError(`${event.id}: a score of ${score} needs a description of at least 20 characters as the fourth field`, "no_about", "Say in one or two sentences what the event is, from its text.");
+                    parsed.push({ event, score, category, why, about });
                   } catch (error) {
                     if (!(error instanceof EventsError)) throw error;
                     errors.push(`${error.message}${error.hint ? ` (${error.hint})` : ""}`);
@@ -666,11 +701,12 @@ export default async function plugin(bb: BbPluginApi) {
                 }
                 // One reason for several events is a template, not a judgement.
                 const uses = new Map<string, number>();
-                for (const item of parsed) if (item.why) uses.set(item.why.toLowerCase(), (uses.get(item.why.toLowerCase()) ?? 0) + 1);
+                for (const item of parsed) for (const text of [item.why, item.about]) if (text) uses.set(text.toLowerCase(), (uses.get(text.toLowerCase()) ?? 0) + 1);
                 const changed: Event[] = [];
                 for (const item of parsed) {
-                  if (item.why && (uses.get(item.why.toLowerCase()) ?? 0) >= 3) {
-                    errors.push(`${item.event.id}: the reason "${item.why.slice(0, 40)}" repeats for ${uses.get(item.why.toLowerCase())} events (write what this one gives the user)`);
+                  const repeated = [item.why, item.about].find((text) => text && (uses.get(text.toLowerCase()) ?? 0) >= 3);
+                  if (repeated) {
+                    errors.push(`${item.event.id}: the text "${repeated.slice(0, 40)}" repeats for ${uses.get(repeated.toLowerCase())} events (write about this one)`);
                     continue;
                   }
                   changed.push(
@@ -679,6 +715,7 @@ export default async function plugin(bb: BbPluginApi) {
                       score: item.score,
                       category: item.category ? (item.category as Event["category"]) : item.event.category,
                       why: item.why || undefined,
+                      about: item.about || item.event.about,
                       triagedAt: now.toISOString(),
                     }),
                   );
@@ -722,13 +759,13 @@ export default async function plugin(bb: BbPluginApi) {
                 const known = [...events.values()].find((event) => event.key === key || event.url === url || event.alt?.includes(url));
                 const base: Event = known ?? { key, source: "web", id: idFor(key), url, title: options.title!, start: parseWhen(options.start!, options.tz), online: false, state: "none", firstSeen: stamp, lastSeen: stamp };
                 const event = applyOptions({ ...base, lastSeen: stamp }, options, now);
-                if (!known) {
-                  const sig = signature(event);
-                  const twin = [...events.values()].find((item) => signature(item) === sig);
-                  if (twin) return reply(options.json, { duplicateOf: twin.id }, `Already known as ${twin.id}: ${lineOf(viewOf(twin, config, now))}\nChange it with \`bb events edit ${twin.id}\`.`);
-                }
-                save([put(event)]);
-                return reply(options.json, event, `${known ? "Updated" : "Added"} ${lineOf(viewOf(event, config, now))}`);
+                const stored = put(event);
+                // The same event may already be here from a source: then the two become one.
+                const folded = dedupe(now);
+                save([stored, ...folded.changed].filter((item) => events.has(item.key)).map((item) => events.get(item.key)!), folded.removed);
+                const kept = events.get(keptAs.get(stored.key) ?? stored.key) ?? stored;
+                const note = kept.key !== stored.key ? `Already known: folded into ${kept.id}.\n` : folded.removed.length ? `Folded ${folded.removed.length} duplicate(s) into it.\n` : "";
+                return reply(options.json, kept, `${note}${known ? "Updated" : "Added"} ${lineOf(viewOf(kept, config, now))}`);
               }),
             ),
         }),
@@ -792,12 +829,46 @@ export default async function plugin(bb: BbPluginApi) {
             guard(() =>
               serialized(async () => {
                 const removed = splitIds(positionals.ids).map(find);
-                for (const event of removed) {
-                  events.delete(event.key);
-                  keyById.delete(event.id);
-                }
+                for (const event of removed) drop(event);
                 save([], removed);
                 return reply(options.json, removed.map((event) => event.id), removed.map((event) => `Removed ${event.id}: ${event.title}`).join("\n"));
+              }),
+            ),
+        }),
+        merge: cliCommand({
+          summary: "Fold duplicates into one event: bb events merge <keep-id> <duplicate-id>...",
+          positionals: [
+            { name: "keep", description: "The event to keep (its page stays the main link)", required: true },
+            { name: "duplicates", description: "Events that are the same real event", required: true, variadic: true },
+          ],
+          options: json,
+          run: ({ positionals, options }) =>
+            guard(() =>
+              serialized(async () => {
+                let keep = find(positionals.keep);
+                const removed: Event[] = [];
+                for (const id of splitIds(positionals.duplicates)) {
+                  const dup = find(id);
+                  if (dup.key === keep.key) continue;
+                  drop(dup);
+                  keep = put(mergeEvents(keep, dup));
+                  removed.push(dup);
+                }
+                save([keep], removed);
+                return reply(options.json, keep, `Folded ${removed.length} into ${lineOf(viewOf(keep, config, new Date()))}`);
+              }),
+            ),
+        }),
+        dedupe: cliCommand({
+          summary: "Find and fold duplicates now (every fetch does it too); prints what was folded",
+          options: json,
+          run: ({ options }) =>
+            guard(() =>
+              serialized(async () => {
+                const folded = dedupe(new Date());
+                save(folded.changed, folded.removed);
+                const lines = folded.removed.map((event) => `${event.source}: ${event.title} → ${events.get(keptAs.get(event.key) ?? "")?.id ?? "?"}`);
+                return reply(options.json, { folded: folded.removed.length, removed: folded.removed.map((event) => event.key) }, lines.length ? `Folded ${lines.length}:\n${lines.join("\n")}` : "No duplicates.");
               }),
             ),
         }),

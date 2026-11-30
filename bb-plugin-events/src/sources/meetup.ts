@@ -1,5 +1,8 @@
 // Meetup — the public search page carries its results as JSON (Apollo state).
-import { countryCode, type RawEvent } from "../model";
+// Many groups only mirror an event that lives on Luma: such an event names
+// its Luma page, the Luma event is read too, and the two are folded into one.
+import { addDays, countryCode, localDate, lumaLinks, pageKey, type RawEvent } from "../model";
+import { lumaEvent } from "./luma";
 import { clip, type Source, type SourceCtx } from "./types";
 
 type Ref = { __ref: string };
@@ -17,6 +20,9 @@ type MeetupEvent = {
   group?: { name?: string | null } | Ref | null;
   rsvps?: { totalCount?: number | null } | null;
 };
+
+/** Luma originals read in one run. */
+const LUMA_MAX = 20;
 
 /** [location slug, keywords]. An empty keyword is the city's general feed. */
 const SEARCHES: Array<[string, string]> = [
@@ -61,6 +67,7 @@ export function parseMeetup(html: string, searchCity?: string): RawEvent[] {
       price: typeof fee === "number" && fee > 0 ? `${fee} ${event.feeSettings?.currency ?? "EUR"}` : undefined,
       guests: event.rsvps?.totalCount ?? undefined,
       description: clip(event.description?.replace(/[*_#>`]/g, ""), 500),
+      sameAs: lumaLinks(event.description).length ? lumaLinks(event.description) : undefined,
     });
   }
   return out;
@@ -80,6 +87,23 @@ export const meetup: Source = {
         ctx.note(`${location} "${keywords}": ${error instanceof Error ? error.message : String(error)}`);
       }
       await ctx.pause(500);
+    }
+    // The Luma originals of mirrored events, so that the Luma page is the one kept.
+    const wanted = new Map<string, RawEvent>();
+    for (const event of found.values()) for (const link of event.sameAs ?? []) if (!wanted.has(pageKey(link))) wanted.set(pageKey(link), event);
+    let read = 0;
+    for (const [page, mirror] of wanted) {
+      if (read >= LUMA_MAX || ctx.elapsed() > 80_000) break;
+      read++;
+      try {
+        const original = await lumaEvent(ctx, page.split("/").pop() ?? "");
+        const day = localDate(mirror.start, mirror.tz);
+        // A link to some other event of the group is not a mirror.
+        if (original && localDate(original.start, original.tz) >= addDays(day, -1) && localDate(original.start, original.tz) <= addDays(day, 1)) found.set(original.key, original);
+      } catch {
+        ctx.note(`Luma page ${page} did not open`);
+      }
+      await ctx.pause(350);
     }
     return [...found.values()];
   },

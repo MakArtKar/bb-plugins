@@ -1,8 +1,9 @@
 // Luma (luma.com) — the public discover API. Nearby cities are read in full;
 // big German cities only in the AI category; other European hubs only for
-// hackathons; the cities of trips in full for the trip's days.
-import { addDays, countryCode, daysOf, EUROPE, findCity, type RawEvent } from "../model";
-import type { Source, SourceCtx } from "./types";
+// hackathons; the cities of trips in full for the trip's days. The list has
+// no descriptions: the event's own page is read once per event for that.
+import { addDays, autoScore, countryCode, daysOf, EUROPE, findCity, type RawEvent } from "../model";
+import { clip, type Source, type SourceCtx } from "./types";
 
 const API = "https://api.lu.ma/discover/get-paginated-events";
 const PAGE = 50;
@@ -76,6 +77,31 @@ function toEvent(entry: Entry): RawEvent | null {
   };
 }
 
+type Node = { type?: string; text?: string; content?: Node[] };
+
+/** Luma keeps descriptions as a ProseMirror document. */
+function plainText(node: Node | null | undefined): string {
+  if (!node || typeof node !== "object") return "";
+  const inner = (node.content ?? []).map(plainText).join("");
+  const text = (node.text ?? "") + inner;
+  return ["paragraph", "heading", "list_item", "bullet_list", "ordered_list"].includes(node.type ?? "") ? `${text} ` : text;
+}
+
+type Detail = { kind?: string; data?: Omit<Entry, "api_id"> & { description_mirror?: Node | null } };
+
+/** One event by the last part of its address (`luma.com/<slug>`), with its description; null when the page is not an event. */
+export async function lumaEvent(ctx: SourceCtx, slug: string): Promise<RawEvent | null> {
+  const detail = await ctx.json<Detail>(`https://api.lu.ma/url?url=${encodeURIComponent(slug)}`);
+  if (detail.kind !== "event" || !detail.data?.event) return null;
+  const event = toEvent({ ...detail.data, api_id: detail.data.event.api_id });
+  if (!event) return null;
+  return { ...event, description: clip(plainText(detail.data.description_mirror), 700) };
+}
+
+/** Event pages read for descriptions in one run, and how long that may take. */
+const DETAILS_MAX = 110;
+const DETAILS_UNTIL_MS = 75_000;
+
 const at = (name: string) => {
   const city = findCity(name);
   if (!city) throw new Error(`no city ${name}`);
@@ -124,6 +150,27 @@ export const luma: Source = {
         return !event.online && days.from <= to && days.to >= from;
       });
     }
+    // Descriptions: events the feed shows first, then the rest; never twice.
+    const need = [...found.values()].filter((event) => {
+      const stored = ctx.stored(event.key);
+      return !stored?.description && stored?.score !== 0 && autoScore(event) > 0;
+    });
+    need.sort((a, b) => Number((ctx.stored(b.key)?.score ?? 0) > 0) - Number((ctx.stored(a.key)?.score ?? 0) > 0));
+    let opened = 0;
+    let failed = 0;
+    for (const event of need) {
+      if (opened >= DETAILS_MAX || failed >= 4 || ctx.elapsed() > DETAILS_UNTIL_MS) break;
+      opened++;
+      try {
+        const detail = await lumaEvent(ctx, event.url.split("/").pop() ?? "");
+        if (detail?.description) event.description = detail.description;
+      } catch {
+        failed++;
+      }
+      await ctx.pause(350);
+    }
+    if (need.length > opened) ctx.note(`${need.length - opened} events have no description yet; the next run reads them`);
+    if (failed) ctx.note(`${failed} event pages did not open`);
     return [...found.values()];
   },
 };

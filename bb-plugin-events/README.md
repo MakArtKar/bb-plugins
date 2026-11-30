@@ -34,6 +34,37 @@ so the agent searches the web for what they hold.
 To add a source, write `src/sources/<name>.ts` that exports a `Source` and add
 it to `SOURCES` in `src/sources/index.ts`.
 
+## Duplicates
+
+One real event often has several pages. After every fetch `foldDuplicates`
+(`src/model.ts`) folds them into one event:
+
+- a page that names the other page is the same event (a Meetup text with a
+  Luma link; the Meetup source also reads that Luma event, so it is there);
+- otherwise both must be on the same day, in the same city, within 45
+  minutes, with titles that share at least 60% of their words (85% for two
+  listings of one source).
+
+The page of the source that comes first in this order stays the main link:
+Luma, Devpost, MLH, Resident Advisor, Meetup, confs.tech, AI deadlines, web.
+The other pages stay as extra links on the card, and the kept event takes
+what only they knew (venue, text, the user's decision, the score).
+`bb events merge` folds what the rules miss.
+
+## Descriptions
+
+A card shows a short text under the title. It is, in this order: the
+agent's own one or two sentences (`about`, written at triage), the source's
+text cut to 240 characters, or the genres and the club for a club night.
+The Luma list has no texts, so the Luma source opens up to 110 event pages a
+run for events that lack one. The "Описания" switch on the page hides them.
+
+## Links
+
+Event links are `UrlLink`s of the SDK. bb opens them in its own Browser tab
+beside the page when "Open links in the in-app browser" is on in bb's
+settings (desktop app), and in the system browser otherwise.
+
 ## The feed rule
 
 The farther the event, the higher the score it needs (`fitsFeed` in
