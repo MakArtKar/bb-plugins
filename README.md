@@ -19,6 +19,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-whiteboard](bb-plugin-whiteboard) | Opens `.excalidraw` files as editable Excalidraw whiteboards and adds a Whiteboard tab to the thread right panel. Boards are plain files, so agents can draw on them too. |
 | [bb-plugin-modify-inplace](bb-plugin-modify-inplace) | Adds "Modify inplace" to the text-selection menu of agent replies: a small chat with the thread's agent changes the selected fragment in place instead of writing a new message. |
 | [bb-plugin-context-health](bb-plugin-context-health) | Fork of [Context Health](https://github.com/MacHatter1/bb-context-health): a thread panel with context usage, recorded content, and the skills that are available and loaded. The fork also shows skills that Claude Code loads with its Skill tool or a `/skill` command. |
+| [bb-plugin-events](bb-plugin-events) | Events page: a feed of events worth going to (hackathons, conferences, meetups, parties, concerts) near home and in trip cities, collected daily from Luma, Meetup, Devpost and others and scored by an agent, with filters, deadlines and one-click registration. |
 
 ## Install
 
