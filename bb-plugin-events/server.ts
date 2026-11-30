@@ -180,7 +180,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   function put(event: Event): Event {
-    const checked = eventSchema.parse(event);
+    // No `undefined` keys: RPC results and stored rows are plain JSON.
+    const checked = eventSchema.parse(JSON.parse(JSON.stringify(event)));
     events.set(checked.key, checked);
     keyById.set(checked.id, checked.key);
     return checked;
@@ -246,7 +247,7 @@ export default async function plugin(bb: BbPluginApi) {
   function snapshot(): Snapshot {
     const now = new Date();
     const views = upcoming(now);
-    return {
+    const result: Snapshot = {
       today: localDate(now),
       events: views.slice(0, SNAPSHOT_LIMIT).map((view) => ({ ...view, description: view.description?.slice(0, 320) })),
       trips: [...config.trips].sort((a, b) => a.from.localeCompare(b.from)),
@@ -256,6 +257,7 @@ export default async function plugin(bb: BbPluginApi) {
       fetching: fetching !== null,
       untriaged: views.filter(needsTriage).length,
     };
+    return JSON.parse(JSON.stringify(result)) as Snapshot;
   }
 
   /** Worth the agent's time: not rated, not ruled out by the default score, and not handled by a rule. */

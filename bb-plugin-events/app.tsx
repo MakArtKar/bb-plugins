@@ -290,7 +290,7 @@ function EventCard({ view, today, trips, actions, emphasis }: { view: EventView;
               </Button>
               <Button asChild size="sm" variant="outline">
                 <a href={calendarLink(view)} target="_blank" rel="noreferrer">
-                  <Icon name="CalendarPlus" />В календарь
+                  <Icon name="Calendar" />В календарь
                 </a>
               </Button>
               {(view.alt ?? []).map((url) => (
@@ -708,7 +708,7 @@ function EventsPage({ subPath }: PluginNavPanelProps) {
           onClick={() => void rpc.call("refresh", {}).catch(report)}
           aria-label="Собрать события из источников сейчас"
         >
-          <Icon name="RefreshCw" className={cn("size-4", snapshot?.fetching && "animate-spin")} />
+          <Icon name="ArrowReloadHorizontal" className={cn("size-4", snapshot?.fetching && "animate-spin")} />
           Обновить
         </Button>
       </div>
@@ -745,7 +745,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: PANEL_ID,
     title: "Events",
-    icon: "CalendarDays",
+    icon: "Calendar",
     path: PAGE_PATH,
     component: EventsPage,
   });

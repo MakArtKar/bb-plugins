@@ -10,7 +10,7 @@
     "name": "Events",
     "description": "A feed of events worth going to: hackathons, conferences, meetups, parties and concerts near home and in trip cities, collected daily from Luma, Meetup, Devpost and others, with filters, deadlines and one-click registration.",
     "branding": {
-      "icon": "CalendarDays"
+      "icon": "Calendar"
     },
     "server": "./server.ts",
     "app": "./app.tsx",
