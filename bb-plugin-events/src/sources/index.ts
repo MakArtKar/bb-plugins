@@ -25,6 +25,7 @@ type CtxOptions = {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   stored?: (key: string) => { description?: string; score?: number; folded?: boolean } | undefined;
+  lacking?: (source: string) => Array<{ key: string; url: string }>;
 };
 
 /** What one source run (or one single request for a source) works with. */
@@ -67,6 +68,7 @@ function makeCtx(options: CtxOptions, limitMs: number): { ctx: SourceCtx; notes:
     note: (message) => notes.push(message.slice(0, 200)),
     stored: (key) => options.stored?.(key),
     elapsed: () => Date.now() - started,
+    lacking: (source) => options.lacking?.(source) ?? [],
   };
   return { ctx, notes, started };
 }

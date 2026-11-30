@@ -181,6 +181,20 @@ export const luma: Source = {
     need.sort((a, b) => Number((ctx.stored(b.key)?.score ?? 0) > 0) - Number((ctx.stored(a.key)?.score ?? 0) > 0));
     let opened = 0;
     let failed = 0;
+    // First the user's own events that no list shows (a registration made by hand).
+    for (const item of ctx.lacking("luma")) {
+      if (stopped || opened >= DETAILS_MAX || failed >= 4 || ctx.elapsed() > DETAILS_UNTIL_MS) break;
+      if (found.get(item.key)?.description) continue;
+      try {
+        const detail = await lumaEvent(ctx, item.url.split("/").pop() ?? "");
+        if (detail) found.set(detail.key, detail);
+        opened++;
+      } catch (error) {
+        if (isRateLimit(error)) stopped = true;
+        else failed++;
+      }
+      await ctx.pause(DETAIL_PAUSE_MS);
+    }
     for (const event of need) {
       if (stopped || opened >= DETAILS_MAX || failed >= 4 || ctx.elapsed() > DETAILS_UNTIL_MS) break;
       try {

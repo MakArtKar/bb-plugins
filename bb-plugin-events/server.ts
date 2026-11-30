@@ -285,7 +285,10 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** Worth the agent's time: not rated, not ruled out by the default score, and not handled by a rule. */
   function needsTriage(view: EventView): boolean {
-    if (view.score !== undefined || view.state !== "none" || view.eff === 0) return false;
+    if (view.score !== undefined || view.state === "hidden") return false;
+    // What the user saved or registered for always gets a score and a description.
+    if (view.state === "saved" || view.state === "going") return true;
+    if (view.eff === 0) return false;
     if (view.source === "aideadlines") return false;
     if (view.source === "ra") return Boolean(view.tags?.includes("pick") || view.tags?.includes("popular"));
     if (view.tripId || view.zone === "home" || view.zone === "near") return true;
@@ -328,6 +331,12 @@ export default async function plugin(bb: BbPluginApi) {
         stored: (key) => {
           const event = events.get(keptAs.get(key) ?? key);
           return event ? { description: event.description, score: event.score, folded: keptAs.has(key) } : undefined;
+        },
+        lacking: (source) => {
+          const day = localDate(now);
+          return [...events.values()]
+            .filter((event) => event.source === source && !event.description && (event.state === "saved" || event.state === "going") && isUpcoming(event, day))
+            .map((event) => ({ key: event.key, url: event.url }));
         },
       });
       return serialized(async () => {

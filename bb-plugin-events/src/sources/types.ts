@@ -20,6 +20,8 @@ export type SourceCtx = {
   stored(key: string): { description?: string; score?: number; /** A duplicate folded into another event. */ folded?: boolean } | undefined;
   /** Milliseconds since this source started. */
   elapsed(): number;
+  /** Stored events of a source that the user saved or goes to and that still have no description. */
+  lacking(source: string): Array<{ key: string; url: string }>;
 };
 
 export type Source = {
