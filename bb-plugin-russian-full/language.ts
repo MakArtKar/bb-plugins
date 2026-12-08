@@ -15,11 +15,22 @@ function readLocal(): Language | null {
     return value === 'ru' || value === 'en' ? value : null;
   } catch { return null; }
 }
+const SHARED_STORAGE_KEY = 'bb-ui-lang';
+
+function publish(language: Language) {
+  try { globalThis.document?.documentElement?.setAttribute('data-bb-ui-lang', language); } catch { /* no document in tests */ }
+}
+
 function writeLocal(language: Language) {
-  try { globalThis.localStorage?.setItem(STORAGE_KEY, language); } catch { /* private mode: memory only */ }
+  try {
+    globalThis.localStorage?.setItem(STORAGE_KEY, language);
+    globalThis.localStorage?.setItem(SHARED_STORAGE_KEY, language);
+  } catch { /* private mode: memory only */ }
+  publish(language);
 }
 
 let current: Language = readLocal() ?? DEFAULT_LANGUAGE;
+publish(current);
 const listeners = new Set<(source: LanguageSource) => void>();
 
 export const languageStore = {
