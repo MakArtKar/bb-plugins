@@ -39,8 +39,25 @@ Selectors use `data-*` attributes and `aria-keyshortcuts`, never visible text
 or `aria-label`, because a translation plugin rewrites those. A target counts
 only when it is on screen and not covered (a hit test that looks through the
 tour). When no candidate is found within 2.6 seconds the caption is centred
-(docked on a phone) and says where the control is. No step moves on by
-itself: every step waits for Next.
+and says where the control is. No step moves on by itself: every step waits
+for Next.
+
+Caption placement (`lib/placement.ts`):
+
+- Wide screens: beside the target, on the first side that fits (below,
+  above, right, left).
+- Phones (width ≤ 640), screens lower than 560 px (landscape phones), and wide
+  screens where no side fits: full width (max 480 px) above or below the
+  target, whichever side has more room. The caption is capped to that room and
+  its text scrolls, so it does not cover the target or its spotlight. A target
+  taller than half the screen gets a short caption docked to the far edge of
+  the larger side.
+- When neither side has room for a minimal caption (header, two lines,
+  buttons), the target is scrolled to the top or bottom edge, whichever leaves
+  more room.
+- The free area excludes the safe-area insets, `--bb-safe-area-bottom` (the
+  native shell's bottom bar) and the part of the layout viewport the on-screen
+  keyboard hides (`visualViewport`).
 
 Navigation: step 3 opens the new-thread screen, step 12 opens Settings →
 People, and the last steps return to the page the tour started on. Closing

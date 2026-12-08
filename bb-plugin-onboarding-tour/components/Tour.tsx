@@ -12,7 +12,8 @@ import { clickPoint, FakeCursor, pointAt } from "@/lib/cursor";
 import { useCurrentPerson, usePeople } from "@/lib/fork-sdk";
 import { browserEnv, detectLanguage, saveLanguageOverride } from "@/lib/language";
 import { approach, closedHole, dimPath, sameHole, type Hole } from "@/lib/hole";
-import { placeBubble, spotlightRect, type BubblePlacement } from "@/lib/placement";
+import { readInsets } from "@/lib/insets";
+import { placeBubble, roomAround, scrollPlan, settleScroll, spotlightRect, type BubblePlacement } from "@/lib/placement";
 import { buildSteps, SAMPLE_TASK, SELECTORS, selectSteps, type Lang, type StepDef, type StepRoute } from "@/lib/steps";
 import { candidatesFor, isCompactViewport, TOUR_ATTRIBUTE, targetRect, waitForTarget, type Rect, type ResolvedTarget } from "@/lib/targets";
 import { humanDelay, startTyping, type DraftSnapshot, type DraftWriter, type TypingSession } from "@/lib/typing";
@@ -100,6 +101,19 @@ function draftWriter(composer: PluginComposerApi): DraftWriter {
   };
 }
 
+function naturalBubbleSize(bubble: HTMLElement): { width: number; height: number } {
+  const content = bubble.querySelector<HTMLElement>('[data-bbt="content"]');
+  const extra = content ? content.scrollHeight - content.clientHeight : 0;
+  return { width: bubble.offsetWidth, height: bubble.offsetHeight + Math.max(0, extra) };
+}
+
+const MIN_CONTENT_HEIGHT = 48;
+
+function minBubbleHeight(bubble: HTMLElement): number {
+  const content = bubble.querySelector<HTMLElement>('[data-bbt="content"]');
+  return bubble.offsetHeight - (content?.clientHeight ?? 0) + MIN_CONTENT_HEIGHT;
+}
+
 function onComposePage(): boolean {
   return document.querySelector("[data-new-thread-footer], #root-compose-prompt") !== null;
 }
@@ -153,6 +167,7 @@ export function Tour({ pluginId, onClose }: TourProps) {
   const arrowRef = useRef<HTMLDivElement | null>(null);
   const cursorElRef = useRef<HTMLDivElement | null>(null);
   const rippleRef = useRef<HTMLDivElement | null>(null);
+  const insetsRef = useRef<HTMLDivElement | null>(null);
   const nextRef = useRef<HTMLButtonElement | null>(null);
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
@@ -264,10 +279,24 @@ export function Tour({ pluginId, onClose }: TourProps) {
       const target = await waitForTarget(candidates, document, { timeoutMs: candidates.length ? 2600 : 0, signal });
       if (signal.aborted) return;
       if (target) {
-        const rect = target.element.getBoundingClientRect();
-        if (rect.top < 0 || rect.bottom > window.innerHeight) {
-          target.element.scrollIntoView({ block: "center", inline: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
-        }
+        const viewport = { width: window.innerWidth, height: window.innerHeight };
+        const bubble = bubbleRef.current;
+        const insets = readInsets(insetsRef.current, window);
+        const bubbleHeight = bubble ? naturalBubbleSize(bubble).height : 0;
+        const minHeight = bubble ? minBubbleHeight(bubble) : undefined;
+        settleScroll({
+          measure: () => {
+            const rect = targetRect(target, viewport) ?? target.element.getBoundingClientRect();
+            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+          },
+          plan: (rect) => scrollPlan({ target: rect, bubbleHeight, minHeight, viewport, compact: isCompact, insets }),
+          room: (rect) => {
+            const room = roomAround(rect, viewport, insets, 14, 12);
+            return Math.max(room.above, room.below);
+          },
+          scroll: (block) =>
+            target.element.scrollIntoView({ block, inline: "nearest", behavior: block === "center" && !reducedMotion ? "smooth" : "auto" }),
+        });
       }
       targetRef.current = target;
       setFound(target !== null);
@@ -339,6 +368,7 @@ export function Tour({ pluginId, onClose }: TourProps) {
   useLayoutEffect(() => {
     let frame = 0;
     let lastBubble = "";
+    let lastContent: Element | null = null;
     let lastTime = 0;
     let hole: Hole | null = null;
     let lastViewport = { width: 0, height: 0 };
@@ -356,7 +386,10 @@ export function Tour({ pluginId, onClose }: TourProps) {
         radius = parseFloat(getComputedStyle(target.element).borderTopLeftRadius) || 0;
       }
       const bubble = bubbleRef.current;
-      const size = bubble ? { width: bubble.offsetWidth, height: bubble.offsetHeight } : null;
+      const size = bubble ? naturalBubbleSize(bubble) : null;
+      const minHeight = bubble ? minBubbleHeight(bubble) : undefined;
+      const chrome = minHeight === undefined ? 0 : minHeight - MIN_CONTENT_HEIGHT;
+      const insets = readInsets(insetsRef.current, window);
 
       if (isCompact !== compact) setCompact(isCompact);
       const now = performance.now();
@@ -386,14 +419,17 @@ export function Tour({ pluginId, onClose }: TourProps) {
         }
       }
       if (bubble && size) {
-        const placement: BubblePlacement = placeBubble({ target: box, bubble: size, viewport, compact: isCompact, prefer: preferRef.current });
-        const key = `${Math.round(placement.x)},${Math.round(placement.y)},${placement.side},${Math.round(placement.arrow ?? -1)}`;
-        if (key !== lastBubble) {
+        const placement: BubblePlacement = placeBubble({ target: box, bubble: size, viewport, compact: isCompact, insets, minHeight, prefer: preferRef.current });
+        const contentMax = placement.maxHeight === null ? null : Math.max(MIN_CONTENT_HEIGHT, Math.floor(placement.maxHeight - chrome));
+        const key = `${Math.round(placement.x)},${Math.round(placement.y)},${placement.side},${Math.round(placement.arrow ?? -1)},${contentMax ?? -1}`;
+        if (key !== lastBubble || bubble.querySelector('[data-bbt="content"]') !== lastContent) {
           lastBubble = key;
           bubble.dataset.side = placement.side;
-          // A bottom dock sits on the safe-area edge through CSS; only x comes from here.
-          const y = placement.side === "dock-bottom" ? 0 : Math.round(placement.y);
-          bubble.style.transform = `translate3d(${Math.round(placement.x)}px, ${y}px, 0)`;
+          bubble.dataset.layout = isCompact ? "phone" : placement.maxHeight === null ? "float" : "stacked";
+          const content = bubble.querySelector<HTMLElement>('[data-bbt="content"]');
+          lastContent = content;
+          if (content) content.style.maxHeight = contentMax === null ? "" : `${contentMax}px`;
+          bubble.style.transform = `translate3d(${Math.round(placement.x)}px, ${Math.round(placement.y)}px, 0)`;
           const arrow = arrowRef.current;
           if (arrow) {
             arrow.dataset.side = placement.side;
@@ -467,6 +503,7 @@ export function Tour({ pluginId, onClose }: TourProps) {
       </svg>
       <div data-bbt="spot" ref={spotRef} data-empty="true" aria-hidden />
       <div data-bbt="ripple" ref={rippleRef} aria-hidden />
+      <div data-bbt="insets" ref={insetsRef} aria-hidden />
       <div data-bbt="cursor" ref={cursorElRef} data-visible="false" aria-hidden>
         <div data-bbt="cursor-shape">
           <svg width="22" height="24" viewBox="0 0 22 24" aria-hidden>
