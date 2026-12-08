@@ -1,0 +1,36 @@
+import type { Language } from './dom';
+
+/**
+ * The interface language of this window. Starts from this browser's last
+ * choice (default RU); the Bridge then loads the choice saved for the current
+ * person, when bb exposes one.
+ */
+export type LanguageSource = 'user' | 'server' | 'local';
+const STORAGE_KEY = 'bb-plugin-russian-full:language';
+export const DEFAULT_LANGUAGE: Language = 'ru';
+
+function readLocal(): Language | null {
+  try {
+    const value = globalThis.localStorage?.getItem(STORAGE_KEY);
+    return value === 'ru' || value === 'en' ? value : null;
+  } catch { return null; }
+}
+function writeLocal(language: Language) {
+  try { globalThis.localStorage?.setItem(STORAGE_KEY, language); } catch { /* private mode: memory only */ }
+}
+
+let current: Language = readLocal() ?? DEFAULT_LANGUAGE;
+const listeners = new Set<(source: LanguageSource) => void>();
+
+export const languageStore = {
+  get: (): Language => current,
+  subscribe(listener: (source: LanguageSource) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  set(language: Language, source: LanguageSource) {
+    if (language !== 'ru' && language !== 'en') return;
+    writeLocal(language);
+    if (language === current) return;
+    current = language;
+    for (const listener of [...listeners]) listener(source);
+  },
+  toggle() { this.set(current === 'ru' ? 'en' : 'ru', 'user'); },
+};

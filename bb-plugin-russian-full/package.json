@@ -1,0 +1,75 @@
+{
+  "name": "bb-plugin-russian-full",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "Русский (весь интерфейс)",
+    "description": "Переводит весь интерфейс BB на русский: кнопки, меню, вкладки, подсказки, настройки и описания. Кнопка RU/EN в нижней панели сайдбара переключает язык.",
+    "branding": {
+      "icon": "./assets/russian.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.219",
+    "@pierre/diffs": "~1.2.12",
+    "@radix-ui/react-alert-dialog": "^1.2.1",
+    "@radix-ui/react-context-menu": "^2.4.1",
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-dropdown-menu": "^2.2.1",
+    "@radix-ui/react-hover-card": "^1.2.1",
+    "@radix-ui/react-menubar": "^1.2.1",
+    "@radix-ui/react-navigation-menu": "^1.4.1",
+    "@radix-ui/react-popover": "^1.3.1",
+    "@radix-ui/react-select": "^2.4.1",
+    "@radix-ui/react-tooltip": "^1.4.1",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "jsdom": "^29.1.1",
+    "sonner": "^1.7.4",
+    "tailwind-merge": "^3.7.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0",
+    "vaul": "^1.1.2"
+  },
+  "scripts": {
+    "build": "bb plugin build",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "extract": "tsx scripts/extract-strings.ts",
+    "dictionary": "tsx scripts/build-dictionary.ts"
+  },
+  "license": "MIT",
+  "contributors": [
+    {
+      "name": "Vitalli Fotich",
+      "url": "https://github.com/g94590"
+    },
+    {
+      "name": "Artem Makoian",
+      "url": "https://github.com/MakArtKar"
+    }
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MakArtKar/bb-plugins.git",
+    "directory": "bb-plugin-russian-full"
+  }
+}
