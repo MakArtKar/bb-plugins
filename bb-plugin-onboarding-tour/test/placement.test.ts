@@ -30,12 +30,37 @@ describe("placeBubble", () => {
     expect(placement.x).toBeGreaterThanOrEqual(48 + 271);
   });
 
-  it("docks at the bottom on a phone, and at the top when the target is low", () => {
+  it("on a phone goes below a target near the top and above a target near the bottom", () => {
     const phone = { width: 390, height: 844 };
     const high = placeBubble({ target: { x: 12, y: 6, width: 36, height: 36 }, bubble: { width: 366, height: 250 }, viewport: phone, compact: true });
-    expect(high.side).toBe("dock-bottom");
+    expect(high.side).toBe("bottom");
+    expect(high.y).toBeGreaterThanOrEqual(42);
     const low = placeBubble({ target: { x: 16, y: 650, width: 358, height: 130 }, bubble: { width: 366, height: 250 }, viewport: phone, compact: true });
-    expect(low.side).toBe("dock-top");
+    expect(low.side).toBe("top");
+    expect(low.y + 250).toBeLessThanOrEqual(650);
+  });
+
+  it("docks a target taller than half a phone screen to the far edge of the larger side", () => {
+    const phone = { width: 390, height: 844 };
+    const placement = placeBubble({ target: { x: 0, y: 60, width: 390, height: 520 }, bubble: { width: 366, height: 300 }, viewport: phone, compact: true });
+    expect(placement.side).toBe("dock-bottom");
+    expect(placement.maxHeight).toBeLessThan(300);
+    expect(placement.y + Math.min(300, placement.maxHeight!)).toBe(844 - 12);
+  });
+
+  it("keeps clear of safe-area insets and app bars", () => {
+    const phone = { width: 390, height: 844 };
+    const insets = { top: 47, right: 0, bottom: 84, left: 0 };
+    const placement = placeBubble({ target: { x: 12, y: 60, width: 36, height: 36 }, bubble: { width: 366, height: 900 }, viewport: phone, compact: true, insets });
+    expect(placement.y + Math.min(900, placement.maxHeight!)).toBeLessThanOrEqual(844 - 84 - 12);
+    const top = placeBubble({ target: { x: 16, y: 600, width: 358, height: 100 }, bubble: { width: 366, height: 900 }, viewport: phone, compact: true, insets });
+    expect(top.y).toBeGreaterThanOrEqual(47 + 12);
+  });
+
+  it("does not centre the bubble over the target on a short landscape phone", () => {
+    const placement = placeBubble({ target: { x: 300, y: 150, width: 240, height: 60 }, bubble: { width: 344, height: 300 }, viewport: { width: 844, height: 390 }, compact: false });
+    expect(placement.side).not.toBe("center");
+    expect(placement.maxHeight).not.toBeNull();
   });
 });
 

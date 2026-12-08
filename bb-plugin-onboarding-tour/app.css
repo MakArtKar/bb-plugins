@@ -170,19 +170,27 @@ html[class~="dark"] [data-bbt="root"] {
   opacity: 1;
 }
 
-[data-bbt="bubble"][data-side="dock-bottom"],
-[data-bbt="bubble"][data-side="dock-top"] {
-  width: calc(100vw - 24px);
+[data-bbt="bubble"][data-layout="phone"] {
+  width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   max-width: 480px;
 }
 
-[data-bbt="bubble"][data-side="dock-bottom"] {
-  top: auto;
-  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+[data-bbt="bubble"][data-layout="phone"] [data-bbt="content"],
+[data-bbt="bubble"][data-layout="stacked"] [data-bbt="content"] {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-[data-bbt="bubble"][data-side="dock-top"] {
-  top: env(safe-area-inset-top, 0px);
+[data-bbt="insets"] {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) var(--bb-safe-area-bottom, env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
 }
 
 [data-bbt="arrow"] {
