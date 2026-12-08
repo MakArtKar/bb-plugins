@@ -155,6 +155,7 @@ export const rpcContract = defineRpcContract({
     output: z.object({ id: z.string(), threadId: z.string().nullable() }),
   },
   update: { input: z.object({ id: z.string(), patch: appPatch }).strict(), output: ok },
+  startThread: { input: z.object({ id: z.string() }).strict(), output: z.object({ threadId: z.string() }) },
   contactPut: { input: z.object({ id: z.string(), contactId: z.string().optional(), patch: contactPatch }).strict(), output: z.object({ contactId: z.string() }) },
   contactRemove: { input: z.object({ id: z.string(), contactId: z.string() }).strict(), output: ok },
   tgChats: { input: z.object({ query: z.string() }).strict(), output: z.array(z.object({ id: z.number(), title: z.string(), type: z.string() })) },
@@ -451,6 +452,20 @@ export default async function plugin(bb: BbPluginApi) {
     void syncCalendar(id);
     void refreshProgress(app);
     return apps.get(id)!;
+  }
+
+  /** A thread for an application that has none (or a new one), linked to its workflow. */
+  async function startThread(id: string): Promise<string> {
+    const app = find(id);
+    const threadId = await spawnThread(app);
+    await serialized(async () => save({ ...apps.get(id)!, threadId }));
+    if (app.workflowId) await runBb(["workflow-graph", "link", threadId, "-w", app.workflowId]).catch((error) => bb.log.warn(`link workflow: ${String(error)}`));
+    else {
+      const workflowId = await createWorkflow({ ...app, threadId });
+      if (workflowId) await serialized(async () => save({ ...apps.get(id)!, workflowId }));
+    }
+    await ensureTabs(threadId);
+    return threadId;
   }
 
   // --- updates ---------------------------------------------------------------------------------
@@ -968,6 +983,7 @@ export default async function plugin(bb: BbPluginApi) {
         await update(id, patch);
         return { ok: true as const };
       }),
+    startThread: ({ id }) => rpc(async () => ({ threadId: await startThread(id) })),
     contactPut: ({ id, contactId: cid, patch }) => rpc(async () => ({ contactId: (await putContact(id, cid, patch)).id })),
     contactRemove: ({ id, contactId: cid }) =>
       rpc(() =>
@@ -1190,6 +1206,17 @@ export default async function plugin(bb: BbPluginApi) {
                 if (options.workflow) void refreshProgress(app);
               }
               return reply(options.json, app, showText(app));
+            }),
+        }),
+        start: cliCommand({
+          summary: "Start a thread (worktree of the docs repo, job-application skill) for an application that has none",
+          positionals: [{ name: "id", description: "Application id", required: true }],
+          options: { force: { type: "boolean", description: "Start a new thread even when one is linked" } },
+          run: ({ positionals, options }) =>
+            guard(async () => {
+              const app = find(positionals.id);
+              if (app.threadId && !options.force) throw new AppError(`${app.id} already has thread ${app.threadId}`, "has_thread", "Pass --force for a new one.");
+              return { exitCode: 0, stdout: `Started ${await startThread(app.id)} for ${app.id}.` };
             }),
         }),
         plan: cliCommand({

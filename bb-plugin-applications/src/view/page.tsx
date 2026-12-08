@@ -249,7 +249,13 @@ function ApplicationsTable({ snapshot, rpc, report }: { snapshot: Snapshot; rpc:
             </thead>
             <tbody>
               {shown.map((app) => (
-                <Row key={app.id} app={app} onOpen={() => app.threadId && nav.toThread(app.threadId)} onStage={(stage) => void rpc.call("update", { id: app.id, patch: { stage } }).catch(report)} />
+                <Row
+                  key={app.id}
+                  app={app}
+                  onOpen={() => app.threadId && nav.toThread(app.threadId)}
+                  onStart={() => void rpc.call("startThread", { id: app.id }).then((result) => nav.toThread(result.threadId), report)}
+                  onStage={(stage) => void rpc.call("update", { id: app.id, patch: { stage } }).catch(report)}
+                />
               ))}
             </tbody>
           </table>
@@ -259,7 +265,7 @@ function ApplicationsTable({ snapshot, rpc, report }: { snapshot: Snapshot; rpc:
   );
 }
 
-function Row({ app, onOpen, onStage }: { app: ApplicationView; onOpen: () => void; onStage: (stage: Stage) => void }) {
+function Row({ app, onOpen, onStart, onStage }: { app: ApplicationView; onOpen: () => void; onStart: () => void; onStage: (stage: Stage) => void }) {
   return (
     <tr className="border-b border-border/60 align-top hover:bg-state-hover">
       <td className="py-2 pr-3">
@@ -270,13 +276,18 @@ function Row({ app, onOpen, onStage }: { app: ApplicationView; onOpen: () => voi
             {app.location ? ` · ${app.location}` : ""}
           </div>
         </button>
-        {app.url ? (
-          <div>
+        <div className="flex gap-3">
+          {app.url ? (
             <UrlLink href={app.url} className="text-xs text-muted-foreground hover:underline">
               вакансия ↗
             </UrlLink>
-          </div>
-        ) : null}
+          ) : null}
+          {!app.threadId ? (
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground hover:underline" onClick={onStart}>
+              создать тред
+            </button>
+          ) : null}
+        </div>
       </td>
       <td className="py-2 pr-3">
         <label className="inline-flex items-center gap-1.5">
