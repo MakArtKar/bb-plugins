@@ -43,6 +43,7 @@ describe("ids and folders", () => {
     const taken = new Set(["google-student-researcher"]);
     expect(newId("Google", "Student Researcher", (id) => taken.has(id))).toBe("google-student-researcher-2");
     expect(folderFor("x-y", "2026-12-08")).toBe("applications/2026-12_x-y");
+    expect(newId("Apple MLR", "Internship - Machine Learning Research (Paris)", () => false)).toBe("apple-mlr-internship-machine-learning");
   });
 });
 

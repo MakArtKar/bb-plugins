@@ -300,7 +300,11 @@ export function slugify(text: string, max = 40): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return slug.slice(0, max).replace(/-+$/g, "") || "x";
+  if (slug.length <= max) return slug || "x";
+  // Cut at a word boundary so that ids do not end mid-word.
+  const cut = slug.slice(0, max + 1);
+  const at = cut.lastIndexOf("-");
+  return (at > max / 2 ? cut.slice(0, at) : slug.slice(0, max)).replace(/-+$/g, "") || "x";
 }
 
 /** `google-student-researcher`; a suffix `-2`, `-3` … when the id is taken. */
