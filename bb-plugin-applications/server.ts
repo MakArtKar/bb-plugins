@@ -181,7 +181,7 @@ export default async function plugin(bb: BbPluginApi) {
   let config: Config;
   {
     const parsed = configSchema.safeParse(await bb.storage.kv.get<unknown>(CONFIG_KEY));
-    config = parsed.success ? parsed.data : defaultConfig();
+    config = clean(parsed.success ? parsed.data : defaultConfig());
     if (!parsed.success) await bb.storage.kv.set(CONFIG_KEY, config);
   }
   const db = bb.storage.database();
@@ -197,13 +197,13 @@ export default async function plugin(bb: BbPluginApi) {
   const apps = new Map<string, Application>();
   for (const row of db.prepare(`SELECT id, data FROM applications`).all() as Array<{ id: string; data: string }>) {
     const parsed = applicationSchema.safeParse(JSON.parse(row.data));
-    if (parsed.success) apps.set(parsed.data.id, parsed.data);
+    if (parsed.success) apps.set(parsed.data.id, clean(parsed.data));
     else bb.log.warn(`skipping unreadable application ${row.id}: ${parsed.error.issues[0]?.message}`);
   }
   const openings = new Map<string, Opening>();
   for (const row of db.prepare(`SELECT key, data FROM openings`).all() as Array<{ key: string; data: string }>) {
     const parsed = openingSchema.safeParse(JSON.parse(row.data));
-    if (parsed.success) openings.set(parsed.data.key, parsed.data);
+    if (parsed.success) openings.set(parsed.data.key, clean(parsed.data));
   }
 
   let queue: Promise<unknown> = Promise.resolve();
@@ -217,7 +217,7 @@ export default async function plugin(bb: BbPluginApi) {
   const today = () => localDate(now());
 
   function save(app: Application, touch = true): Application {
-    const next = applicationSchema.parse(touch ? { ...app, updatedAt: now().toISOString() } : app);
+    const next = clean(applicationSchema.parse(touch ? { ...app, updatedAt: now().toISOString() } : app));
     apps.set(next.id, next);
     putApp.run(next.id, JSON.stringify(next));
     publish();
@@ -225,7 +225,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
   function saveOpenings(changed: Iterable<Opening>, removed: Iterable<string> = []) {
     db.transaction(() => {
-      for (const opening of changed) {
+      for (const raw of changed) {
+        const opening = clean(raw);
         openings.set(opening.key, opening);
         putOpening.run(opening.key, JSON.stringify(opening));
       }
@@ -237,7 +238,7 @@ export default async function plugin(bb: BbPluginApi) {
     publish();
   }
   async function saveConfig(next: Config) {
-    config = configSchema.parse(next);
+    config = clean(configSchema.parse(next));
     await bb.storage.kv.set(CONFIG_KEY, config);
     publish();
   }
@@ -938,7 +939,7 @@ export default async function plugin(bb: BbPluginApi) {
   // --- RPC ---------------------------------------------------------------------------------------
   const rpc = async <T>(body: () => Promise<T>): Promise<T> => {
     try {
-      return await body();
+      return clean(await body());
     } catch (error) {
       if (error instanceof AppError) throw new Error(`${error.message}${error.hint ? `. ${error.hint}` : ""}`);
       throw error;
@@ -1132,7 +1133,7 @@ export default async function plugin(bb: BbPluginApi) {
                 threadId: options.here ? ctx.threadId : undefined,
                 thread: !options["no-thread"] && !options.here,
               });
-              return reply(options.json, app, `${showText(app)}\n\nCreated. The thread starts with the job-application skill.`);
+              return reply(options.json, app, `${showText(app)}\n\nCreated.${app.threadId && !options.here ? " The thread starts with the job-application skill." : ""}`);
             }),
         }),
         list: cliCommand({
@@ -1485,6 +1486,11 @@ export default async function plugin(bb: BbPluginApi) {
     if (!config.lastCareers) void fetchCareers().catch(() => undefined);
   }, 20_000);
   void dayOf;
+}
+
+/** Drops undefined fields: RPC results and stored rows are plain JSON. */
+function clean<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
 }
 
 function parseChatId(value: string | undefined): number | undefined {
