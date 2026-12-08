@@ -22,9 +22,9 @@ account item in the sidebar footer (tooltip «Обучение») replays the to
 | 2 | Threads and projects | all `[data-sidebar="content"] [data-sidebar="group"]` | `[data-sidebar="content"]`, the sidebar; phone: `button[data-sidebar="trigger"]` |
 | 3 | New thread (cursor clicks, the new-thread screen opens) | `[data-sidebar-header-slot] button[aria-keyshortcuts$="Shift+O"]` | any header-slot button; phone: centred |
 | 4 | Composer (cursor types a sample task) | `[data-app-composer-role="primary"] [data-composer-box]` | the composer shell |
-| 5 | Agent, model, thinking level | `button[aria-keyshortcuts$="Shift+M"]` in the composer | skipped when missing |
-| 6 | Whose agent account works * | `[data-composer-account]` | skipped |
-| 7 | Who sees the thread * | `[data-thread-access-picker]` | skipped |
+| 5 | Agent, model, thinking level | `button[aria-keyshortcuts$="Shift+M"]` in the composer | centred, says where it is |
+| 6 | Whose agent account works * | `[data-composer-account]` | centred |
+| 7 | Who sees the thread * | `[data-thread-access-picker]` | centred |
 | 8 | What happens after sending | the composer | centred |
 | 9 | Working together * | `[data-thread-header-presence]` | `[data-message-author]`, `[data-sidebar-thread-creator]`, centred |
 | 10 | Hide a thread or make it read-only * | `[data-thread-header-access-button]` | `[data-thread-header-access]`, `[data-thread-info-access]`, `[data-sidebar-thread-access]`, centred |
@@ -39,7 +39,8 @@ Selectors use `data-*` attributes and `aria-keyshortcuts`, never visible text
 or `aria-label`, because a translation plugin rewrites those. A target counts
 only when it is on screen and not covered (a hit test that looks through the
 tour). When no candidate is found within 2.6 seconds the caption is centred
-(docked on a phone) and says where the control is; optional steps are skipped.
+(docked on a phone) and says where the control is. No step moves on by
+itself: every step waits for Next.
 
 Navigation: step 3 opens the new-thread screen, step 12 opens Settings →
 People, and the last steps return to the page the tour started on. Closing
@@ -98,6 +99,9 @@ language is English; else Russian. Every tour node has `translate="no"` and
 - Keyboard: → or Enter for next, ← for back, Esc to close.
 - The people hooks (`experimental_usePeople`, `experimental_useCurrentPerson`)
   exist only in the multiplayer bb; elsewhere the people steps are left out.
+- The animated examples show only the current person and made-up people
+  (Маша, Миша, Анна). They never list other real people of the server, so
+  test or pending accounts do not appear in the tour.
 
 ## Build
 

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-onboarding-tour",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "private": true,
   "engines": {
@@ -27,6 +27,8 @@
     "@types/react-dom": "^19.0.0",
     "happy-dom": "^20.0.0",
     "hono": "^4.13.24",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.7.0",
     "vitest": "^3.2.7"
   },

@@ -2,6 +2,7 @@
 // click would do without doing it: no message is sent, nothing is changed.
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
+import { demoCast } from "@/lib/cast";
 import type { TourPerson } from "@/lib/fork-sdk";
 import type { Lang, MockId, Text } from "@/lib/steps";
 import { SAMPLE_TASK } from "@/lib/steps";
@@ -10,7 +11,6 @@ export interface MockProps {
   lang: Lang;
   compact: boolean;
   reducedMotion: boolean;
-  people: readonly TourPerson[];
   me: TourPerson | null;
   /** The real composer could not be used: type the example here instead. */
   typeHere: boolean;
@@ -63,18 +63,6 @@ export function Avatar({ person, size = 20 }: { person: Pick<TourPerson, "id" | 
       {initials(person.displayName)}
     </span>
   );
-}
-
-/** Example people: real ones when bb has them, friendly placeholders otherwise. */
-function cast(lang: Lang, people: readonly TourPerson[], me: TourPerson | null) {
-  const others = people.filter((person) => person.id !== me?.id);
-  const fallback: TourPerson[] = [
-    { id: "x-anna", displayName: lang === "ru" ? "Анна" : "Anna", avatarUrl: null, isOwner: false },
-    { id: "x-misha", displayName: lang === "ru" ? "Миша" : "Mike", avatarUrl: null, isOwner: false },
-  ];
-  const you: TourPerson = me ?? { id: "x-you", displayName: lang === "ru" ? "Вы" : "You", avatarUrl: null, isOwner: false };
-  const friends = [...others, ...fallback].slice(0, 2);
-  return { you, friends };
 }
 
 function firstName(person: TourPerson): string {
@@ -290,8 +278,8 @@ function AccessLater({ lang }: MockProps) {
   );
 }
 
-function Timeline({ lang, people, me }: MockProps) {
-  const { friends } = cast(lang, people, me);
+function Timeline({ lang, me }: MockProps) {
+  const { friends } = demoCast(lang, me);
   const friend = friends[0]!;
   const steps: Array<{ icon: string; label: Text }> = [
     { icon: "FileText", label: { ru: "Читает файлы", en: "Reads files" } },
@@ -333,9 +321,9 @@ function Timeline({ lang, people, me }: MockProps) {
   );
 }
 
-function Together({ lang, people, me }: MockProps) {
-  const { you, friends } = cast(lang, people, me);
-  const viewers = [you, ...friends];
+function Together({ lang, me }: MockProps) {
+  const { you, friends } = demoCast(lang, me);
+  const viewers = [you, ...friends.slice(0, 2)];
   const typist = friends[0]!;
   return (
     <Frame>
@@ -391,8 +379,9 @@ function Panel({ lang }: MockProps) {
   );
 }
 
-function People({ lang, people, me }: MockProps) {
-  const shown = (people.length > 0 ? people : cast(lang, people, me).friends).slice(0, 3);
+function People({ lang, me }: MockProps) {
+  const { friends } = demoCast(lang, me);
+  const shown = (me ? [me, ...friends] : friends).slice(0, 3);
   return (
     <Frame>
       <div data-bbt="list">

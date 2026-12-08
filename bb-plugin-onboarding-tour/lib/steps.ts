@@ -48,8 +48,6 @@ export interface StepDef {
   targets: readonly string[];
   /** Candidates tried first on phone-width screens. */
   compactTargets?: readonly string[];
-  /** Skipped when none of its targets is on screen. */
-  optional?: boolean;
   /** Shown only when bb shows people (multiplayer on, two people or more). */
   needsPeople?: boolean;
   cursor: CursorAction;
@@ -195,11 +193,14 @@ export function buildSteps(pluginId: string): StepDef[] {
       targets: [SELECTORS.modelPicker, SELECTORS.modelPickerAny],
       cursor: "click",
       mock: "models",
-      optional: true,
       title: { ru: "Агент и сила мысли", en: "Agent and thinking level" },
       body: {
         ru: "Здесь выбирают агента и модель (например, Claude Opus) и уровень размышлений: Low — быстро, High — дольше, но тщательнее. Обычно подходит то, что уже выбрано.",
         en: "Here you pick the agent and model (for example Claude Opus) and the thinking level: Low is fast, High is slower but more careful. What is already picked usually works.",
+      },
+      missing: {
+        ru: "Этот выбор — в нижней строке поля ввода.",
+        en: "This choice sits in the bottom row of the message box.",
       },
     },
     {
@@ -208,7 +209,6 @@ export function buildSteps(pluginId: string): StepDef[] {
       targets: [SELECTORS.accountChip],
       cursor: "point",
       mock: "account",
-      optional: true,
       needsPeople: true,
       title: { ru: "Чей аккаунт работает", en: "Whose account does the work" },
       body: {
@@ -222,7 +222,6 @@ export function buildSteps(pluginId: string): StepDef[] {
       targets: [SELECTORS.accessPicker],
       cursor: "click",
       mock: "access",
-      optional: true,
       needsPeople: true,
       title: { ru: "Кто увидит этот тред", en: "Who sees this thread" },
       body: {
@@ -327,7 +326,6 @@ export function buildSteps(pluginId: string): StepDef[] {
       compactTargets: [SELECTORS.sidebarTrigger],
       cursor: "point",
       mock: "language",
-      optional: true,
       title: { ru: "Язык интерфейса", en: "Interface language" },
       body: {
         ru: "Кнопка RU/EN внизу слева переключает язык интерфейса bb.",

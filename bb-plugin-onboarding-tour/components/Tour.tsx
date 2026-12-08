@@ -139,7 +139,6 @@ export function Tour({ pluginId, onClose }: TourProps) {
   const last = index === steps.length - 1;
 
   const startRef = useRef({ threadId: context.threadId, navigated: false });
-  const directionRef = useRef<1 | -1>(1);
   const targetRef = useRef<ResolvedTarget | null>(null);
   const preferRef = useRef<StepDef["prefer"]>(undefined);
   preferRef.current = step.prefer;
@@ -162,7 +161,6 @@ export function Tour({ pluginId, onClose }: TourProps) {
 
   const go = useCallback(
     (delta: 1 | -1) => {
-      directionRef.current = delta;
       setIndex((current) => Math.min(steps.length - 1, Math.max(0, current + delta)));
     },
     [steps.length],
@@ -265,12 +263,6 @@ export function Tour({ pluginId, onClose }: TourProps) {
       const candidates = candidatesFor(step, isCompact);
       const target = await waitForTarget(candidates, document, { timeoutMs: candidates.length ? 2600 : 0, signal });
       if (signal.aborted) return;
-      if (!target && step.optional) {
-        const next = index + directionRef.current;
-        if (next >= 0 && next < steps.length) setIndex(next);
-        else setFound(false);
-        return;
-      }
       if (target) {
         const rect = target.element.getBoundingClientRect();
         if (rect.top < 0 || rect.bottom > window.innerHeight) {
@@ -341,7 +333,7 @@ export function Tour({ pluginId, onClose }: TourProps) {
       typingRef.current = null;
     };
     // `lang` is read when typing starts; switching it mid-step does not restart the step.
-  }, [index, step, steps.length, ensureRoute, reducedMotion]);
+  }, [index, step, ensureRoute, reducedMotion]);
 
   // Follow the target: one frame loop that only writes the tour's own styles.
   useLayoutEffect(() => {
@@ -525,7 +517,7 @@ export function Tour({ pluginId, onClose }: TourProps) {
           {found === false && step.missing && !compact ? <p data-bbt="missing">{step.missing[lang]}</p> : null}
           {foundSelector && step.notes?.[foundSelector] ? <p data-bbt="missing">{step.notes[foundSelector]![lang]}</p> : null}
           {step.mock ? (
-            <Mock id={step.mock} lang={lang} compact={compact} reducedMotion={reducedMotion} people={people.people} me={me} typeHere={typeHere} />
+            <Mock id={step.mock} lang={lang} compact={compact} reducedMotion={reducedMotion} me={me} typeHere={typeHere} />
           ) : null}
         </div>
         <div data-bbt="progress" aria-hidden>
