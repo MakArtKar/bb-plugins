@@ -16,7 +16,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "applications",
     title: "Applications",
-    icon: "Briefcase",
+    icon: "FolderOpen",
     path: PAGE_PATH,
     component: ApplicationsPage,
   });
@@ -25,7 +25,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_tab({
     id: "application",
     title: "Заявка",
-    icon: "Briefcase",
+    icon: "FolderOpen",
     layout: "flush",
     context: { kind: "thread" },
     availability: "action",
@@ -34,7 +34,7 @@ export default definePluginApp((app) => {
   app.slots.experimental_tab({
     id: "referrals",
     title: "Рефералы",
-    icon: "Users",
+    icon: "UserRound",
     layout: "flush",
     context: { kind: "thread" },
     availability: "action",

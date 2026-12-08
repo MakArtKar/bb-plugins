@@ -10,7 +10,7 @@
     "name": "Applications",
     "description": "Job applications: one thread per application with its documents, a plan as a workflow, referral contacts with reply monitoring in Telegram and Gmail, an Applications page with filters and a funnel, deadlines in Google Calendar, a morning Telegram digest and a watch on career pages.",
     "branding": {
-      "icon": "Briefcase"
+      "icon": "FolderOpen"
     },
     "server": "./server.ts",
     "app": "./app.tsx",

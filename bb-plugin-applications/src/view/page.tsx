@@ -271,9 +271,11 @@ function Row({ app, onOpen, onStage }: { app: ApplicationView; onOpen: () => voi
           </div>
         </button>
         {app.url ? (
-          <UrlLink href={app.url} className="text-xs text-muted-foreground hover:underline">
-            вакансия ↗
-          </UrlLink>
+          <div>
+            <UrlLink href={app.url} className="text-xs text-muted-foreground hover:underline">
+              вакансия ↗
+            </UrlLink>
+          </div>
         ) : null}
       </td>
       <td className="py-2 pr-3">
