@@ -82,7 +82,7 @@ const TOKEN_KEY = "google-token";
 const STATE_KEY = "google-oauth-state";
 const TAB_IDS = ["application", "referrals"] as const;
 const TAB_TITLE: Record<(typeof TAB_IDS)[number], string> = { application: "Заявка", referrals: "Рефералы" };
-const CALLBACK_PATH = "google/callback";
+const CALLBACK_PATH = "/google/callback";
 const OPENINGS_KEEP_DAYS = 90;
 
 const docSchema = z.object({ path: z.string(), name: z.string(), size: z.number(), modified: z.string(), dir: z.string() });
@@ -597,7 +597,7 @@ export default async function plugin(bb: BbPluginApi) {
       connected: Boolean(token?.refreshToken),
       email: token?.email,
       envFile,
-      callbackPath: `/api/v1/plugins/${bb.pluginId}/http/${CALLBACK_PATH}`,
+      callbackPath: `/api/v1/plugins/${bb.pluginId}/http${CALLBACK_PATH}`,
       error: googleError,
     };
   }
