@@ -528,7 +528,7 @@ function Settings({ snapshot, rpc, report }: { snapshot: Snapshot; rpc: Rpc; rep
             </li>
           ))}
         </ul>
-        <p className="mt-2 text-xs text-muted-foreground">Нужно одно из слов: {config.keywords.join(", ")}. Отбрасываются: {config.exclude.join(", ")}.</p>
+        <p className="mt-2 text-xs text-muted-foreground">Нужно одно из слов: {config.keywords.join(", ")}; и одна из тем: {config.topics.join(", ") || "любая"}. Отбрасываются: {config.exclude.join(", ")}.</p>
         <p className="mt-1 text-xs text-muted-foreground">Менять: `bb applications source add|remove`, `bb applications config --keywords …`.</p>
       </Section>
       <Section title="Стадии">

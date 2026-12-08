@@ -183,7 +183,9 @@ export const configSchema = z.object({
   sources: z.array(sourceSchema),
   /** A title must contain one of these (case-insensitive) to count as an opening. */
   keywords: z.array(z.string()),
-  /** A title with one of these is dropped. */
+  /** And one of these topic words (empty: no topic check). */
+  topics: z.array(z.string()).default(["research", "researcher", "scientist", "machine learning", "ml", "ai", "aiml", "deep learning", "generative", "diffusion", "llm", "language model", "neural", "computer vision", "nlp", "reinforcement learning"]),
+  /** A title with a word that starts with one of these is dropped. */
   exclude: z.array(z.string()),
   digestHour: z.number().int().min(0).max(23),
   followUpDays: z.number().int().min(1).max(60),
@@ -199,14 +201,15 @@ export function defaultConfig(): Config {
     sources: [
       { kind: "google", slug: "student researcher", company: "Google" },
       { kind: "google", slug: "research intern", company: "Google" },
-      { kind: "apple", slug: "machine learning research internship", company: "Apple" },
+      { kind: "apple", slug: "internship", company: "Apple" },
       { kind: "ashby", slug: "black-forest-labs", company: "Black Forest Labs" },
       { kind: "ashby", slug: "openai", company: "OpenAI" },
       { kind: "ashby", slug: "cohere", company: "Cohere" },
       { kind: "greenhouse", slug: "anthropic", company: "Anthropic" },
     ],
-    keywords: ["intern", "student researcher", "phd", "residency", "resident", "working student", "werkstudent"],
-    exclude: ["sales", "recruit", "marketing", "account", "legal", "finance", "people partner", "retail", "specialist"],
+    keywords: ["intern", "internship", "student researcher", "phd", "residency", "resident", "working student", "werkstudent"],
+    topics: ["research", "researcher", "scientist", "machine learning", "ml", "ai", "aiml", "deep learning", "generative", "diffusion", "llm", "language model", "neural", "computer vision", "nlp", "reinforcement learning"],
+    exclude: ["sales", "recruit", "marketing", "account", "legal", "finance", "people", "retail", "specialist", "hardware", "business", "analytics", "product", "ux", "design", "mechanical", "manufacturing", "supply chain", "customer"],
     digestHour: 9,
     followUpDays: 5,
     staleDays: 4,
@@ -496,10 +499,26 @@ export function funnelOf(apps: readonly Application[]): Funnel {
 
 // --- openings ---------------------------------------------------------------------------
 
-export function titleMatches(title: string, config: Pick<Config, "keywords" | "exclude">): boolean {
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const BOUNDARY = "(?:^|[^\\p{L}\\p{N}])";
+const END = "(?=$|[^\\p{L}\\p{N}])";
+/** `word` as a whole word, with the given optional ending. */
+const wordRe = (word: string, ending: string) => new RegExp(`${BOUNDARY}${escapeRe(word.trim().toLowerCase())}${ending}${END}`, "u");
+
+/**
+ * A posting counts when its title has a keyword (whole word: "intern" matches
+ * "Intern" and "Internship", not "International"), a topic word when topics
+ * are set, and no word that starts with an excluded one.
+ */
+export function titleMatches(title: string, config: Pick<Config, "keywords" | "exclude"> & { topics?: string[] }): boolean {
   const lower = title.toLowerCase();
-  if (config.exclude.some((word) => word && lower.includes(word.toLowerCase()))) return false;
-  return config.keywords.length === 0 || config.keywords.some((word) => word && lower.includes(word.toLowerCase()));
+  const words = (list: readonly string[] | undefined) => (list ?? []).filter((word) => word.trim());
+  if (words(config.exclude).some((word) => new RegExp(`${BOUNDARY}${escapeRe(word.trim().toLowerCase())}`, "u").test(lower))) return false;
+  const keywords = words(config.keywords);
+  if (keywords.length && !keywords.some((word) => wordRe(word, "(?:s|ship|ships)?").test(lower))) return false;
+  const topics = words(config.topics);
+  if (topics.length && !topics.some((word) => wordRe(word, "s?").test(lower))) return false;
+  return true;
 }
 
 // --- digest -------------------------------------------------------------------------------

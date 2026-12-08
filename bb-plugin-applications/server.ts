@@ -844,7 +844,10 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const added = changed.filter((opening) => opening.firstSeen === stamp).length;
       const cutoff = Date.now() - OPENINGS_KEEP_DAYS * 86_400_000;
-      const removed = [...openings.values()].filter((opening) => opening.state !== "applied" && Date.parse(opening.lastSeen) < cutoff).map((opening) => opening.key);
+      // Old postings, and postings that no longer match the keywords, go.
+      const removed = [...openings.values()]
+        .filter((opening) => opening.state !== "applied" && (Date.parse(opening.lastSeen) < cutoff || !titleMatches(opening.title, config)))
+        .map((opening) => opening.key);
       saveOpenings(changed, removed);
       await saveConfig({ ...config, lastCareers: { at: stamp, found, added, errors } });
       return { found, added, errors };
@@ -1405,7 +1408,8 @@ export default async function plugin(bb: BbPluginApi) {
           summary: "Show or change the settings of the watch and the digest",
           options: {
             keywords: { type: "string", description: "Comma-separated words; a posting title needs one of them" },
-            exclude: { type: "string", description: "Comma-separated words that drop a posting" },
+            exclude: { type: "string", description: "Comma-separated words that drop a posting (a title word starting with one)" },
+            topics: { type: "string", description: "Comma-separated topic words; a posting title needs one of them too ('' turns the check off)" },
             "digest-hour": { type: "integer", min: 0, max: 23, description: "Hour of the morning digest, Berlin time" },
             "follow-up-days": { type: "integer", min: 1, max: 60, description: "Days without a reply before the digest says to remind" },
             "stale-days": { type: "integer", min: 1, max: 60, description: "Days without changes before an application counts as stalled" },
@@ -1414,11 +1418,12 @@ export default async function plugin(bb: BbPluginApi) {
           run: ({ options }) =>
             guard(async () => {
               const split = (value: string) => value.split(",").map((word) => word.trim()).filter(Boolean);
-              if (options.keywords !== undefined || options.exclude !== undefined || options["digest-hour"] !== undefined || options["follow-up-days"] !== undefined || options["stale-days"] !== undefined) {
+              if (options.keywords !== undefined || options.exclude !== undefined || options.topics !== undefined || options["digest-hour"] !== undefined || options["follow-up-days"] !== undefined || options["stale-days"] !== undefined) {
                 await saveConfig({
                   ...config,
                   keywords: options.keywords !== undefined ? split(options.keywords) : config.keywords,
                   exclude: options.exclude !== undefined ? split(options.exclude) : config.exclude,
+                  topics: options.topics !== undefined ? split(options.topics) : config.topics,
                   digestHour: options["digest-hour"] ?? config.digestHour,
                   followUpDays: options["follow-up-days"] ?? config.followUpDays,
                   staleDays: options["stale-days"] ?? config.staleDays,
@@ -1428,6 +1433,7 @@ export default async function plugin(bb: BbPluginApi) {
               const text = [
                 `digest: ${config.digestHour}:00 Berlin · follow-up after ${config.followUpDays} days · stalled after ${config.staleDays} days`,
                 `keywords: ${config.keywords.join(", ")}`,
+                `topics: ${config.topics.join(", ") || "(no topic check)"}`,
                 `exclude: ${config.exclude.join(", ")}`,
                 "sources:",
                 ...config.sources.map((source) => `  ${sourceKey(source)}  (${source.company})`),

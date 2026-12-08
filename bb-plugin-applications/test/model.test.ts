@@ -137,9 +137,14 @@ describe("digest", () => {
 
 describe("openings", () => {
   it("keeps titles with a keyword and drops excluded ones", () => {
-    const config = { keywords: ["intern", "student researcher"], exclude: ["recruit"] };
+    const config = { keywords: ["intern", "student researcher"], exclude: ["recruit", "hardware"], topics: ["research", "researcher", "machine learning", "ml"] };
     expect(titleMatches("Research Intern, Diffusion", config)).toBe(true);
-    expect(titleMatches("University Recruiting Intern", config)).toBe(false);
+    expect(titleMatches("Internship -  Machine Learning Research (generative models)", config)).toBe(true);
+    expect(titleMatches("Student Researcher, PhD, Winter-Summer 2027", config)).toBe(true);
+    expect(titleMatches("University Recruiting Intern, Research", config)).toBe(false);
+    expect(titleMatches("Hardware Engineering Intern, ML", config)).toBe(false);
+    expect(titleMatches("Applied AI Engineer, International", config)).toBe(false);
+    expect(titleMatches("Software Engineering Intern, Summer 2027", config)).toBe(false);
     expect(titleMatches("Staff Engineer", config)).toBe(false);
   });
   it("parses the Google careers page", () => {
