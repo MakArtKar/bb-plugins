@@ -20,6 +20,7 @@ My plugins for [bb](https://getbb.app). Each directory is one plugin.
 | [bb-plugin-modify-inplace](bb-plugin-modify-inplace) | Adds "Modify inplace" to the text-selection menu of agent replies: a small chat with the thread's agent changes the selected fragment in place instead of writing a new message. |
 | [bb-plugin-context-health](bb-plugin-context-health) | Fork of [Context Health](https://github.com/MacHatter1/bb-context-health): a thread panel with context usage, recorded content, and the skills that are available and loaded. The fork also shows skills that Claude Code loads with its Skill tool or a `/skill` command. |
 | [bb-plugin-events](bb-plugin-events) | Events page: a feed of events worth going to (hackathons, conferences, meetups, parties, concerts) near home and in trip cities, collected daily from Luma, Meetup, Devpost and others and scored by an agent, with filters, deadlines and one-click registration. |
+| [bb-plugin-applications](bb-plugin-applications) | Job applications: one thread per application with its documents (Markdown comments to the thread), a plan as a workflow, referral contacts with reply monitoring in Telegram and Gmail, an Applications page with filters and a funnel, deadlines in Google Calendar, a morning Telegram digest and a watch on career pages. |
 
 ## Install
 
