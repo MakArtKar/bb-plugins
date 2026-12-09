@@ -17,9 +17,9 @@
 // server.ts publishes "applications-changed" after every write.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { readSource, sourceKey } from "./src/careers";
@@ -657,6 +657,46 @@ export default async function plugin(bb: BbPluginApi) {
         return page("Google не подключён", String(cause instanceof Error ? cause.message : cause));
       }
     },
+    { auth: "none" },
+  );
+
+  // The OAuth client arrives from a bb page of the same origin (auth "local",
+  // JSON only) and goes straight into the dotenv file; it is never logged.
+  bb.http.route(
+    "POST",
+    "/google/client",
+    async (context) => {
+      const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+      const body = (await context.req.json().catch(() => null)) as { clientId?: unknown; clientSecret?: unknown } | null;
+      const clientId = typeof body?.clientId === "string" ? body.clientId.trim() : "";
+      const clientSecret = typeof body?.clientSecret === "string" ? body.clientSecret.trim() : "";
+      if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId) || !/^[\w-]{10,}$/.test(clientSecret)) return json(400, { ok: false, error: "not a Google OAuth client id and secret" });
+      const file = envFilePath((await settings.get()).googleEnvFile);
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      let kept: string[] = [];
+      try {
+        kept = readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !/^\s*(export\s+)?GOOGLE_CLIENT_(ID|SECRET)\s*=/.test(line));
+      } catch {
+        kept = [];
+      }
+      writeFileSync(file, [...kept, `GOOGLE_CLIENT_ID=${clientId}`, `GOOGLE_CLIENT_SECRET=${clientSecret}`, ""].join("\n"), { mode: 0o600 });
+      chmodSync(file, 0o600);
+      publish();
+      return json(200, { ok: true });
+    },
+    { auth: "local" },
+  );
+
+  // Public pages the OAuth consent screen links to.
+  bb.http.route("GET", "/about", () => page("bb applications", "A personal plugin of a bb workspace that tracks the owner's job applications: deadlines in Google Calendar, replies in Gmail. It is used only by the owner of this workspace."), { auth: "none" });
+  bb.http.route(
+    "GET",
+    "/privacy",
+    () =>
+      page(
+        "bb applications — privacy",
+        "The plugin runs on the owner's own bb server and is used only by the owner. It reads message metadata in the owner's Gmail to notice replies about job applications, creates drafts the owner sends by hand, and writes application deadlines and interviews to the owner's Google Calendar. Data stays on the owner's server and is not shared with anyone. Access can be revoked at any time at myaccount.google.com/permissions.",
+      ),
     { auth: "none" },
   );
 
