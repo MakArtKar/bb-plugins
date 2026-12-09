@@ -779,5 +779,12 @@
  "Your {dashboardHost} account has reached its device limit. Revoke a device you no longer use in the dashboard to pair this phone.": "Ваш аккаунт {dashboardHost} достиг лимита устройств. Отзовите ненужное устройство в панели управления, чтобы подключить этот телефон.",
  "Your messages here run on {name}'s {provider} subscription: {name} started this thread. Threads you start use yours.": "Ваши сообщения здесь используют подписку {provider} участника {name} — автора этого треда. В тредах, которые начинаете вы, используется ваша.",
  "Your plugin data is snapshotted first — if {toVersion} fails to start, bb restores {fromVersion} and its data automatically.": "Сначала создаётся снимок данных плагина — если {toVersion} не запустится, bb автоматически восстановит {fromVersion} и её данные.",
- "Your threads, settings and plugin data move to {targetName}. Every machine and app switches over when it's done, and the current server machine keeps running as a regular machine.": "Треды, настройки и данные плагинов переедут на {targetName}. Когда перенос завершится, все машины и приложения переключатся на новый сервер, а текущая машина сервера продолжит работать как обычная машина."
+ "Your threads, settings and plugin data move to {targetName}. Every machine and app switches over when it's done, and the current server machine keeps running as a regular machine.": "Треды, настройки и данные плагинов переедут на {targetName}. Когда перенос завершится, все машины и приложения переключатся на новый сервер, а текущая машина сервера продолжит работать как обычная машина.",
+ "The agent asks for: {label}": "Агент просит: {label}",
+ "Only {owner} can answer this: it goes into their browser.": "Ответить может только {owner}: это вводится в его браузер.",
+ "The agent types this straight into {site} in your browser. It never sees it, and the chat does not keep it.": "Агент введёт это прямо на {site} в вашем браузере. Сам он значение не увидит, и чат его не сохранит.",
+ "The agent is waiting for {label}": "Агент ждёт: {label}",
+ "{label} was typed into {site}": "{label}: введено на {site}",
+ "{label} was typed into the page": "{label}: введено на странице",
+ "{label} has been entered": "{label}: введено"
 }
