@@ -1,4 +1,0 @@
-/* The original block stays in the DOM for React; its rendered copy follows it. */
-[data-bb-chat-math-source] {
-  display: none !important;
-}

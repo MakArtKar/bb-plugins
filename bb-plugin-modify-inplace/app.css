@@ -1,4 +1,0 @@
-/* The original message stays in the DOM for React; its edited text follows it. */
-[data-bb-modify-inplace-hidden] {
-  display: none !important;
-}
