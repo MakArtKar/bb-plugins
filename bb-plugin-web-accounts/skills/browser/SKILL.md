@@ -21,14 +21,21 @@ use and suggest they star it on the Аккаунты page.
 
 ## Work on a site
 
-1. `web-accounts open <profile> <url>`. If it says the profile is already open,
-   another thread may be using it: work in your own tab and leave the others alone.
-2. `web-accounts run <profile> <command>`: `snapshot` gives refs such as `e15`, then
-   `click e15`, `fill e5 "text" --submit`, `goto <url>`, `find "text"`,
-   `screenshot --filename=shot.png`. Full list: `web-accounts run-help`.
-   Take a new snapshot after the page changes.
-3. `web-accounts close <profile>` when finished, unless another thread was using
-   it. It also closes after two idle hours. Sign-ins are kept.
+1. `web-accounts open <profile> <url>` gives you your own tab in the profile's
+   Chrome. Other agents may work in the same profile at the same time, each in its
+   own tab: never `tab-select` or `tab-close` a tab you did not open. `open` again
+   from the same thread navigates your tab.
+2. `web-accounts run <profile> <command>` acts in your tab: `snapshot` gives refs
+   such as `e15`, then `click e15`, `fill e5 "text" --submit`, `goto <url>`,
+   `find "text"`, `screenshot --filename=shot.png`. Full list:
+   `web-accounts run-help`. Take a new snapshot after the page changes.
+3. `web-accounts close <profile>` when finished. It closes your tab, and Chrome too
+   when no other agent is in it. `close --all` closes the browser for every agent:
+   only when the user asks. A tab unused for two hours is let go. Sign-ins are kept.
+
+One bb thread is one agent. To run several browser tasks in parallel yourself, for
+example in subagents, give each its own tab with a distinct name on every command
+of that task: `WEB_ACCOUNTS_AGENT=$BB_THREAD_ID-1 web-accounts open ...`.
 
 If the site is signed out but uses Google, click its "Sign in with Google" button
 and pick the profile's account. If Google itself asks for a password, a code or a
@@ -58,7 +65,7 @@ bb secret request GITHUB_PASSWORD --purpose "Sign in to GitHub" \
 web-accounts site add github.com <profile> --via password --login <username> --secret GITHUB_PASSWORD
 ```
 
-Close and reopen the profile to load a new secret. To enter it, fill with the
+Close your tab and `open` it again to load a new secret. To enter it, fill with the
 variable name: `web-accounts run <profile> fill e7 GITHUB_PASSWORD --submit`. First
 check that the page's address is the site the secret belongs to.
 

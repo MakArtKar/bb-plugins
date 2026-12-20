@@ -17,6 +17,11 @@ a `0600` Unix socket; the plugin relays it over a WebSocket that admits only dev
 this bb, and the page shows it with noVNC. Agents drive the same Chrome through a pipe, never a
 debugging port.
 
+Several agents can work in one profile at once. One Playwright session launches Chrome and only
+keeps it open; each agent (bb thread, or `WEB_ACCOUNTS_AGENT`) attaches its own session over a
+socket in Playwright's `0700` directory and works in its own tab. Chrome closes when the last
+agent closes its tab, after two idle hours, or when the user closes it on the page.
+
 Data lives in `~/.local/share/web-accounts`: profiles, `accounts.json` (profiles, sites, default),
 `secrets.env` for site passwords (written by `bb secret request`), and the Playwright CLI runtime.
 

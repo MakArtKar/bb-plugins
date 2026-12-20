@@ -12,6 +12,12 @@ process.umask(0o077);
 const ROOT = process.env.WEB_ACCOUNTS_HOME || path.join(os.homedir(), ".local/share/web-accounts");
 const DISPLAY_NUM = Number(process.env.WEB_ACCOUNTS_DISPLAY || 57);
 const IDLE_MS = 2 * 60 * 60 * 1000;
+// Each agent works in its own Playwright session attached to the profile's Chrome, with its own tab.
+// An agent is a bb thread; parallel helpers inside one thread set WEB_ACCOUNTS_AGENT to tell themselves apart.
+const AGENT = (process.env.WEB_ACCOUNTS_AGENT || process.env.BB_THREAD_ID || "terminal").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
+const sessionOf = (name) => `${name}--${AGENT}`;
+// The session that launched Chrome closes it after IDLE_MS without commands; agents' commands touch it this often.
+const KEEP_ALIVE_MS = 10 * 60 * 1000;
 // Chrome draws at twice the pixels so it looks sharp on Retina screens; the bb page shows the screen at half size.
 // Keep in sync with SCALE in the web-accounts plugin.
 const SCALE = 2;
@@ -126,15 +132,50 @@ async function startDisplay() {
 
 const WHERE = "The user sees it in bb: sidebar → Аккаунты (/plugins/web-accounts/accounts).";
 
-function playwright(name, args, { capture = false } = {}) {
+/** Runs Playwright CLI in a session of the profile (by default the one that launched Chrome). */
+function pw(name, args, { session = name } = {}) {
   const cwd = p("work", name);
   fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const env = { ...displayEnv(), PLAYWRIGHT_MCP_SECRETS_FILE: SECRETS };
-  const result = spawnSync(PLAYWRIGHT, [`-s=${name}`, ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(PLAYWRIGHT, [`-s=${session}`, ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (result.error) fail(`Playwright CLI did not run: ${result.error.message}`);
   const absolute = (text) => text.replaceAll("](.playwright-cli/", `](${cwd}/.playwright-cli/`);
-  if (!capture || result.status !== 0) { process.stdout.write(absolute(result.stdout)); process.stderr.write(absolute(result.stderr)); }
-  return result.status ?? 1;
+  return { status: result.status ?? 1, stdout: absolute(result.stdout), stderr: absolute(result.stderr) };
+}
+const show = (result) => { process.stdout.write(result.stdout); process.stderr.write(result.stderr); return result.status; };
+/** Prints the output only when the command fails. */
+const quiet = (result) => (result.status === 0 ? 0 : show(result));
+
+/** Agent sessions attached to the profile's Chrome. */
+function agentsIn(name, browsers = sessionsList()) {
+  return browsers.filter((entry) => entry.attached && entry.status === "open" && entry.name.startsWith(`${name}--`)).map((entry) => entry.name);
+}
+function sessionsList() {
+  const result = spawnSync(PLAYWRIGHT, ["list", "--json"], { cwd: ROOT, env: displayEnv(), encoding: "utf8" });
+  try { return JSON.parse(result.stdout).browsers ?? []; } catch { return []; }
+}
+
+/** Resets the idle timer of the session that owns Chrome, so it stays open while agents work. */
+function keepAlive(name, force = false) {
+  const stamp = p("work", name, ".alive");
+  let last = 0;
+  try { last = fs.statSync(stamp).mtimeMs; } catch { /* never */ }
+  if (!force && Date.now() - last < KEEP_ALIVE_MS) return;
+  pw(name, ["tab-list"]);
+  fs.writeFileSync(stamp, "");
+}
+
+/** Opening and closing a profile by two agents at once would launch or close Chrome twice. */
+async function withLock(name, work) {
+  const file = p("work", `${name}.lock`);
+  for (const end = Date.now() + 60_000; ;) {
+    try { fs.writeFileSync(file, String(process.pid), { flag: "wx" }); break; } catch (error) { if (error.code !== "EEXIST") throw error; }
+    const holder = Number(fs.readFileSync(file, "utf8"));
+    if (!holder || !cmdline(holder)) { fs.rmSync(file, { force: true }); continue; }
+    if (Date.now() > end) fail(`Another agent is opening or closing "${name}"; try again`);
+    await sleep(200);
+  }
+  try { return await work(); } finally { fs.rmSync(file, { force: true }); }
 }
 
 // Drops the tabs Chrome would reopen; session cookies are stored separately and stay.
@@ -147,7 +188,7 @@ const forgetTabs = (dir) => {
 async function closeProfile(name, dir) {
   const chrome = chromeOf(dir);
   if (!chrome) return false;
-  if (chrome.mode === "agent") playwright(name, ["close"], { capture: true });
+  if (chrome.mode === "agent") quiet(pw(name, ["close"])); // the agents' sessions end with it
   else process.kill(chrome.pid, "SIGTERM"); // Chrome saves cookies on SIGTERM
   await until(() => !chromeOf(dir), 15_000, `Chrome for "${name}" (pid ${chrome.pid}) is still closing; try again`);
   return true;
@@ -165,14 +206,16 @@ const commands = {
   list([format]) {
     const data = load();
     const names = Object.keys(data.profiles);
+    const modes = Object.fromEntries(names.map((name) => [name, chromeOf(p("profiles", name))?.mode ?? "closed"]));
+    const browsers = Object.values(modes).includes("agent") ? sessionsList() : [];
+    const agents = (name) => (modes[name] === "agent" ? agentsIn(name, browsers).length : 0);
     if (format === "--json") return console.log(JSON.stringify(names.map((name) => ({ name, google: data.profiles[name].google ?? null, default: name === data.default,
-      state: chromeOf(p("profiles", name))?.mode ?? "closed",
+      state: modes[name], agents: agents(name),
       sites: Object.entries(data.sites).flatMap(([domain, entries]) => entries.filter((entry) => entry.profile === name).map((entry) => ({ domain, label: entry.label ?? null }))) }))));
     if (!names.length) return console.log('No profiles yet. Create one: web-accounts add <name> --google <email>');
     for (const name of names) {
       const { google, note } = data.profiles[name];
-      const chrome = chromeOf(p("profiles", name));
-      const state = !chrome ? "closed" : chrome.mode === "agent" ? "open for agents" : "sign-in window open";
+      const state = modes[name] === "closed" ? "closed" : modes[name] === "agent" ? `open for agents: ${agents(name)}` : "sign-in window open";
       console.log(`${name}${name === data.default ? " (default)" : ""}  [${state}]${google ? `  google=${google}` : ""}${note ? `  ${note}` : ""}`);
       for (const [domain, entries] of Object.entries(data.sites))
         for (const entry of entries) if (entry.profile === name) console.log(`  ${domain}  ${describe(entry)}`);
@@ -208,16 +251,30 @@ const commands = {
   },
   async open([name, url]) {
     const dir = profileDir(name);
-    const chrome = chromeOf(dir);
-    if (chrome?.mode === "login") fail(`The sign-in window for "${name}" is open. When the user is done: web-accounts close ${name}`);
-    if (chrome) { console.log(`"${name}" is already open; another thread may be using it. Work in your own tab (tab-new).`); return url ? playwright(name, ["tab-new", url]) : 0; }
-    await startDisplay();
-    forgetTabs(dir);
-    const config = p("work", `${name}.config.json`);
-    fs.writeFileSync(config, JSON.stringify({ browser: { browserName: "chromium", userDataDir: dir,
-      launchOptions: { channel: "chrome", headless: false, chromiumSandbox: true, args: ["--start-maximized", ...LOOK] },
-      contextOptions: { viewport: null } } }), { mode: 0o600 });
-    return playwright(name, ["open", ...(url ? [url] : []), "--headed", "--persistent", `--profile=${dir}`, `--config=${config}`, `--idle-timeout=${IDLE_MS}`]);
+    return withLock(name, async () => {
+      const chrome = chromeOf(dir), mine = sessionOf(name);
+      if (chrome?.mode === "login") fail(`The sign-in window for "${name}" is open. When the user is done: web-accounts close ${name}`);
+      const others = chrome ? agentsIn(name).filter((session) => session !== mine) : [];
+      if (chrome && agentsIn(name).includes(mine)) {
+        console.log(`"${name}" is already open for you.`);
+        return url ? show(pw(name, ["goto", url], { session: mine })) : 0;
+      }
+      if (!chrome) {
+        await startDisplay();
+        forgetTabs(dir);
+        const config = p("work", `${name}.config.json`);
+        fs.writeFileSync(config, JSON.stringify({ browser: { browserName: "chromium", userDataDir: dir,
+          launchOptions: { channel: "chrome", headless: false, chromiumSandbox: true, args: ["--start-maximized", ...LOOK] },
+          contextOptions: { viewport: null } } }), { mode: 0o600 });
+        // This session owns Chrome; agents never use it directly, so one agent leaving does not close the browser for the others.
+        if (quiet(pw(name, ["open", "--headed", "--persistent", `--profile=${dir}`, `--config=${config}`, `--idle-timeout=${IDLE_MS}`]))) return 1;
+      } else keepAlive(name, true);
+      if (quiet(pw(name, ["attach", name, `--idle-timeout=${IDLE_MS}`], { session: mine }))) return 1;
+      // A new Chrome has one blank tab, and it becomes this agent's tab; otherwise the agent gets a new one.
+      const status = show(pw(name, chrome ? ["tab-new", ...(url ? [url] : [])] : url ? ["goto", url] : ["snapshot"], { session: mine }));
+      if (others.length) console.log(`\n${others.length} other agent(s) work in "${name}" too. This tab is yours: do not switch to or close the other tabs.`);
+      return status;
+    });
   },
   run([name, command, ...args]) {
     const dir = profileDir(name);
@@ -225,7 +282,11 @@ const commands = {
     if (BLOCKED.has(command) || command.startsWith("-")) fail(`"${command}" is not available here: it would replace the session or print its cookies`);
     if (args.some((arg) => /^(-s|--session)(=|$)/.test(arg))) fail("The profile name already selects the session");
     if (chromeOf(dir)?.mode !== "agent") fail(`"${name}" is not open. Run first: web-accounts open ${name} <url>`);
-    return playwright(name, [command, ...args.map((arg) => arg.replace(/^--(filename|path)=(?!\/)(.+)$/s, (_, key, file) => `--${key}=${path.resolve(file)}`))]);
+    const result = pw(name, [command, ...args.map((arg) => arg.replace(/^--(filename|path)=(?!\/)(.+)$/s, (_, key, file) => `--${key}=${path.resolve(file)}`))], { session: sessionOf(name) });
+    if (result.status !== 0 && /is not open, please run open first/.test(result.stdout + result.stderr))
+      fail(`You have no tab in "${name}" yet, or it was unused for ${IDLE_MS / 3_600_000} hours. Run: web-accounts open ${name} [url]`);
+    keepAlive(name);
+    return show(result);
   },
   "run-help"() { return spawnSync(PLAYWRIGHT, ["--help"], { stdio: "inherit" }).status ?? 1; },
   async remove(argv) {
@@ -254,8 +315,24 @@ const commands = {
     save({ ...data, default: name });
     console.log(`"${name}" is now the default profile.`);
   },
-  async close([name]) {
-    console.log(await closeProfile(name, profileDir(name)) ? `Closed "${name}"; its sign-ins are saved.` : `"${name}" was not open.`);
+  async close(argv) {
+    const { flags, rest: [name] } = parse(argv);
+    const dir = profileDir(name);
+    return withLock(name, async () => {
+      const chrome = chromeOf(dir), mine = sessionOf(name);
+      if (!chrome) return console.log(`"${name}" was not open.`);
+      const others = chrome.mode === "agent" && flags.all !== true ? agentsIn(name).filter((session) => session !== mine) : [];
+      if (!others.length) {
+        await closeProfile(name, dir);
+        return console.log(`Closed "${name}"; its sign-ins are saved.`);
+      }
+      // Other agents still work here: close only this agent's tab and leave Chrome open.
+      if (agentsIn(name).includes(mine)) {
+        quiet(pw(name, ["tab-close"], { session: mine }));
+        quiet(pw(name, ["detach"], { session: mine }));
+      }
+      console.log(`Closed your tab in "${name}". ${others.length} other agent(s) still work there, so Chrome stays open.`);
+    });
   },
   find([site]) {
     const domain = domainOf(site), { sites } = load();
@@ -300,9 +377,9 @@ const HELP = `web-accounts: signed-in Chrome profiles for agents
   find <site>                              which profiles have an account on a site (exit 3: none)
   add <profile> [--google <email>] [--note <text>]
   login <profile> [url]                    plain Chrome on the screen, for the user to sign in
-  open <profile> [url]                     open the profile for agents
+  open <profile> [url]                     open the profile for agents; each agent (bb thread) gets its own tab
   run <profile> <command> [args]           snapshot, click, fill, goto, screenshot, ... (run-help lists all)
-  close <profile>                          close Chrome and keep the sign-ins
+  close <profile> [--all]                  close your tab, and Chrome when no other agent uses it; --all closes it for everyone
   remove <profile> --yes                   delete the profile, its sign-ins and sites
   site add|remove <site> <profile> [--via google|password|other] [--label L] [--login L] [--secret NAME]
   screen start|status|stop

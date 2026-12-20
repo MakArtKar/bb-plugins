@@ -27,7 +27,8 @@ function renderAtScale(rfb: RFB) {
   inner._screenSize = () => { const size = panel(); return { w: Math.round(size.w * SCALE), h: Math.round(size.h * SCALE) }; };
   inner._updateScale = () => { const size = panel(); inner._display.autoscale(size.w, size.h); inner._fixScrollbars(); };
 }
-const STATE = { closed: "закрыт", login: "открыт для входа", agent: "открыт агентом" } as const;
+const stateOf = ({ state, agents }: Profile) =>
+  state === "closed" ? "закрыт" : state === "login" ? "открыт для входа" : agents > 1 ? `открыт агентами: ${agents}` : "открыт агентом";
 
 // The same test noVNC uses: on a Mac it sends Cmd to the server as Alt and Option as Mode_switch.
 const IS_MAC = /mac/i.test(navigator.platform);
@@ -247,7 +248,7 @@ function ProfileRow({ profile, busy, onLogin, onClose, onRemove, onMakeDefault }
           <Icon name="Trash2" className="size-4" />
         </Button>
       </div>
-      <p className="mt-1 truncate text-xs text-muted-foreground">{[profile.default && "основной", profile.google, STATE[profile.state]].filter(Boolean).join(" · ")}</p>
+      <p className="mt-1 truncate text-xs text-muted-foreground">{[profile.default && "основной", profile.google, stateOf(profile)].filter(Boolean).join(" · ")}</p>
       {profile.sites.length > 0 && (
         <p className="mt-1 text-xs text-muted-foreground">{profile.sites.map((site) => site.label ? `${site.domain} (${site.label})` : site.domain).join(", ")}</p>
       )}

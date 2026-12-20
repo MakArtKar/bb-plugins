@@ -24,6 +24,8 @@ const profilesSchema = z.array(z.object({
   google: z.string().nullable(),
   default: z.boolean(),
   state: z.enum(["closed", "login", "agent"]),
+  /** Agents with their own tab in the profile's Chrome. */
+  agents: z.number(),
   sites: z.array(z.object({ domain: z.string(), label: z.string().nullable() })),
 }));
 export type Profile = z.infer<typeof profilesSchema>[number];
@@ -96,7 +98,8 @@ export default function plugin(bb: BbPluginApi) {
     profiles: async () => profilesSchema.parse(JSON.parse(await tool("list", "--json"))),
     add: async ({ profile, google }) => { await tool("add", profile, ...(google ? [`--google=${google}`] : [])); return null; },
     login: async ({ profile }) => { await tool("login", profile); return null; },
-    close: async ({ profile }) => { await tool("close", profile); return null; },
+    // The user closes the browser for every agent in it.
+    close: async ({ profile }) => { await tool("close", profile, "--all"); return null; },
     remove: async ({ profile }) => { await tool("remove", profile, "--yes"); return null; },
     setDefault: async ({ profile }) => { await tool("default", profile); return null; },
   });
