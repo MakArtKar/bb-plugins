@@ -17,6 +17,7 @@ interface RfbInternals {
   _updateScale(): void;
   _fixScrollbars(): void;
   _display: { autoscale(width: number, height: number): void };
+  _keyboard: { _sendKeyEvent(keysym: number, code: string, down: boolean): void };
 }
 
 /** Requests a remote screen SCALE times the panel and fits it back into the panel. */
@@ -26,15 +27,77 @@ function renderAtScale(rfb: RFB) {
   inner._screenSize = () => { const size = panel(); return { w: Math.round(size.w * SCALE), h: Math.round(size.h * SCALE) }; };
   inner._updateScale = () => { const size = panel(); inner._display.autoscale(size.w, size.h); inner._fixScrollbars(); };
 }
-const MAC_SHORTCUTS = new Set(["a", "c", "x", "z"]);
 const STATE = { closed: "закрыт", login: "открыт для входа", agent: "открыт агентом" } as const;
+
+// The same test noVNC uses: on a Mac it sends Cmd to the server as Alt and Option as Mode_switch.
+const IS_MAC = /mac/i.test(navigator.platform);
+
+/** An X keysym and the DOM code noVNC tracks it by. */
+type Key = readonly [keysym: number, code: string];
+const CTRL_KEY: Key = [CTRL, "ControlLeft"], SHIFT: Key = [0xffe1, "ShiftLeft"], ALT: Key = [0xffe9, "AltLeft"];
+const LEFT: Key = [0xff51, "ArrowLeft"], RIGHT: Key = [0xff53, "ArrowRight"];
+const HOME: Key = [0xff50, "Home"], END: Key = [0xff57, "End"], BACKSPACE: Key = [0xff08, "Backspace"], DELETE: Key = [0xffff, "Delete"];
+const ENTER: Key = [0xff0d, "Enter"];
+
+/** One key press in the remote browser with modifiers held; Shift the user holds is already down there. */
+interface Press { mods: Key[]; key: Key }
+const chord = (mods: Key[], key: Key): Press => ({ mods, key });
+
+/** Presses `key` with `mods` held in the remote browser. */
+function press(rfb: RFB, { mods, key }: Press) {
+  for (const mod of mods) rfb.sendKey(mod[0], mod[1], true);
+  rfb.sendKey(key[0], key[1]);
+  for (const mod of [...mods].reverse()) rfb.sendKey(mod[0], mod[1], false);
+}
 
 /** Presses Ctrl+<letter> in the remote browser. */
 function ctrl(rfb: RFB, letter: string) {
-  const key = letter.charCodeAt(0), code = `Key${letter.toUpperCase()}`;
-  rfb.sendKey(CTRL, "ControlLeft", true);
-  rfb.sendKey(key, code);
-  rfb.sendKey(CTRL, "ControlLeft", false);
+  press(rfb, chord([CTRL_KEY], [letter.charCodeAt(0), `Key${letter.toUpperCase()}`]));
+}
+
+// Mac shortcuts with Cmd that bb and macOS keep: quit, hide, minimise, settings.
+const MAC_OWN = new Set(["KeyQ", "KeyH", "KeyM", "Comma"]);
+
+/**
+ * What a Mac key press with Cmd or Option means in Chrome on Linux:
+ * key presses to send, "paste", "local" to leave it to bb, or null to let noVNC send it as it is.
+ */
+function macShortcut(event: KeyboardEvent): Press[] | "paste" | "local" | null {
+  const { code } = event;
+  if (event.metaKey) {
+    switch (code) {
+      case "ArrowLeft": return [chord([], HOME)];
+      case "ArrowRight": return [chord([], END)];
+      case "ArrowUp": return [chord([CTRL_KEY], HOME)];
+      case "ArrowDown": return [chord([CTRL_KEY], END)];
+      case "Backspace": return [chord([SHIFT], HOME), chord([], BACKSPACE)];
+      case "Delete": return [chord([SHIFT], END), chord([], DELETE)];
+      case "BracketLeft": return [chord([ALT], LEFT)];
+      case "BracketRight": return [chord([ALT], RIGHT)];
+      case "Enter": return [chord([CTRL_KEY], ENTER)];
+      case "Equal": return [chord([CTRL_KEY], [0x3d, code])];
+      case "Minus": return [chord([CTRL_KEY], [0x2d, code])];
+      case "KeyV": return "paste";
+    }
+    if (MAC_OWN.has(code)) return "local";
+    const letter = /^Key([A-Z])$/.exec(code)?.[1];
+    if (letter) return [chord([CTRL_KEY], [(event.shiftKey ? letter : letter.toLowerCase()).charCodeAt(0), code])];
+    const digit = /^Digit(\d)$/.exec(code)?.[1];
+    if (digit) return [chord([CTRL_KEY], [digit.charCodeAt(0), code])];
+    return "local";
+  }
+  if (event.altKey && !event.ctrlKey) {
+    switch (code) {
+      case "ArrowLeft": return [chord([CTRL_KEY], LEFT)];
+      case "ArrowRight": return [chord([CTRL_KEY], RIGHT)];
+      // Chrome on Linux has no paragraph keys; the line's start and end come closest.
+      case "ArrowUp": return [chord([], HOME)];
+      case "ArrowDown": return [chord([], END)];
+      case "Backspace": return [chord([CTRL_KEY], BACKSPACE)];
+      case "Delete": return [chord([CTRL_KEY], DELETE)];
+    }
+  }
+  return null;
 }
 
 function useScreen() {
@@ -59,8 +122,6 @@ function useScreen() {
     await new Promise((resolve) => setTimeout(resolve, 150));
     ctrl(rfb, "v");
   }, []);
-  // Reading the clipboard from a button needs a permission that the bb app and some browsers refuse; then the user pastes into a field.
-  const pasteFromButton = useCallback(() => { navigator.clipboard.readText().then(send, () => setAskText(true)); }, [send]);
 
   useEffect(() => {
     const element = target.current;
@@ -84,23 +145,45 @@ function useScreen() {
     });
     // Browsers allow this only right after a user gesture; a refused copy changes nothing.
     rfb.addEventListener("clipboard", (event) => { void navigator.clipboard.writeText(event.detail.text).catch(() => undefined); });
-    const onKey = (event: KeyboardEvent) => {
-      const key = event.code.replace(/^Key/, "").toLowerCase();
-      const isPaste = key === "v" && (event.metaKey || event.ctrlKey);
-      if (!isPaste && !(event.metaKey && MAC_SHORTCUTS.has(key))) return;
-      event.stopImmediatePropagation();
-      if (!isPaste) event.preventDefault();
-      if (event.type !== "keydown" || event.repeat) return;
-      // Release the modifier noVNC already forwarded, so the remote side sees only Ctrl+<letter>.
-      for (const [keysym, code] of [[0xffeb, "MetaLeft"], [0xffec, "MetaRight"], [CTRL, "ControlLeft"], [0xffe4, "ControlRight"]] as const) rfb.sendKey(keysym, code, false);
-      if (!isPaste) { ctrl(rfb, key); return; }
-      // Let the system paste into a hidden field: its paste event carries the text and needs no permission.
+    // Let the system paste into a hidden field: its paste event carries the text and needs no permission.
+    const catchPaste = () => {
       const field = catcher.current;
       if (!field) return;
       field.value = "";
       field.focus();
       clearTimeout(noPaste);
       noPaste = setTimeout(() => { if (document.activeElement === field) setAskText(true); }, 600);
+    };
+    // Key releases always reach noVNC: it releases only the keys it pressed.
+    const onKey = (event: KeyboardEvent) => {
+      if (!IS_MAC) {
+        if (event.type !== "keydown" || event.code !== "KeyV" || !event.ctrlKey) return;
+        event.stopImmediatePropagation();
+        if (event.repeat) return;
+        // Release the Ctrl noVNC already forwarded; send() presses Ctrl+V once the text is there.
+        for (const [keysym, code] of [[CTRL, "ControlLeft"], [0xffe4, "ControlRight"]] as const) rfb.sendKey(keysym, code, false);
+        catchPaste();
+        return;
+      }
+      // Cmd and Option never reach the server; the shortcuts they make are translated below.
+      if (/^(Meta|Alt)/.test(event.code)) {
+        if (event.type === "keydown") event.stopImmediatePropagation();
+        return;
+      }
+      // With Cmd down noVNC taps every key, Shift too; hold Shift on the server until it is released, so Cmd+Shift+arrow selects.
+      if (event.type === "keydown" && event.metaKey && /^Shift(Left|Right)$/.test(event.code)) {
+        event.stopImmediatePropagation();
+        (rfb as unknown as RfbInternals)._keyboard._sendKeyEvent(event.code === "ShiftLeft" ? 0xffe1 : 0xffe2, event.code, true);
+        return;
+      }
+      if (event.type !== "keydown") return;
+      const action = macShortcut(event);
+      if (action === null) return;
+      event.stopImmediatePropagation();
+      if (action === "local") return;
+      if (action === "paste") { if (!event.repeat) catchPaste(); return; }
+      event.preventDefault();
+      for (const step of action) press(rfb, step);
     };
     element.addEventListener("keydown", onKey, true);
     element.addEventListener("keyup", onKey, true);
@@ -114,7 +197,7 @@ function useScreen() {
     };
   }, [pluginId, attempt]);
 
-  return { target, catcher, status, focus, send, pasteFromButton, askText, setAskText };
+  return { target, catcher, status, focus, send, askText, setAskText };
 }
 
 function AddProfile({ onAdd, onCancel }: { onAdd: (name: string, google: string | null) => Promise<void>; onCancel?: () => void }) {
@@ -174,7 +257,7 @@ function ProfileRow({ profile, busy, onLogin, onClose, onRemove, onMakeDefault }
 
 function AccountsPage() {
   const rpc = useRpc<typeof contract>();
-  const { target, catcher, status, focus, send, pasteFromButton, askText, setAskText } = useScreen();
+  const { target, catcher, status, focus, send, askText, setAskText } = useScreen();
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -245,10 +328,9 @@ function AccountsPage() {
                   onKeyDown={(event) => { if (event.key === "Escape") { setAskText(false); focus(); } }} />
                 <Button type="submit" size="sm">Отправить</Button>
               </form>
-            ) : <>
-              <span className="min-w-0 flex-1 truncate">Браузер работает на сервере. После входа нажмите «Готово».</span>
-              <Button size="sm" variant="ghost" onClick={pasteFromButton}><Icon name="Copy" className="size-4" />Вставить из буфера</Button>
-            </>}
+            ) : (
+              <span className="min-w-0 flex-1 truncate">Браузер работает на сервере. Вставка — {IS_MAC ? "⌘V" : "Ctrl+V"}. После входа нажмите «Готово».</span>
+            )}
           </div>
         )}
       </section>
