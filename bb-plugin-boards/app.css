@@ -1,0 +1,5 @@
+.boards-canvas { background: var(--background); }
+.boards-canvas .excalidraw { --zIndex-canvas: 1; }
+/* A card's link is internal; its popup would only show a meaningless address. */
+.boards-canvas[data-card-selected] .excalidraw-hyperlinkContainer { display: none; }
+[data-genui-motion="off"], [data-genui-motion="off"] * { animation: none !important; transition: none !important; }

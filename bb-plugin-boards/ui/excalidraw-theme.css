@@ -1,0 +1,72 @@
+/* Excalidraw in bb's colors: its own variables, set from bb's theme tokens, so
+   every bb theme works, light and dark. Doubled class: wins over excalidraw.css. */
+.excalidraw.excalidraw {
+  --bb-near: var(--background); /* its gray scale runs light to dark in both modes */
+  --bb-far: var(--foreground);
+  --bb-tint: color-mix(in oklab, var(--foreground) 8%, var(--background));
+  --ui-font: var(--font-sans, system-ui, sans-serif);
+
+  --default-bg-color: var(--background);
+  --input-bg-color: var(--background);
+  --island-bg-color: var(--card);
+  --popup-secondary-bg-color: var(--bb-tint);
+  --input-hover-bg-color: var(--bb-tint);
+  --overlay-bg-color: color-mix(in oklab, var(--background) 80%, transparent);
+  --color-surface-lowest: var(--background);
+  --color-surface-low: color-mix(in oklab, var(--foreground) 5%, var(--background));
+  --color-surface-mid: color-mix(in oklab, var(--foreground) 5%, var(--background));
+  --color-surface-high: var(--bb-tint);
+
+  --color-on-surface: var(--foreground);
+  --popup-text-color: var(--foreground);
+  --popup-text-inverted-color: var(--background);
+  --input-label-color: var(--foreground);
+  --color-border-outline: var(--muted-foreground);
+  --color-border-outline-variant: var(--border);
+  --default-border-color: var(--border);
+  --dialog-border-color: var(--border);
+  --sidebar-border-color: var(--border);
+  --input-border-color: var(--border);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+  --color-primary-darker: color-mix(in oklab, var(--primary) 88%, var(--foreground));
+  --color-primary-darkest: color-mix(in oklab, var(--primary) 76%, var(--foreground));
+  --color-primary-light: color-mix(in oklab, var(--primary) 20%, var(--background));
+  --color-primary-light-darker: color-mix(in oklab, var(--primary) 30%, var(--background));
+  --color-brand-hover: var(--color-primary-darker);
+  --color-brand-active: var(--color-primary-darkest);
+  --color-surface-primary-container: var(--color-primary-light);
+  --color-on-primary-container: var(--foreground);
+  --color-icon-white: var(--primary-foreground);
+  --color-selection: var(--primary);
+  --select-highlight-color: var(--primary);
+  --focus-highlight-color: var(--ring);
+  --link-color: var(--primary);
+  --color-slider-track: var(--color-primary-light);
+  --color-slider-thumb: var(--primary);
+  --color-danger: var(--destructive);
+
+  --button-gray-1: var(--bb-tint);
+  --button-gray-2: color-mix(in oklab, var(--foreground) 16%, var(--background));
+  --button-gray-3: color-mix(in oklab, var(--foreground) 24%, var(--background));
+  --scrollbar-thumb: var(--button-gray-2);
+  --scrollbar-thumb-hover: var(--button-gray-3);
+  --color-gray-10: color-mix(in oklab, var(--bb-far) 4%, var(--bb-near));
+  --color-gray-20: color-mix(in oklab, var(--bb-far) 9%, var(--bb-near));
+  --color-gray-30: color-mix(in oklab, var(--bb-far) 18%, var(--bb-near));
+  --color-gray-40: color-mix(in oklab, var(--bb-far) 40%, var(--bb-near));
+  --color-gray-50: color-mix(in oklab, var(--bb-far) 50%, var(--bb-near));
+  --color-gray-60: color-mix(in oklab, var(--bb-far) 60%, var(--bb-near));
+  --color-gray-70: color-mix(in oklab, var(--bb-far) 70%, var(--bb-near));
+  --color-gray-80: color-mix(in oklab, var(--bb-far) 82%, var(--bb-near));
+  --color-gray-85: color-mix(in oklab, var(--bb-far) 90%, var(--bb-near));
+  --color-gray-90: color-mix(in oklab, var(--bb-far) 94%, var(--bb-near));
+  --color-gray-100: var(--bb-far);
+}
+.excalidraw.excalidraw.theme--dark { --bb-near: var(--foreground); --bb-far: var(--background); }
+/* Excalidraw inverts its canvases in dark mode; the selection already has bb's color. */
+.excalidraw.excalidraw.theme--dark canvas.interactive { filter: none; }
+/* The few dark colors excalidraw.css sets on the elements themselves. */
+.excalidraw.theme--dark.excalidraw .dropdown-menu-button:hover, .excalidraw.theme--dark.excalidraw .HelpDialog__btn:hover { --background: var(--bb-tint); }
+.excalidraw.theme--dark.excalidraw .App-mobile-menu, .excalidraw.theme--dark.excalidraw .App-menu__left { --button-hover-bg: var(--button-gray-2); }
