@@ -128,6 +128,8 @@ export default async function plugin(bb: BbPluginApi) {
     relay.threadStopped(thread);
   });
 
+  bb.events.on("interaction.pending", ({ thread, interaction }) => relay.asked(thread.id, interaction));
+
   bb.background.service("relay", { start: (signal) => relay.run(signal) });
 
   // ---- the app and the command line ---------------------------------------------------

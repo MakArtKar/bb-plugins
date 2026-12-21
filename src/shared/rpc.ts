@@ -28,6 +28,7 @@ export const authorsSchema = z.object({
   labelled: z.boolean(),
   fallback: z.string(),
   turns: z.record(z.string(), z.string()),
+  messages: z.record(z.string(), z.string()),
 });
 
 const threadInput = z.object({ threadId: z.string().min(1) });

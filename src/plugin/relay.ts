@@ -26,6 +26,7 @@ import {
 } from "../shared/wire.ts";
 import { CoreEvents, versionBlocked } from "../turns/core-events.ts";
 import { TurnDesk } from "../turns/desk.ts";
+import { QUESTION_RENDERER, Questions } from "../turns/questions.ts";
 import { TurnWriter } from "../turns/writer.ts";
 import { createAgentThreads } from "./helpers.ts";
 import type { SqlDatabase } from "./db.ts";
@@ -48,6 +49,8 @@ export interface TeamStatus {
   members: MemberInfo[];
 }
 
+/** The question itself is a step of the turn, so the form leaves no row of its own. */
+const ANSWERED_ROW = { label: { pending: "Your agent asks", completed: "You answered" }, icon: { glyph: "MessageQuestion" }, suppress: true } as const;
 const JOINED_AT = "joined-at";
 const TICK_MS = 5_000;
 const LIST_EVERY_MS = 60_000;
@@ -60,6 +63,7 @@ export class Relay {
   readonly engine: MirrorEngine;
   readonly writer: TurnWriter;
 
+  private readonly questions: Questions;
   private readonly core: CoreEvents;
   private client: HubClient | null = null;
   private clientKey = "";
@@ -118,6 +122,19 @@ export class Relay {
       me: () => this.client?.me?.id ?? null,
       release,
       poke: (mirrorId) => this.engine.poke(mirrorId),
+      log,
+    });
+    const { interactions } = bb.sdk.threads;
+    this.questions = new Questions({
+      ask: async (threadId, title, form, signal) => {
+        const result = await bb.ui.requestInput({ threadId, rendererId: QUESTION_RENDERER, title, payload: form, timeoutMs: 24 * 3600_000, presentation: ANSWERED_ROW }, { signal });
+        return result.outcome === "submitted" ? result.value : null;
+      },
+      resolve: async (threadId, interactionId, resolution) => {
+        await interactions.resolve({ threadId, interactionId, resolution: resolution as Parameters<typeof interactions.resolve>[0]["resolution"] });
+      },
+      cancel: async (threadId, interactionId) => void (await interactions.cancel({ threadId, interactionId })),
+      isPending: async (threadId, interactionId) => (await interactions.list({ threadId })).some((entry) => entry.id === interactionId && entry.status === "pending"),
       log,
     });
     this.engine = new MirrorEngine({
@@ -275,7 +292,6 @@ export class Relay {
     for (const memberId of this.online) {
       if (before.has(memberId)) continue;
       void this.engine.syncMember(memberId, true);
-      this.writer.reportUnfinished(memberId);
       this.writer.memberOnline(memberId);
     }
     this.onStatus();
@@ -355,8 +371,18 @@ export class Relay {
 
   private threadChanged(threadId: string, changes: readonly string[]): void {
     this.writer.agentMoved(threadId);
+    if (changes.includes("interactions-changed")) {
+      void this.questions.changed(threadId).catch((error: unknown) => this.log("warn", "could not check a question", { error: String(error) }));
+    }
     if (changes.includes("history-rewritten") || changes.includes("history-compacted")) this.sharing.historyRewritten(threadId);
     if (!changes.includes("thread-deleted")) this.announce(threadId);
+  }
+
+  /** An agent asks something. If it answers in a teammate's thread, the user is asked there. */
+  asked(threadId: string, interaction: { id: string; payload: unknown }): void {
+    const mirrorId = this.writer.mirrorOfAgent(threadId);
+    if (mirrorId === null) return;
+    void this.questions.asked(threadId, mirrorId, interaction).catch((error: unknown) => this.log("warn", "could not pass a question on", { error: String(error) }));
   }
 
   threadStopped(thread: { id: string; providerId: string | null }): void {

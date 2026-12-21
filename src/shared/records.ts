@@ -62,6 +62,19 @@ export function rowTurnId(row: ThreadEventRow): string | null {
   return row.scope?.kind === "turn" && typeof row.scope.turnId === "string" ? row.scope.turnId : null;
 }
 
+/**
+ * bb hides an agent's question from the timeline and shows a form instead.
+ * Teammates get no form, so for them the question stays a visible step.
+ */
+function showQuestion(data: Record<string, unknown>): void {
+  const { item } = data;
+  if (!isRecord(item) || item.type !== "toolCall" || !isRecord(item.presentation) || item.presentation.suppress !== true) return;
+  const questions = isRecord(item.arguments) ? item.arguments.questions : undefined;
+  const [first] = Array.isArray(questions) ? questions : [];
+  if (!isRecord(first) || typeof first.question !== "string") return;
+  data.item = { ...item, presentation: { ...item.presentation, suppress: false, title: first.question.slice(0, 200) } };
+}
+
 /** The record a teammate gets for one event; null for events a mirror never needs. Deltas pass unmasked: see ThreadFeed. */
 export function rowToRecord(row: ThreadEventRow): SharedRecord | null {
   if (!MIRRORED_EVENT_TYPES.has(row.type) || !isRecord(row.data)) return null;
@@ -75,6 +88,7 @@ export function rowToRecord(row: ThreadEventRow): SharedRecord | null {
   }
   const data: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row.data)) if (!DROPPED_KEYS.has(key)) data[key] = value;
+  showQuestion(data);
   const turnId = rowTurnId(row);
   if (DELTA_TYPES.has(row.type)) return { seq: row.seq, type: row.type, turnId, data };
   const code = isRecord(data.item) ? CODE_ITEMS.has(String(data.item.type)) : row.type === "turn/diff/updated";

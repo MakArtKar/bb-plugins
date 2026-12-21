@@ -5,7 +5,7 @@ import { normalizeHubUrl } from "../../hub/client.ts";
 import type { Mirror } from "../mirror/store.ts";
 import type { EventsReader } from "../share/feed.ts";
 import { METHODS, MIRROR_PROVIDER_ID, listThreadsResultSchema, readRecordsResultSchema, turnWriter, type SharedRecord, type SharedThread, type Visibility } from "../shared/wire.ts";
-import { turnWriters } from "../turns/authors.ts";
+import { threadWriters } from "../turns/authors.ts";
 import { pastTurns, type PastTurns } from "../turns/transcript.ts";
 import type { Relay, TeamStatus } from "./relay.ts";
 import { eventsReader } from "./sdk.ts";
@@ -33,9 +33,11 @@ export interface ThreadInfo {
 export interface Authors {
   /** Show names: at least two people wrote here. */
   labelled: boolean;
-  /** Who wrote the turns that `turns` does not list. */
+  /** Who wrote what is not listed. */
   fallback: string;
   turns: Record<string, string>;
+  /** By the seq of the message. */
+  messages: Record<string, string>;
 }
 
 /** Records in memory, readable like bb's own history. */
@@ -152,20 +154,21 @@ export class Actions {
 
   async authors(threadId: string): Promise<Authors> {
     const { relay } = this;
-    const none: Authors = { labelled: false, fallback: "", turns: {} };
+    const none: Authors = { labelled: false, fallback: "", turns: {}, messages: {} };
     const thread = await this.bb.sdk.threads.get({ threadId });
     const isCopy = thread.providerId === MIRROR_PROVIDER_ID;
     if (!isCopy && !relay.desk.hasForeignTurns(threadId, thread.sourceThreadId)) return none;
-    const writers = await turnWriters(eventsReader(this.bb.sdk), threadId, isCopy);
+    const { turns, messages } = await threadWriters(eventsReader(this.bb.sdk), threadId, isCopy);
     const me = relay.me()?.id ?? "";
     const mirror = isCopy ? relay.store.byThread(threadId) : null;
     // In my own thread every unmarked turn is mine. In a copy the author wrote at least one.
-    const people = new Set([...writers.values(), mirror?.memberId ?? me]);
+    const people = new Set([...turns.values(), mirror?.memberId ?? me]);
     if (isCopy && relay.writer.hasWritten(threadId)) people.add(me);
     return {
       labelled: people.size > 1,
       fallback: relay.me()?.name ?? "You",
-      turns: Object.fromEntries([...writers].map(([turnId, by]) => [turnId, relay.name(by)])),
+      turns: Object.fromEntries([...turns].map(([turnId, by]) => [turnId, relay.name(by)])),
+      messages: Object.fromEntries([...messages].map(([seq, by]) => [String(seq), relay.name(by)])),
     };
   }
 }

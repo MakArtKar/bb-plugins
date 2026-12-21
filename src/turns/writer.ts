@@ -270,6 +270,7 @@ export class TurnWriter implements OwnTurns {
   memberOnline(memberId: string): void {
     for (const out of this.all()) {
       if (out.memberId !== memberId) continue;
+      if (this.closing.has(out.key)) void this.closeTurn(out.key);
       if (out.turnId === null) void this.ask(out.key);
       const stream = this.streams.get(out.key);
       if (stream !== undefined) void this.flush(stream);
@@ -344,8 +345,9 @@ export class TurnWriter implements OwnTurns {
       this.deps.log("warn", "the agent did not start", { error: String(error) });
       const stream = this.streams.get(key);
       const ending = { status: "failed", error: `The agent did not start: ${error instanceof Error ? error.message : String(error)}` } as const;
-      if (stream !== undefined) this.end(stream, ending);
-      else void this.finishWithout(key, ending);
+      if (stream !== undefined) return this.end(stream, ending);
+      this.closing.set(key, ending);
+      void this.closeTurn(key);
     });
   }
 
@@ -363,6 +365,12 @@ export class TurnWriter implements OwnTurns {
          ON CONFLICT (member_id, source_id) DO UPDATE SET thread_id = excluded.thread_id, told_seq = excluded.told_seq`,
       )
       .run(memberId, sourceId, threadId, toldSeq);
+  }
+
+  /** The copy a hidden thread is answering in right now. */
+  mirrorOfAgent(threadId: string): string | null {
+    for (const stream of this.streams.values()) if (stream.threadId === threadId) return stream.out.mirrorId;
+    return null;
   }
 
   /** Whether the user has written in this copy. */
@@ -538,12 +546,26 @@ export class TurnWriter implements OwnTurns {
     return { records };
   }
 
-  private async finishWithout(key: string, done: { status: "failed" | "interrupted"; error?: string }): Promise<void> {
-    const out = this.change(key, (next) => (next.answer = "done"));
-    if (out === null) return;
+  /** Answers that ended without a stream; the author is told until they confirm it. */
+  private readonly closing = new Map<string, NonNullable<AppendTurnParams["done"]>>();
+
+  private async closeTurn(key: string): Promise<void> {
+    const done = this.closing.get(key);
+    const out = this.get(key);
+    if (done === undefined || out === null) {
+      this.closing.delete(key);
+      return;
+    }
+    if (!this.deps.isOnline(out.memberId)) return;
     // A high number: a batch whose confirmation was lost may already carry the next one.
     const params: AppendTurnParams = { key, batch: out.batch + 1000, records: [], done };
-    await this.deps.request(out.memberId, METHODS.appendTurn, params).catch(() => undefined);
+    try {
+      await this.deps.request(out.memberId, METHODS.appendTurn, params);
+    } catch {
+      return; // tick() tries again
+    }
+    this.closing.delete(key);
+    this.change(key, (next) => (next.answer = "done"));
   }
 
   // ---- upkeep ------------------------------------------------------------------------------------------
@@ -554,6 +576,7 @@ export class TurnWriter implements OwnTurns {
   /** Every few seconds. */
   tick(): void {
     const now = this.now();
+    for (const key of this.closing.keys()) void this.closeTurn(key);
     if (now - this.askedAgain >= ASK_AGAIN_MS) {
       this.askedAgain = now;
       for (const out of this.all()) if (out.turnId === null) void this.ask(out.key);
@@ -561,7 +584,7 @@ export class TurnWriter implements OwnTurns {
     if (now - this.keptAlive < KEEPALIVE_MS) return;
     this.keptAlive = now;
     for (const out of this.all()) {
-      if (out.turnId === null || out.answer === "done" || !this.deps.isOnline(out.memberId)) continue;
+      if (out.turnId === null || out.answer === "done" || this.closing.has(out.key) || !this.deps.isOnline(out.memberId)) continue;
       const stream = this.streams.get(out.key);
       if (stream !== undefined && (stream.pending !== null || stream.flushing !== null)) {
         void this.flush(stream);
@@ -595,19 +618,7 @@ export class TurnWriter implements OwnTurns {
       if (out.answer !== "running") continue;
       const helper = this.helper(out.memberId, out.sourceId);
       if (helper !== null) void this.deps.agent.stop(helper.threadId).catch(() => undefined);
-      this.unfinished.add(out.key);
-    }
-  }
-
-  private readonly unfinished = new Set<string>();
-
-  /** The hub is there: tell the authors about answers cut short by a restart. */
-  reportUnfinished(memberId: string): void {
-    for (const key of [...this.unfinished]) {
-      const out = this.get(key);
-      if (out !== null && out.memberId !== memberId) continue;
-      this.unfinished.delete(key);
-      if (out !== null) void this.finishWithout(key, { status: "interrupted" });
+      this.closing.set(out.key, { status: "interrupted" });
     }
   }
 }
