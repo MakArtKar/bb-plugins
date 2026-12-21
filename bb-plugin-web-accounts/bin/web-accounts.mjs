@@ -27,6 +27,8 @@ const KEEP_ALIVE_MS = 10 * 60 * 1000;
 // Chrome draws at twice the pixels so it looks sharp on Retina screens; the bb page shows the screen at half size.
 // Keep in sync with SCALE in the web-accounts plugin.
 const SCALE = 2;
+// The smallest screen agents' windows get, before SCALE. Keep in sync with MIN_SCREEN in the plugin.
+const MIN_SCREEN = { width: 1280, height: 800 };
 // A Mac-like look instead of Linux defaults: Inter for system fonts, thin overlay scrollbars.
 const LOOK = [`--force-device-scale-factor=${SCALE}`, "--enable-features=OverlayScrollbar"];
 const FONTS = `<?xml version="1.0"?>
@@ -134,6 +136,18 @@ async function startDisplay() {
     await until(() => vncPid() && fs.existsSync(SOCKET) && fs.existsSync(`/tmp/.X11-unix/X${DISPLAY_NUM}`), 10_000, `The screen did not start; see ${p("logs/xvnc.log")}`);
   }
   if (!wmPid()) fs.writeFileSync(p("screen/openbox.pid"), String(background("openbox", [], "openbox.log", displayEnv())));
+  growScreen();
+}
+
+/** The Аккаунты page fits the screen to its panel. Sites cut their content off in a window narrower than MIN_SCREEN. */
+function growScreen() {
+  const xrandr = (...args) => spawnSync("xrandr", args, { env: displayEnv(), encoding: "utf8" }).stdout ?? "";
+  const state = xrandr(), size = /current (\d+) x (\d+)/.exec(state), output = /^(\S+) connected/m.exec(state)?.[1];
+  if (!size || !output || (Number(size[1]) >= MIN_SCREEN.width * SCALE && Number(size[2]) >= MIN_SCREEN.height * SCALE)) return;
+  const [w, h] = [MIN_SCREEN.width * SCALE, MIN_SCREEN.height * SCALE].map(String), mode = `${w}x${h}`;
+  xrandr("--newmode", mode, "0", w, "0", "0", w, h, "0", "0", h);
+  xrandr("--addmode", output, mode);
+  xrandr("--output", output, "--mode", mode);
 }
 
 const WHERE = "The user sees it in bb: sidebar → Аккаунты (/plugins/web-accounts/accounts).";
@@ -295,13 +309,13 @@ async function onlyOwn(text, link, state) {
 }
 
 /** Resets the idle timer of the session that owns Chrome, so it stays open while agents work. */
-function keepAlive(name, force = false) {
+function keepAlive(name, { force = false, wait = true } = {}) {
   const stamp = p("work", name, ".alive");
   let last = 0;
   try { last = fs.statSync(stamp).mtimeMs; } catch { /* never */ }
   if (!force && Date.now() - last < KEEP_ALIVE_MS) return;
-  pw(name, ["tab-list"]);
   fs.writeFileSync(stamp, "");
+  if (wait) pw(name, ["tab-list"]); else background(PLAYWRIGHT, [`-s=${name}`, "tab-list"], "keep-alive.log", displayEnv());
 }
 
 /** Opening and closing a profile by two agents at once would launch or close Chrome twice. */
@@ -397,8 +411,8 @@ const commands = {
       const chrome = chromeOf(dir), mine = sessionOf(name);
       if (chrome?.mode === "login") fail(`The sign-in window for "${name}" is open. When the user is done: web-accounts close ${name}`);
       const attached = chrome ? attachedTo(name) : [];
+      await startDisplay();
       if (!chrome) {
-        await startDisplay();
         forgetTabs(dir);
         const config = p("work", `${name}.config.json`);
         fs.writeFileSync(config, JSON.stringify({ browser: { browserName: "chromium", userDataDir: dir,
@@ -406,7 +420,7 @@ const commands = {
           contextOptions: { viewport: null } } }), { mode: 0o600 });
         // This session owns Chrome; agents never use it directly, so one agent leaving does not close the browser for the others.
         if (quiet(pw(name, ["open", "--headed", "--persistent", `--profile=${dir}`, `--config=${config}`, `--idle-timeout=${KEEP_MS}`]))) return 1;
-      } else keepAlive(name, true);
+      } else keepAlive(name, { force: true });
       const link = await connectTo(name);
       try {
         if (!attached.includes(mine) && quiet(pw(name, ["attach", name, `--idle-timeout=${IDLE_MS}`], { session: mine }))) return 1;
@@ -559,7 +573,7 @@ const commands = {
   async stream([thread]) {
     if (!thread) fail("Usage: web-accounts stream <bb thread>");
     const { streamTabs } = await import("./stream.mjs");
-    await streamTabs({ thread, input: createInterface({ input: process.stdin }), liveStates, readState: (state) => readState(sessionOf(state.profile, state.agent)), writeState, connectTo, ownTabs, used: (state) => { keepAlive(state.profile); markUsed(state); }, agentsDir: p("agents") });
+    await streamTabs({ thread, input: createInterface({ input: process.stdin }), liveStates, readState: (state) => readState(sessionOf(state.profile, state.agent)), writeState, connectTo, ownTabs, used: (state) => { keepAlive(state.profile, { wait: false }); markUsed(state); }, agentsDir: p("agents") });
   },
   find([site]) {
     const domain = domainOf(site), { sites } = load();

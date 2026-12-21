@@ -76,6 +76,14 @@ function linkTool(bb: BbPluginApi) {
   }
 }
 
+/** A frame as bytes, a quarter smaller than base64: the length of the JSON header, the header, the JPEG. */
+function packFrame(line: string): Uint8Array {
+  const { data, ...head } = JSON.parse(line) as { data: string };
+  const header = Buffer.from(JSON.stringify(head)), length = Buffer.alloc(2);
+  length.writeUInt16BE(header.length);
+  return Buffer.concat([length, header, Buffer.from(data, "base64")]);
+}
+
 const windowSchema = z.object({ profile, agent, thread: z.string().nullable(), since: z.number(), chrome: z.number(), closed: z.boolean().optional() }).loose();
 
 /** The thread's open windows, read from the tool's records; a record of a Chrome that is gone does not count. */
@@ -166,7 +174,7 @@ export default function plugin(bb: BbPluginApi) {
         if (!id.success) { socket.close(1008, "no thread"); return; }
         const child = spawn(process.execPath, [TOOL, "stream", id.data], { stdio: ["pipe", "pipe", "pipe"] });
         stream = child;
-        createInterface({ input: child.stdout }).on("line", (line) => socket.send(line));
+        createInterface({ input: child.stdout }).on("line", (line) => socket.send(line.startsWith('{"type":"frame"') ? packFrame(line) : line));
         child.stderr.on("data", (data) => bb.log.warn(`tabs: ${String(data).trim().slice(0, 500)}`));
         child.stdin.on("error", () => undefined);
         child.on("error", (cause) => bb.log.error(`tabs: ${cause.message}`));

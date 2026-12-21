@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils";
 const CTRL = 0xffe3;
 // Chrome on the server renders at twice the pixels (SCALE in web-accounts.mjs), so the remote screen is twice the panel's size and drawn at half.
 const SCALE = 2;
+// The smallest screen agents' windows get, before SCALE (also in web-accounts.mjs): sites cut their content off in a narrower one.
+const MIN_SCREEN = { width: 1280, height: 800 };
 
 /** noVNC 1.7 internals this page adjusts; the package version is pinned. */
 interface RfbInternals {
@@ -22,11 +24,15 @@ interface RfbInternals {
   _keyboard: { _sendKeyEvent(keysym: number, code: string, down: boolean): void };
 }
 
-/** Requests a remote screen SCALE times the panel and fits it back into the panel. */
+/** Requests a remote screen SCALE times the panel, or more for a small panel, and fits it back into the panel. */
 function renderAtScale(rfb: RFB) {
   const inner = rfb as unknown as RfbInternals;
   const panel = inner._screenSize.bind(rfb);
-  inner._screenSize = () => { const size = panel(); return { w: Math.round(size.w * SCALE), h: Math.round(size.h * SCALE) }; };
+  inner._screenSize = () => {
+    const { w, h } = panel(), grow = Math.max(1, MIN_SCREEN.width / w, MIN_SCREEN.height / h);
+    // A tall screen for a narrow panel would only make the server draw more.
+    return { w: Math.round(w * grow * SCALE), h: Math.round((grow > 1 ? Math.min(h * grow, MIN_SCREEN.height * 1.25) : h) * SCALE) };
+  };
   inner._updateScale = () => { const size = panel(); inner._display.autoscale(size.w, size.h); inner._fixScrollbars(); };
 }
 const stateOf = ({ state, agents }: Profile) =>

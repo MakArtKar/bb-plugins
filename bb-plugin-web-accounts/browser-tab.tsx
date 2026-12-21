@@ -50,9 +50,10 @@ export function OpenBrowserTab({ threadId }: { threadId: string }) {
 interface Tab { id: string; title: string; url: string; profile: string; agent: string; current: boolean }
 type FromServer =
   | { type: "tabs"; shown: string | null; tabs: Tab[] }
-  | { type: "frame"; tab: string; width: number; height: number; data: string }
   | { type: "copied"; text: string }
   | ({ type: "list" } & List);
+/** The header of a picture message; `width` and `height` are the page's, not the picture's. */
+interface Frame { tab: string; width: number; height: number }
 /** The options of a drop-down list on the page; `box` is where the list is, in the page's pixels. */
 interface List { box: { x: number; y: number; width: number; height: number }; selected: number; options: { label: string; group: string | null; disabled: boolean }[] }
 
@@ -89,9 +90,11 @@ function useTabs(threadId: string, active: boolean) {
     const observer = new ResizeObserver(() => { clearTimeout(resized); resized = setTimeout(view, 200); });
     if (area.current) observer.observe(area.current);
 
-    const draw = async (frame: Extract<FromServer, { type: "frame" }>) => {
-      const bytes = Uint8Array.from(atob(frame.data), (char) => char.charCodeAt(0));
-      const picture = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+    // packFrame in server.ts makes these messages.
+    const draw = async (message: ArrayBuffer) => {
+      const start = 2 + new DataView(message).getUint16(0);
+      const frame = JSON.parse(new TextDecoder().decode(new Uint8Array(message, 2, start - 2))) as Frame;
+      const picture = await createImageBitmap(new Blob([new Uint8Array(message, start)], { type: "image/jpeg" }));
       const target = canvas.current;
       if (target && socket.current === connection) {
         if (target.width !== picture.width || target.height !== picture.height) { target.width = picture.width; target.height = picture.height; }
@@ -101,14 +104,19 @@ function useTabs(threadId: string, active: boolean) {
       }
       picture.close();
     };
+    let drawing = Promise.resolve(); // in the order they came
+    connection.binaryType = "arraybuffer";
     connection.onopen = () => { setLost(false); view(); };
-    connection.onmessage = ({ data }) => {
-      const message = JSON.parse(String(data)) as FromServer;
+    connection.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+      if (typeof data !== "string") {
+        // The server keeps only a few pictures on their way, and sends the next once one is drawn.
+        drawing = drawing.then(() => draw(data)).catch(() => undefined).then(() => send({ type: "ack" }));
+        return;
+      }
+      const message = JSON.parse(data) as FromServer;
       if (message.type === "tabs") setState({ shown: message.shown, tabs: message.tabs });
       else if (message.type === "list") setList(message);
-      else if (message.type === "copied") void navigator.clipboard.writeText(message.text).catch(() => undefined);
-      // The server sends the next picture once this one is drawn.
-      else void draw(message).catch(() => undefined).finally(() => send({ type: "ack" }));
+      else void navigator.clipboard.writeText(message.text).catch(() => undefined);
     };
     connection.onclose = () => { if (socket.current !== connection) return; setLost(true); retry = setTimeout(() => setAttempt((value) => value + 1), 2000); };
     return () => { clearTimeout(retry); clearTimeout(resized); observer.disconnect(); socket.current = null; connection.close(); };
@@ -290,7 +298,7 @@ export function BrowserTab({ threadId }: { threadId: string }) {
       {error && <p role="alert" className="border-b border-border px-3 py-1.5 text-xs text-destructive">{error}</p>}
       <div ref={area} className="relative min-h-0 flex-1 overflow-hidden">
         <canvas ref={canvas} aria-label={shown ? `Страница: ${shown.title || shown.url}` : undefined}
-          className={cn("mx-auto block max-h-full max-w-full", (!shown || drawn !== shown.id) && "invisible", typing && "outline outline-1 outline-primary/60")} />
+          className={cn("mx-auto block max-h-full max-w-full", (!shown || drawn !== shown.id) && "invisible", typing && "outline outline-1 -outline-offset-1 outline-primary/60")} />
         <textarea ref={field} aria-label="Ввод на страницу" autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
           className="pointer-events-none absolute left-0 top-0 size-px resize-none opacity-0" onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} />
         {list && shown && <PageList key={`${list.box.x},${list.box.y}`} list={list} style={place(list.box)} onChoose={choose} onClose={closeList} />}

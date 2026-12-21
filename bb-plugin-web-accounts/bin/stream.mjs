@@ -65,38 +65,64 @@ export async function streamTabs({ thread, input, liveStates, readState, writeSt
     await cast();
   }
 
+  // On a slow connection the panel gets fewer frames, not older ones: with IN_FLIGHT on their way only the newest is kept.
+  const IN_FLIGHT = 2;
+  let sent = 0, newest = null;
+  function show(frame) { if (sent < IN_FLIGHT) { sent++; send(frame); } else newest = frame; }
+  function drawn() { sent = Math.max(0, sent - 1); if (newest) { const frame = newest; newest = null; show(frame); } }
+
   async function cast(restart = false) {
     if (shown?.id === chosen && !restart) return;
     const previous = shown, tab = tabs.find((item) => item.id === chosen);
-    shown = null;
+    shown = newest = null;
     if (previous) await previous.session.detach().catch(() => {});
     if (!tab) return;
     const session = await tab.link.context.newCDPSession(tab.page);
-    const now = { id: tab.id, page: tab.page, profile: tab.profile, agent: tab.agent, session, waiting: null };
+    const now = { id: tab.id, page: tab.page, profile: tab.profile, agent: tab.agent, session };
     shown = now;
     session.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
-      if (shown !== now) return;
-      now.waiting = sessionId; // Chrome sends the next frame after the browser on the user's side has drawn this one
-      send({ type: "frame", tab: now.id, width: metadata.deviceWidth, height: metadata.deviceHeight, data });
+      // Chrome drops frames while it waits for this answer, maybe the last one, so it never waits; the panel's pace is kept by show().
+      session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+      if (shown === now) show({ type: "frame", tab: now.id, width: metadata.deviceWidth, height: metadata.deviceHeight, data });
     });
     await session.send("Page.startScreencast", { format: "jpeg", quality: 82, maxWidth: width, maxHeight: 4000 });
   }
 
-  // One step at a time: input must arrive in order, and tab changes must not overlap.
+  const debug = (error) => { if (process.env.WEB_ACCOUNTS_DEBUG) process.stderr.write(`${error.stack}\n`); };
+  // Tab changes go one at a time.
   let queue = Promise.resolve(), pending = false;
-  const step = (work) => { queue = queue.then(work).catch((error) => { if (process.env.WEB_ACCOUNTS_DEBUG) process.stderr.write(`${error.stack}\n`); }); };
+  const step = (work) => (queue = queue.then(work).catch(debug));
   function refresh() { if (pending) return; pending = true; setTimeout(() => { pending = false; step(update); }, 60); }
 
-  async function handle(message) {
-    if (message.type === "view") {
+  // Input goes in order too, but the page answers each event at its own pace. Moves and scrolls that pile up
+  // meanwhile are joined, so the page is never behind the user's hand.
+  const inputs = [];
+  let working = false, switching = Promise.resolve();
+  async function enter(message) {
+    const last = inputs.at(-1), move = (item) => item?.type === "mouse" && item.kind === "move";
+    if (move(message) && move(last)) inputs[inputs.length - 1] = message;
+    else if (message.type === "wheel" && last?.type === "wheel") Object.assign(last, message, { dx: last.dx + message.dx, dy: last.dy + message.dy });
+    else inputs.push(message);
+    if (working) return;
+    working = true;
+    await switching;
+    while (inputs.length) await handle(inputs.shift()).catch(debug);
+    working = false;
+  }
+
+  function receive(message) {
+    if (message.type === "ack") drawn();
+    else if (message.type === "view") {
       const next = Math.min(2880, Math.max(320, Math.round(message.width)));
-      if (Math.abs(next - width) > 40) { width = next; await cast(true); }
-      return;
-    }
-    if (message.type === "select") { if (tabs.some((tab) => tab.id === message.tab)) { chosen = message.tab; lastTabs = ""; await update(); } return; }
+      if (Math.abs(next - width) > 40) { width = next; step(() => cast(true)); }
+    } else if (message.type === "select") {
+      if (tabs.some((tab) => tab.id === message.tab)) switching = step(() => { chosen = message.tab; lastTabs = ""; return update(); });
+    } else enter(message);
+  }
+
+  async function handle(message) {
     if (!shown) return;
     const { page, session } = shown;
-    if (message.type === "ack") { if (shown.waiting !== null) { const sessionId = shown.waiting; shown.waiting = null; await session.send("Page.screencastFrameAck", { sessionId }); } return; }
     used(shown);
     const { x, y, modifiers = 0 } = message;
     if (message.type === "mouse" && message.kind === "down") {
@@ -127,7 +153,7 @@ export async function streamTabs({ thread, input, liveStates, readState, writeSt
 
   const watcher = fs.watch(agentsDir, refresh);
   setInterval(refresh, 1000); // a page may change its title without any event
-  input.on("line", (line) => { let message; try { message = JSON.parse(line); } catch { return; } step(() => handle(message)); });
+  input.on("line", (line) => { let message; try { message = JSON.parse(line); } catch { return; } receive(message); });
   step(update);
   await new Promise((resolve) => input.on("close", resolve));
   watcher.close();

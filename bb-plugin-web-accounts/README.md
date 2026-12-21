@@ -29,7 +29,7 @@ on the page. A window left open and unused for 12 hours is closed at the next `o
 
 The side panel tab gets its picture from `web-accounts stream <thread>` (`bin/stream.mjs`), which
 casts the shown tab as JPEG frames, also when its window is behind others. It runs only while the
-tab is visible. Chrome draws drop-down lists outside the page, so the tab shows their options
+tab is visible. A slow connection gets fewer frames, never older ones. Chrome draws drop-down lists outside the page, so the tab shows their options
 itself. Its other menus, such as the right-click one, do not appear there; the enlarge button
 opens the window on the Аккаунты page.
 
@@ -38,7 +38,7 @@ Data lives in `~/.local/share/web-accounts`: profiles, `accounts.json` (profiles
 
 ## Requirements
 
-Google Chrome, `tigervnc-standalone-server`, `tigervnc-tools`, `openbox`, `xauth`, `fonts-inter`, and
+Google Chrome, `tigervnc-standalone-server`, `tigervnc-tools`, `openbox`, `xauth`, `x11-xserver-utils`, `fonts-inter`, and
 the pinned Playwright CLI:
 
 ```sh
@@ -47,4 +47,5 @@ npm init -y && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --save-exact @play
 ```
 
 The page assumes Chrome renders at twice the pixels: keep `SCALE` in `bin/web-accounts.mjs` and
-`app.tsx` equal.
+`app.tsx` equal, and `MIN_SCREEN` too: the screen follows the size of the Аккаунты page but never gets
+smaller than that, because sites cut their content off in a narrow window.
