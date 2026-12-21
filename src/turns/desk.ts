@@ -335,17 +335,20 @@ export class TurnDesk {
   async threadSettled(threadId: string): Promise<void> {
     this.authorStarting.delete(threadId);
     const turn = this.turns.get(threadId);
-    if (turn !== undefined) {
-      await this.locked(threadId, async () => {
-        if (this.turns.get(threadId) !== turn || !(await this.isClosed(turn))) return;
-        this.forget(turn);
-        this.deps.log("info", "a teammate's turn was stopped", { thread: threadId, member: turn.memberId });
-        void this.deps.request(turn.memberId, METHODS.stopTurn, { key: turn.key }, 10_000).catch(() => undefined);
-        this.deps.release();
-      });
-    }
+    if (turn !== undefined) await this.dropIfClosed(turn);
     // Let bb send the author's own queued message first, if there is one.
     setTimeout(() => void this.next(threadId), 600).unref();
+  }
+
+  /** bb closed the turn itself: the thread is free, and the writer's agent has nothing to write to. */
+  private dropIfClosed(turn: OpenTurn): Promise<void> {
+    return this.locked(turn.threadId, async () => {
+      if (this.turns.get(turn.threadId) !== turn || !(await this.isClosed(turn))) return;
+      this.forget(turn);
+      this.deps.log("info", "a teammate's turn was stopped", { thread: turn.threadId, member: turn.memberId });
+      void this.deps.request(turn.memberId, METHODS.stopTurn, { key: turn.key }, 10_000).catch(() => undefined);
+      this.deps.release();
+    });
   }
 
   /** Give the thread to the next teammate in line, if it is free. */
@@ -376,9 +379,12 @@ export class TurnDesk {
     }).catch((error: unknown) => this.deps.log("warn", "could not pass the thread on", { thread: threadId, error: String(error) }));
   }
 
-  /** Every few seconds: finish turns that could not be closed, give up on writers that went silent, retry the queues. */
+  /** Every few seconds: let go of turns bb closed, finish turns that could not be closed, give up on writers that went silent, retry the queues. */
   async tick(name: (memberId: string) => string): Promise<void> {
     for (const turn of [...this.turns.values()]) {
+      // bb may have closed it while this plugin was not running.
+      await this.dropIfClosed(turn).catch(() => undefined);
+      if (this.turns.get(turn.threadId) !== turn) continue;
       if (turn.ending === undefined && this.now() - turn.heardAt < SILENCE_MS) continue;
       const { status, error } = turn.ending ?? { status: "failed", error: `${name(turn.memberId)}'s bb went offline before the answer was finished.` };
       await this.locked(turn.threadId, () => this.close(turn, status, error)).catch((error: unknown) =>

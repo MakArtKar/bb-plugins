@@ -84,7 +84,10 @@ export class Relay {
     this.bb = bb;
     this.db = db;
     this.settings = options.settings;
-    this.onStatus = options.onStatus;
+    // While the plugin is being unloaded its bb handle is dead already.
+    this.onStatus = () => {
+      if (this.running) options.onStatus();
+    };
     const sdk = authorSdk(bb.sdk);
     const log = (level: "info" | "warn", message: string, data?: Record<string, unknown>): void => this.log(level, message, data);
     const request = (to: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown> => this.request(to, method, params, timeoutMs);
