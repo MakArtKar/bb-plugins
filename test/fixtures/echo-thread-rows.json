@@ -1,0 +1,1133 @@
+[
+  {
+    "id": "evt_zxkhg68s2p",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 1,
+    "createdAt": 1796836788041,
+    "type": "client/turn/requested",
+    "data": {
+      "direction": "outbound",
+      "requestId": "creq_iuin9eyij3",
+      "source": "spawn",
+      "initiator": "user",
+      "senderThreadId": null,
+      "systemMessageKind": "unlabeled",
+      "systemMessageSubject": null,
+      "input": [
+        {
+          "type": "text",
+          "text": "hello from alice",
+          "mentions": []
+        }
+      ],
+      "target": {
+        "kind": "thread-start"
+      },
+      "request": {
+        "method": "thread/start",
+        "params": {}
+      },
+      "execution": {
+        "model": "echo-1",
+        "serviceTier": "default",
+        "reasoningLevel": "medium",
+        "permissionMode": "auto",
+        "source": "client/turn/requested"
+      }
+    }
+  },
+  {
+    "id": "evt_2nuwh8tdze",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 2,
+    "createdAt": 1796836788045,
+    "type": "client/thread/start",
+    "data": {
+      "direction": "outbound",
+      "source": "spawn",
+      "initiator": "user",
+      "request": {
+        "method": "thread/start",
+        "params": {}
+      }
+    }
+  },
+  {
+    "id": "evt_swghu7y3uh",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 3,
+    "createdAt": 1796836788057,
+    "type": "system/thread-provisioning",
+    "data": {
+      "provisioningId": "tpv_j6r6pnqhkt",
+      "status": "active",
+      "environmentId": null,
+      "entries": [
+        {
+          "type": "step",
+          "key": "workspace-started",
+          "text": "Preparing workspace",
+          "status": "started"
+        }
+      ]
+    }
+  },
+  {
+    "id": "evt_qagxsvwiwf",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 4,
+    "createdAt": 1796836788067,
+    "type": "system/thread-provisioning",
+    "data": {
+      "provisioningId": "tpv_j6r6pnqhkt",
+      "status": "active",
+      "environmentId": "env_nkrey4sw2b",
+      "entries": [
+        {
+          "type": "step",
+          "key": "provider-step-1-Preparing Project checkout…",
+          "text": "Preparing Project checkout…",
+          "status": "started"
+        }
+      ]
+    }
+  },
+  {
+    "id": "evt_a67p27gbnx",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 5,
+    "createdAt": 1796836788383,
+    "type": "system/thread-provisioning",
+    "data": {
+      "provisioningId": "tpv_j6r6pnqhkt",
+      "status": "active",
+      "environmentId": "env_nkrey4sw2b",
+      "entries": [
+        {
+          "type": "step",
+          "key": "provider-step-1-Preparing Project checkout…",
+          "text": "Preparing Project checkout…",
+          "status": "completed"
+        }
+      ]
+    }
+  },
+  {
+    "id": "evt_inrn9eit9s",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 6,
+    "createdAt": 1796836788520,
+    "type": "system/thread-provisioning",
+    "data": {
+      "provisioningId": "tpv_j6r6pnqhkt",
+      "status": "active",
+      "environmentId": "env_nkrey4sw2b",
+      "entries": [
+        {
+          "type": "step",
+          "key": "workspace-path",
+          "text": "Using workspace: /work/demo",
+          "startedAt": 1796836788490,
+          "status": "completed"
+        },
+        {
+          "type": "step",
+          "key": "workspace-branch",
+          "text": "Using branch: master",
+          "startedAt": 1796836788505,
+          "status": "completed",
+          "metadata": {
+            "branchName": "master"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "evt_afng2imdwk",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 7,
+    "createdAt": 1796836788536,
+    "type": "system/thread-provisioning",
+    "data": {
+      "provisioningId": "tpv_j6r6pnqhkt",
+      "status": "active",
+      "environmentId": "env_nkrey4sw2b",
+      "entries": []
+    }
+  },
+  {
+    "id": "evt_c84xtgda55",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 8,
+    "createdAt": 1796836788849,
+    "type": "system/thread-provisioning",
+    "data": {
+      "provisioningId": "tpv_j6r6pnqhkt",
+      "status": "completed",
+      "environmentId": "env_nkrey4sw2b",
+      "entries": []
+    }
+  },
+  {
+    "id": "evt_yq5se9tn8c",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 9,
+    "createdAt": 1796836789509,
+    "type": "thread/identity",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1"
+    }
+  },
+  {
+    "id": "evt_m8p9tv6j7t",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 10,
+    "createdAt": 1796836789549,
+    "type": "provider.env-resolved",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "entries": [
+        {
+          "name": "PATH",
+          "source": "shell",
+          "value": "/usr/bin:/usr/local/bin:/usr/bin:/bin:/usr/bin:/snap/bin"
+        },
+        {
+          "name": "BB_CLI",
+          "source": "shell",
+          "value": "/usr/bin:"
+        },
+        {
+          "name": "BB_SERVER_URL",
+          "source": "shell",
+          "value": "http://127.0.0.1:47886"
+        },
+        {
+          "name": "BB_HOST_DAEMON_PORT",
+          "source": "shell",
+          "value": "47888"
+        },
+        {
+          "name": "BB_PROJECT_ID",
+          "source": "shell",
+          "value": "proj_dwuqykv8dk"
+        },
+        {
+          "name": "BB_THREAD_STORAGE",
+          "source": "shell",
+          "value": "/home/alice/.bb/thread-storage/thr_source"
+        },
+        {
+          "name": "BB_THREAD_ID",
+          "source": "shell",
+          "value": "thr_source"
+        },
+        {
+          "name": "BB_ENVIRONMENT_ID",
+          "source": "shell",
+          "value": "env_nkrey4sw2b"
+        }
+      ]
+    }
+  },
+  {
+    "id": "evt_s5hdjmum5s",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 11,
+    "createdAt": 1796836789549,
+    "type": "turn/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1"
+    }
+  },
+  {
+    "id": "evt_jd8at85nzy",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 12,
+    "createdAt": 1796836789549,
+    "type": "turn/input/accepted",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "clientRequestId": "creq_iuin9eyij3"
+    }
+  },
+  {
+    "id": "evt_mqth2damwt",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 13,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "commandExecution",
+        "id": "da54efea3c-i1",
+        "command": "echo \"hello from alice\"",
+        "cwd": "/work/demo",
+        "status": "pending",
+        "approvalStatus": null,
+        "presentation": {
+          "label": {
+            "pending": "Running command",
+            "completed": "Ran command"
+          },
+          "icon": {
+            "glyph": "Terminal"
+          },
+          "title": "echo \"hello from alice\""
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_ux2kesjb4q",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 14,
+    "createdAt": 1796836789549,
+    "type": "item/commandExecution/outputDelta",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "itemId": "da54efea3c-i1",
+      "delta": "hello from alice\n"
+    }
+  },
+  {
+    "id": "evt_48ukjr26fi",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 15,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "commandExecution",
+        "id": "da54efea3c-i1",
+        "command": "echo \"hello from alice\"",
+        "cwd": "/work/demo",
+        "status": "completed",
+        "approvalStatus": null,
+        "aggregatedOutput": "hello from alice\n",
+        "exitCode": 0,
+        "durationMs": 1,
+        "presentation": {
+          "label": {
+            "pending": "Running command",
+            "completed": "Ran command"
+          },
+          "icon": {
+            "glyph": "Terminal"
+          },
+          "title": "echo \"hello from alice\""
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_muczmfwxsg",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 16,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "fileRead",
+        "id": "da54efea3c-i2",
+        "path": "/work/demo/README.md",
+        "status": "pending",
+        "presentation": {
+          "label": {
+            "pending": "Reading file",
+            "completed": "Read file"
+          },
+          "icon": {
+            "glyph": "FileText"
+          },
+          "title": "/work/demo/README.md"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_b7x6b7fwmt",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 17,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "fileRead",
+        "id": "da54efea3c-i2",
+        "path": "/work/demo/README.md",
+        "status": "completed",
+        "presentation": {
+          "label": {
+            "pending": "Reading file",
+            "completed": "Read file"
+          },
+          "icon": {
+            "glyph": "FileText"
+          },
+          "title": "/work/demo/README.md"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_8djnjjzkav",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 18,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "search",
+        "id": "da54efea3c-i3",
+        "mode": "content",
+        "query": "hello from alice",
+        "path": "/work/demo",
+        "status": "pending",
+        "presentation": {
+          "label": {
+            "pending": "Searching files",
+            "completed": "Searched files"
+          },
+          "icon": {
+            "glyph": "Search"
+          },
+          "title": "hello from alice"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_kk3v3fu5tf",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 19,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "search",
+        "id": "da54efea3c-i3",
+        "mode": "content",
+        "query": "hello from alice",
+        "path": "/work/demo",
+        "status": "completed",
+        "presentation": {
+          "label": {
+            "pending": "Searching files",
+            "completed": "Searched files"
+          },
+          "icon": {
+            "glyph": "Search"
+          },
+          "title": "hello from alice"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_riifk5ib5k",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 20,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "delegation",
+        "id": "da54efea3c-i4",
+        "childRef": "thr_source-t1-child",
+        "label": "Echo \"hello from alice\" one more time",
+        "status": "pending",
+        "background": false,
+        "presentation": {
+          "label": {
+            "pending": "Running echo child",
+            "completed": "Echo child finished"
+          },
+          "icon": {
+            "glyph": "UserRound"
+          },
+          "title": "Echo \"hello from alice\" one more time",
+          "detail": "A scripted child turn, linked to this row through its parentRef."
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_jbck79954j",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t2"
+    },
+    "threadId": "thr_source",
+    "seq": 21,
+    "createdAt": 1796836789549,
+    "type": "turn/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "parentToolCallId": "da54efea3c-i4"
+    }
+  },
+  {
+    "id": "evt_ktj3bdhzf7",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t2"
+    },
+    "threadId": "thr_source",
+    "seq": 22,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "agentMessage",
+        "id": "da54efea3c-i5",
+        "text": "",
+        "presentation": {
+          "label": {
+            "pending": "Echoing",
+            "completed": "Echoed"
+          },
+          "icon": {
+            "glyph": "Repeat"
+          }
+        },
+        "parentToolCallId": "da54efea3c-i4"
+      }
+    }
+  },
+  {
+    "id": "evt_atj7pp473c",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t2"
+    },
+    "threadId": "thr_source",
+    "seq": 23,
+    "createdAt": 1796836789549,
+    "type": "item/agentMessage/delta",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "itemId": "da54efea3c-i5",
+      "delta": "child echo: hello from alice",
+      "parentToolCallId": "da54efea3c-i4"
+    }
+  },
+  {
+    "id": "evt_k2kk36ysst",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t2"
+    },
+    "threadId": "thr_source",
+    "seq": 24,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "agentMessage",
+        "id": "da54efea3c-i5",
+        "text": "child echo: hello from alice",
+        "presentation": {
+          "label": {
+            "pending": "Echoing",
+            "completed": "Echoed"
+          },
+          "icon": {
+            "glyph": "Repeat"
+          }
+        },
+        "parentToolCallId": "da54efea3c-i4"
+      }
+    }
+  },
+  {
+    "id": "evt_6ej54tqd6a",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t2"
+    },
+    "threadId": "thr_source",
+    "seq": 25,
+    "createdAt": 1796836789549,
+    "type": "turn/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "status": "completed"
+    }
+  },
+  {
+    "id": "evt_4sn523n6hx",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 26,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "delegation",
+        "id": "da54efea3c-i4",
+        "childRef": "thr_source-t1-child",
+        "label": "Echo \"hello from alice\" one more time",
+        "status": "completed",
+        "background": false,
+        "summary": "child echo: hello from alice",
+        "presentation": {
+          "label": {
+            "pending": "Running echo child",
+            "completed": "Echo child finished"
+          },
+          "icon": {
+            "glyph": "UserRound"
+          },
+          "title": "Echo \"hello from alice\" one more time",
+          "detail": "A scripted child turn, linked to this row through its parentRef."
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_seibnh8ma2",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 27,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "planSteps",
+        "id": "da54efea3c-i6",
+        "steps": [
+          {
+            "step": "Hear the prompt",
+            "status": "completed"
+          },
+          {
+            "step": "Echo \"hello from alice\"",
+            "status": "active"
+          },
+          {
+            "step": "Write the receipt",
+            "status": "pending"
+          }
+        ],
+        "explanation": "The echo agent's three-step plan.",
+        "status": "pending",
+        "presentation": {
+          "label": {
+            "pending": "Updating plan",
+            "completed": "Updated plan"
+          },
+          "icon": {
+            "glyph": "ListTodo"
+          },
+          "title": "Echo \"hello from alice\""
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_gryhnffwa9",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 28,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "planSteps",
+        "id": "da54efea3c-i6",
+        "steps": [
+          {
+            "step": "Hear the prompt",
+            "status": "completed"
+          },
+          {
+            "step": "Echo \"hello from alice\"",
+            "status": "completed"
+          },
+          {
+            "step": "Write the receipt",
+            "status": "completed"
+          }
+        ],
+        "explanation": "The echo agent's three-step plan.",
+        "status": "completed",
+        "presentation": {
+          "label": {
+            "pending": "Updating plan",
+            "completed": "Updated plan"
+          },
+          "icon": {
+            "glyph": "ListTodo"
+          },
+          "title": "Write the receipt"
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_du88gwftxk",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 29,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "toolCall",
+        "id": "da54efea3c-i7",
+        "tool": "echo_noop",
+        "arguments": {},
+        "status": "pending",
+        "presentation": {
+          "label": {
+            "pending": "Clearing throat",
+            "completed": "Cleared throat"
+          },
+          "icon": {
+            "glyph": "Toolbox"
+          },
+          "suppress": true
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_hudu54zu2m",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 30,
+    "createdAt": 1796836789549,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "toolCall",
+        "id": "da54efea3c-i7",
+        "tool": "echo_noop",
+        "arguments": {},
+        "status": "completed",
+        "result": "ahem",
+        "presentation": {
+          "label": {
+            "pending": "Clearing throat",
+            "completed": "Cleared throat"
+          },
+          "icon": {
+            "glyph": "Toolbox"
+          },
+          "suppress": true
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_5ps99u8y3w",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 31,
+    "createdAt": 1796836789549,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "toolCall",
+        "id": "da54efea3c-i8",
+        "server": "bb",
+        "tool": "echo_stamp",
+        "arguments": {
+          "text": "hello from alice"
+        },
+        "status": "pending",
+        "presentation": {
+          "label": {
+            "pending": "Stamping receipt",
+            "completed": "Stamped receipt"
+          },
+          "icon": {
+            "glyph": "Check"
+          },
+          "tint": {
+            "light": "#1d4ed8",
+            "dark": "#93c5fd"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_pdyehj6s3u",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 32,
+    "createdAt": 1796836789625,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "toolCall",
+        "id": "da54efea3c-i8",
+        "server": "bb",
+        "tool": "echo_stamp",
+        "arguments": {
+          "text": "hello from alice"
+        },
+        "status": "completed",
+        "result": "stamped: hello from alice",
+        "presentation": {
+          "label": {
+            "pending": "Stamping receipt",
+            "completed": "Stamped receipt"
+          },
+          "icon": {
+            "glyph": "Check"
+          },
+          "tint": {
+            "light": "#1d4ed8",
+            "dark": "#93c5fd"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_9c6tjyjaea",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 33,
+    "createdAt": 1796836789625,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "extension",
+        "id": "da54efea3c-i9",
+        "kind": "echo-provider/receipt",
+        "payload": {
+          "prompt": "hello from alice",
+          "itemCount": 7,
+          "shouted": false
+        },
+        "status": "pending",
+        "presentation": {
+          "label": {
+            "pending": "Writing receipt",
+            "completed": "Wrote receipt"
+          },
+          "icon": {
+            "glyph": "echo-provider/receipt"
+          },
+          "title": "hello from alice",
+          "detail": "Echoed 7 items.",
+          "tint": {
+            "light": "#047857",
+            "dark": "#6ee7b7"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_iwtn5sfcm7",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 34,
+    "createdAt": 1796836789625,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "extension",
+        "id": "da54efea3c-i9",
+        "kind": "echo-provider/receipt",
+        "payload": {
+          "prompt": "hello from alice",
+          "itemCount": 7,
+          "shouted": false
+        },
+        "status": "completed",
+        "presentation": {
+          "label": {
+            "pending": "Writing receipt",
+            "completed": "Wrote receipt"
+          },
+          "icon": {
+            "glyph": "echo-provider/receipt"
+          },
+          "title": "hello from alice",
+          "detail": "Echoed 7 items.",
+          "tint": {
+            "light": "#047857",
+            "dark": "#6ee7b7"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_zacb6wpsun",
+    "scope": {
+      "kind": "thread"
+    },
+    "threadId": "thr_source",
+    "seq": 35,
+    "createdAt": 1796836789625,
+    "type": "thread/extensionState/updated",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "kind": "echo-provider/mood",
+      "payload": {
+        "mood": "cheerful",
+        "turnsEchoed": 1
+      }
+    }
+  },
+  {
+    "id": "evt_apsbh8vthi",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 36,
+    "createdAt": 1796836789625,
+    "type": "item/started",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "agentMessage",
+        "id": "da54efea3c-i10",
+        "text": "",
+        "presentation": {
+          "label": {
+            "pending": "Echoing",
+            "completed": "Echoed"
+          },
+          "icon": {
+            "glyph": "Repeat"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_nquuc6dfmy",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 37,
+    "createdAt": 1796836789625,
+    "type": "item/agentMessage/delta",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "itemId": "da54efea3c-i10",
+      "delta": "echo: hello from alice\nproviderOptions (server): shout=false model=echo-1 promptMode=none\nBB_ECHO_PROVIDER_GREETING=<unset>\necho_stamp: stamped: hello from alice"
+    }
+  },
+  {
+    "id": "evt_36x58ttkxw",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 38,
+    "createdAt": 1796836789625,
+    "type": "item/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "item": {
+        "type": "agentMessage",
+        "id": "da54efea3c-i10",
+        "text": "echo: hello from alice\nproviderOptions (server): shout=false model=echo-1 promptMode=none\nBB_ECHO_PROVIDER_GREETING=<unset>\necho_stamp: stamped: hello from alice",
+        "presentation": {
+          "label": {
+            "pending": "Echoing",
+            "completed": "Echoed"
+          },
+          "icon": {
+            "glyph": "Repeat"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "evt_tx8n87945z",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 39,
+    "createdAt": 1796836789625,
+    "type": "thread/tokenUsage/updated",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "tokenUsage": {
+        "total": {
+          "totalTokens": 177,
+          "inputTokens": 16,
+          "cachedInputTokens": 0,
+          "outputTokens": 161,
+          "reasoningOutputTokens": 0
+        },
+        "last": {
+          "totalTokens": 177,
+          "inputTokens": 16,
+          "cachedInputTokens": 0,
+          "outputTokens": 161,
+          "reasoningOutputTokens": 0
+        },
+        "modelContextWindow": 8192
+      }
+    }
+  },
+  {
+    "id": "evt_d88ymsd4k8",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 40,
+    "createdAt": 1796836789625,
+    "type": "thread/contextWindowUsage/updated",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "contextWindowUsage": {
+        "usedTokens": 177,
+        "modelContextWindow": 8192,
+        "estimated": true
+      }
+    }
+  },
+  {
+    "id": "evt_inv2r3ur4g",
+    "scope": {
+      "kind": "turn",
+      "turnId": "da54efea3c-t1"
+    },
+    "threadId": "thr_source",
+    "seq": 41,
+    "createdAt": 1796836789625,
+    "type": "turn/completed",
+    "data": {
+      "providerThreadId": "echo_9a0be4d37739_1",
+      "status": "completed"
+    }
+  }
+]
