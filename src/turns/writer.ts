@@ -31,6 +31,8 @@ export interface Outgoing {
   /** held: waits in bb's queue. sent: on its way to the mirror agent. shown: the copy shows its turn. */
   message: "held" | "sent" | "shown";
   sentAt: number | null;
+  /** bb's id for the message once the mirror agent has it. */
+  requestId: string | null;
   /** The copy has shown everything before this turn. */
   reached: boolean;
   answer: "none" | "running" | "done";
@@ -195,6 +197,7 @@ export class TurnWriter implements OwnTurns {
       turnId: null,
       message,
       sentAt: message === "sent" ? this.now() : null,
+      requestId: null,
       reached: false,
       answer: "none",
       batch: 0,
@@ -294,18 +297,19 @@ export class TurnWriter implements OwnTurns {
     this.deps.release();
   }
 
-  typed(mirror: Mirror, text: string): { key: string; turnId: string | null } | { refused: string } {
+  typed(mirror: Mirror, message: { requestId: string; text: string }): { key: string; turnId: string | null } | { refused: string } {
     const name = this.deps.name(mirror.memberId);
-    const waiting = this.all(mirror.mirrorId!).filter((out) => out.message !== "shown");
-    const out =
-      waiting.find((candidate) => candidate.message === "sent" && visibleText(candidate.input) === text) ??
-      waiting.find((candidate) => candidate.message === "sent");
+    const mine = this.all(mirror.mirrorId!);
+    const waiting = mine.filter((out) => out.message === "sent" && out.requestId === null);
+    const out = mine.find((candidate) => candidate.requestId === message.requestId) ?? waiting.find((candidate) => visibleText(candidate.input) === message.text) ?? waiting[0];
     if (out === undefined) {
       if (!canWrite(mirror.thread)) return { refused: `${name} does not let teammates write in this thread.` };
       if (!this.deps.isOnline(mirror.memberId)) return { refused: `${name} is offline. Send the message again later.` };
-      const created = this.create(mirror, null, [{ type: "text", text, mentions: [] }], "sent");
+      const created = this.create(mirror, null, [{ type: "text", text: message.text, mentions: [] }], "sent");
+      this.change(created.key, (next) => (next.requestId = message.requestId));
       return { key: created.key, turnId: null };
     }
+    if (out.requestId === null) this.change(out.key, (next) => (next.requestId = message.requestId));
     return { key: out.key, turnId: out.turnId };
   }
 
@@ -316,8 +320,10 @@ export class TurnWriter implements OwnTurns {
 
   stopped(key: string): void {
     const stream = this.streams.get(key);
+    const out = this.get(key);
     if (stream !== undefined) this.end(stream, { status: "interrupted" });
-    else if (this.get(key)?.answer === "running") this.stoppedEarly.add(key);
+    else if (out?.answer === "running") this.stoppedEarly.add(key);
+    else if (out?.answer === "none") this.drop(out);
   }
 
   /** The author stopped the turn, or gave up on it. */

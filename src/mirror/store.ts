@@ -19,6 +19,8 @@ export interface Replay {
   askedSeq: number;
   /** The message was typed here: the key of the turn this bb asked the author for. */
   typedKey: string | null;
+  /** bb's id for that message in the mirror thread. */
+  typedRequest: string | null;
   /** Shown before an earlier turn, because the user pressed "Send now". */
   early: boolean;
 }

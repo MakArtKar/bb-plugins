@@ -5,9 +5,10 @@
 // The route may change with any bb release, so writing is on only for releases
 // it was checked with. On another release teammates can still read.
 
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 
 /** bb releases (major.minor) this file was checked with. */
 export const CHECKED_BB_VERSIONS: readonly string[] = ["0.52"];
@@ -28,15 +29,39 @@ interface DaemonAuth {
   hostKey: string;
 }
 
+const READ_SESSION = `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1], { readOnly: true });
+const row = db.prepare("SELECT id FROM host_daemon_sessions WHERE status = 'active' AND host_id = ? ORDER BY updated_at DESC LIMIT 1").get(process.argv[2]);
+process.stdout.write(typeof row?.id === "string" ? row.id : "");
+`;
+
+/**
+ * Reads bb's database in a process of its own. Never open bb.db inside the
+ * server: a second SQLite library in one process drops the locks of the first
+ * when it closes the file, and that crashes bb.
+ */
+async function readSessionId(database: string, hostId: string): Promise<string> {
+  const { stdout } = await promisify(execFile)(process.execPath, ["--no-warnings", "-e", READ_SESSION, database, hostId], {
+    timeout: 10_000,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  if (stdout === "") throw new CoreEventsError("bb's machine is not connected");
+  return stdout;
+}
+
 export class CoreEvents {
   private readonly dataDir: string;
   private readonly baseUrl: () => string;
   private readonly fetchImpl: typeof fetch;
+  private readonly readSession: (database: string, hostId: string) => Promise<string>;
+  private sessionId: string | null = null;
 
-  constructor(options: { dataDir: string; baseUrl: () => string; fetchImpl?: typeof fetch }) {
+  constructor(options: { dataDir: string; baseUrl: () => string; fetchImpl?: typeof fetch; readSession?: typeof readSessionId }) {
     this.dataDir = options.dataDir;
     this.baseUrl = options.baseUrl;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.readSession = options.readSession ?? readSessionId;
   }
 
   /** The machine this server's own daemon runs on. Threads elsewhere need another daemon's key. */
@@ -51,29 +76,30 @@ export class CoreEvents {
     return { hostId, hostKey };
   }
 
-  private sessionId(hostId: string): string {
-    const db = new DatabaseSync(join(this.dataDir, "bb.db"), { readOnly: true });
-    try {
-      const row = db
-        .prepare("SELECT id FROM host_daemon_sessions WHERE status = 'active' AND host_id = ? ORDER BY updated_at DESC LIMIT 1")
-        .get(hostId) as { id?: unknown } | undefined;
-      if (typeof row?.id !== "string") throw new CoreEventsError("bb's machine is not connected");
-      return row.id;
-    } finally {
-      db.close();
-    }
+  /** The daemon's session with the server; it changes when the daemon reconnects. */
+  private async session(hostId: string, fresh: boolean): Promise<string> {
+    if (fresh || this.sessionId === null) this.sessionId = await this.readSession(join(this.dataDir, "bb.db"), hostId);
+    return this.sessionId;
   }
 
   async append(threadId: string, events: readonly CoreEvent[]): Promise<void> {
     if (events.length === 0) return;
     const { hostId, hostKey } = await this.auth();
-    const response = await this.fetchImpl(`${this.baseUrl()}/internal/session/events`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${hostKey}` },
-      body: JSON.stringify({ sessionId: this.sessionId(hostId), eventGroups: [{ threadId, events }] }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    const text = await response.text();
+    const send = async (sessionId: string): Promise<{ response: Response; text: string }> => {
+      const response = await this.fetchImpl(`${this.baseUrl()}/internal/session/events`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${hostKey}` },
+        body: JSON.stringify({ sessionId, eventGroups: [{ threadId, events }] }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      return { response, text: await response.text() };
+    };
+    const known = await this.session(hostId, false);
+    let { response, text } = await send(known);
+    if (!response.ok && response.status !== 400) {
+      const current = await this.session(hostId, true);
+      if (current !== known) ({ response, text } = await send(current));
+    }
     if (!response.ok) throw new CoreEventsError(`bb refused the turn: HTTP ${response.status} ${text.slice(0, 300)}`);
     let rejected: unknown;
     try {

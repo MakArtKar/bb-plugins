@@ -2,8 +2,8 @@
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { isNotFound } from "../mirror/host.ts";
-import type { EventsReader } from "../share/feed.ts";
 import type { AgentThreads } from "../turns/writer.ts";
+import { eventsReader } from "./sdk.ts";
 
 /** bb's project for threads without one: each gets an empty folder of its own. */
 const PERSONAL_PROJECT = "proj_personal";
@@ -40,6 +40,6 @@ export function createAgentThreads(bb: BbPluginApi, settings: () => { agentProvi
         throw error;
       }
     },
-    events: sdk.threads.events as unknown as EventsReader,
+    events: eventsReader(sdk),
   };
 }

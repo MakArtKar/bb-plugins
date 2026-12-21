@@ -130,7 +130,7 @@ export function createMirrorBridge(send: (message: Record<string, unknown>) => v
 
   function callFetch(
     session: Session,
-    args: { replayId: string | null; text?: string; afterSeq: number; waitMs: number; first: boolean },
+    args: { replayId: string | null; typed?: { requestId: string; text: string }; afterSeq: number; waitMs: number; first: boolean },
   ): Promise<MirrorFetchResult | { status: "error"; message: string }> {
     requestCounter += 1;
     const id = `multiplayer-${requestCounter}`;
@@ -176,7 +176,7 @@ export function createMirrorBridge(send: (message: Record<string, unknown>) => v
     return new TurnReplayer({ rootTurnId: `note-${Date.now().toString(36)}-${localItemCounter}`, inputRequestId: null });
   }
 
-  async function runReplay(session: Session, turn: ActiveTurn, source: { replayId: string | null; text: string }): Promise<void> {
+  async function runReplay(session: Session, turn: ActiveTurn, source: { replayId: string } | { replayId: null; typed: { requestId: string; text: string } }): Promise<void> {
     let afterSeq = session.cursor;
     let failures = 0;
     let replayer: TurnReplayer | null = null;
@@ -186,8 +186,7 @@ export function createMirrorBridge(send: (message: Record<string, unknown>) => v
     const stop = (status: "completed" | "failed" | "interrupted", note?: string) => finish((replayer ?? placeholderReplayer()).abort(status, note));
     while (!turn.aborted) {
       const result = await callFetch(session, {
-        replayId: source.replayId,
-        ...(source.replayId === null ? { text: source.text } : {}),
+        ...source,
         afterSeq,
         waitMs: FETCH_WAIT_MS,
         first: replayer === null,
@@ -242,7 +241,11 @@ export function createMirrorBridge(send: (message: Record<string, unknown>) => v
       .at(-1)?.replayId;
     const turn: ActiveTurn = { aborted: false, replayer: null };
     session.active = turn;
-    void runReplay(session, turn, { replayId: replayId ?? null, text: requestText(input).slice(0, 100_000) })
+    void runReplay(
+      session,
+      turn,
+      replayId === undefined ? { replayId: null, typed: { requestId: clientRequestId, text: requestText(input).slice(0, 100_000) } } : { replayId },
+    )
       .catch((error: unknown) => {
         log(`replay crashed: ${error instanceof Error ? error.stack : String(error)}`);
         if (!turn.aborted) {

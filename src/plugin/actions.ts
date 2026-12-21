@@ -8,6 +8,7 @@ import { METHODS, MIRROR_PROVIDER_ID, listThreadsResultSchema, readRecordsResult
 import { turnWriters } from "../turns/authors.ts";
 import { pastTurns, type PastTurns } from "../turns/transcript.ts";
 import type { Relay, TeamStatus } from "./relay.ts";
+import { eventsReader } from "./sdk.ts";
 
 export interface TeammateThread {
   memberId: string;
@@ -155,7 +156,7 @@ export class Actions {
     const thread = await this.bb.sdk.threads.get({ threadId });
     const isCopy = thread.providerId === MIRROR_PROVIDER_ID;
     if (!isCopy && !relay.desk.hasForeignTurns(threadId, thread.sourceThreadId)) return none;
-    const writers = await turnWriters(this.bb.sdk.threads.events as unknown as EventsReader, threadId, isCopy);
+    const writers = await turnWriters(eventsReader(this.bb.sdk), threadId, isCopy);
     const me = relay.me()?.id ?? "";
     const mirror = isCopy ? relay.store.byThread(threadId) : null;
     // In my own thread every unmarked turn is mine. In a copy the author wrote at least one.

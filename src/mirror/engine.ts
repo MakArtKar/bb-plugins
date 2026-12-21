@@ -29,10 +29,10 @@ export interface OwnTurns {
   /** The mirror has shown everything before this turn: its message may go now. */
   reached(key: string): void;
   /** A typed message reached the mirror agent. */
-  typed(mirror: Mirror, text: string): { key: string; turnId: string | null } | { refused: string };
+  typed(mirror: Mirror, message: { requestId: string; text: string }): { key: string; turnId: string | null } | { refused: string };
   /** The mirror agent has started to show the turn. */
   shown(key: string): void;
-  /** The user pressed Stop in the mirror while their own turn ran. */
+  /** The user pressed Stop in the mirror while their own turn ran or waited. */
   stopped(key: string): void;
 }
 
@@ -78,6 +78,10 @@ export class MirrorEngine {
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly pulls = new Map<string, { again: boolean; done: Promise<void> }>();
   private readonly waiters = new Map<string, Set<() => void>>();
+  /** Typed messages the mirror agent waits for a turn for: by mirror thread. */
+  private readonly waitingTyped = new Map<string, { key: string; requestId: string }>();
+  /** Typed messages whose turn in the mirror is over; a question about one may still arrive. */
+  private readonly endedTyped = new Set<string>();
   /** When a member was last seen online. */
   private readonly lastOnline = new Map<string, number>();
   private readonly deps: EngineDeps;
@@ -372,6 +376,7 @@ export class MirrorEngine {
       askedAt: null,
       askedSeq: resume?.fromSeq ?? mirror.shownEnd,
       typedKey: null,
+      typedRequest: null,
       early: false,
     };
     const { shownStart } = mirror;
@@ -424,6 +429,7 @@ export class MirrorEngine {
   /** The turn needs no more showing: shown to its end, or stopped by the user. */
   private finished(mirror: Mirror, replay: Replay): void {
     const { store } = this.deps;
+    this.typedOver(replay.typedRequest);
     const end = store.endOfTurn(mirror.memberId, mirror.sourceId, replay.rootTurnId) ?? replay.startSeq;
     this.update(mirror.memberId, mirror.sourceId, (current) => {
       if (current.replay?.id !== replay.id) return;
@@ -436,6 +442,12 @@ export class MirrorEngine {
       store.prune(mirror.memberId, mirror.sourceId, current.shownEnd);
     });
     this.pumpSoon(mirror);
+  }
+
+  private typedOver(requestId: string | null): void {
+    if (requestId === null) return;
+    this.endedTyped.add(requestId);
+    if (this.endedTyped.size > 500) this.endedTyped.delete(this.endedTyped.values().next().value!);
   }
 
   // ---- the mirror agent's questions ----------------------------------------------------------
@@ -461,13 +473,16 @@ export class MirrorEngine {
     return mirror !== null && (mirror.mirrorId === null || mirror.mirrorId === threadId) ? mirror : null;
   }
 
-  private look(params: { replayId: string | null; text?: string | undefined; afterSeq: number; first: boolean }, threadId: string): MirrorFetchResult {
+  private look(params: MirrorFetchParams & { first: boolean }, threadId: string): MirrorFetchResult {
     const mirror = this.mirrorOf(params, threadId);
     if (mirror === null) return { ...NOTHING, status: "unknown" };
     let { replay } = mirror;
     let { first } = params;
-    if (params.replayId === null && (replay === null || replay.typedKey === null)) {
-      const opened = this.openTyped(mirror, params.text ?? "");
+    if (params.replayId === null) {
+      if (params.typed === undefined || this.endedTyped.has(params.typed.requestId)) return { ...NOTHING, status: "unknown" };
+    }
+    if (params.replayId === null && replay?.typedRequest !== params.typed!.requestId) {
+      const opened = this.openTyped(mirror, params.typed!);
       if ("status" in opened) return opened;
       replay = opened;
       first = true;
@@ -477,14 +492,15 @@ export class MirrorEngine {
   }
 
   /** A message typed in the mirror: find the turn the author gave it. */
-  private openTyped(mirror: Mirror, text: string): Replay | MirrorFetchResult {
+  private openTyped(mirror: Mirror, message: { requestId: string; text: string }): Replay | MirrorFetchResult {
     const { store, own } = this.deps;
     if (mirror.state !== "active") return { ...NOTHING, status: "refused", message: "This thread is not shared with you any more." };
-    const mine = own.typed(mirror, text);
+    const mine = own.typed(mirror, message);
     if ("refused" in mine) return { ...NOTHING, status: "refused", message: mine.refused };
     const turn = mine.turnId === null ? null : store.turn(mirror, mine.turnId);
     if (turn === null) {
       if (this.isGone(mirror.memberId)) return { ...NOTHING, status: "refused", message: "The author's bb went offline. Send the message again later." };
+      this.waitingTyped.set(mirror.mirrorId!, { key: mine.key, requestId: message.requestId });
       return { ...NOTHING, status: "waiting" };
     }
     const early = store.nextTurn(mirror)?.turnId !== turn.turnId;
@@ -499,8 +515,10 @@ export class MirrorEngine {
       askedAt: this.now(),
       askedSeq: fromSeq,
       typedKey: mine.key,
+      typedRequest: message.requestId,
       early,
     };
+    this.waitingTyped.delete(mirror.mirrorId!);
     // A marker turn may still be on its way to the mirror; it is behind this one now.
     if (mirror.replay !== null) this.putBack(mirror, mirror.replay);
     this.update(mirror.memberId, mirror.sourceId, (current) => {
@@ -563,18 +581,27 @@ export class MirrorEngine {
   async settled(mirrorId: string, interruptedBy: () => Promise<string | null>): Promise<void> {
     const before = this.deps.store.byThread(mirrorId);
     if (before === null) return;
-    if (before.replay === null || before.replay.askedAt === null) {
+    const waiting = this.waitingTyped.get(mirrorId);
+    if (waiting === undefined && (before.replay === null || before.replay.askedAt === null)) {
       this.pumpSoon(before);
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, STOP_CHECK_MS));
+    if ((await this.deps.host.state(mirrorId)) !== "idle") return;
+    if (waiting !== undefined && this.waitingTyped.get(mirrorId) === waiting) {
+      // Stopped before the author gave it a turn.
+      this.waitingTyped.delete(mirrorId);
+      this.typedOver(waiting.requestId);
+      this.deps.own.stopped(waiting.key);
+    }
     const mirror = this.deps.store.byThread(mirrorId);
-    if (mirror?.replay?.id !== before.replay.id || (await this.deps.host.state(mirrorId)) !== "idle") return;
+    if (mirror === null || mirror.replay === null || mirror.replay.id !== before.replay?.id) return;
     const { replay } = mirror;
     if ((await interruptedBy()) === "manual-stop") {
       if (replay.typedKey !== null) this.deps.own.stopped(replay.typedKey);
       this.finished(mirror, replay);
     } else {
+      this.typedOver(replay.typedRequest);
       this.putBack(mirror, replay);
       this.pumpSoon(mirror);
     }

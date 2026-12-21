@@ -37,7 +37,8 @@ export interface AuthorSdk {
     events: EventsReader;
     getPluginMetadata(args: { threadId: string }): Promise<Record<string, unknown>>;
     updatePluginMetadata(args: { threadId: string; set: { visibility: string } }): Promise<unknown>;
-    experimental_listPluginMetadata(args: { threadIds: readonly string[] }): Promise<Record<string, Record<string, unknown>>>;
+    /** Only the threads that have any. */
+    experimental_listPluginMetadata(args: { threadIds: string[] }): Promise<ReadonlyArray<{ threadId: string; metadata: Record<string, unknown> }>>;
   };
   projects: { list(): Promise<ReadonlyArray<{ id: string; name: string }>> };
 }
@@ -131,9 +132,10 @@ export class Sharing {
     for (let offset = 0; out.length < MAX_SHARED; offset += LIST_PAGE) {
       const page = await this.deps.sdk.threads.list({ archived: false, limit: LIST_PAGE, offset });
       if (page.length > 0) {
-        const metadata = await this.deps.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map((thread) => thread.id) });
+        const rows = await this.deps.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map((thread) => thread.id) });
+        const metadata = new Map(rows.map((row) => [row.threadId, row.metadata]));
         for (const thread of page) {
-          const shared = await this.toShared(thread, this.visibilityOf(thread, metadata[thread.id] ?? {}), names.get(thread.projectId) ?? null);
+          const shared = await this.toShared(thread, this.visibilityOf(thread, metadata.get(thread.id) ?? {}), names.get(thread.projectId) ?? null);
           if (shared !== null) out.push(shared);
         }
       }

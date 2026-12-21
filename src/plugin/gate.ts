@@ -7,10 +7,10 @@
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { PromptInput } from "@get-bb/plugin-sdk/provider-bridge";
-import type { EventsReader } from "../share/feed.ts";
 import { MIRROR_PROVIDER_ID, PLUGIN_ID } from "../shared/wire.ts";
 import { isNote, noteText } from "../turns/notes.ts";
 import type { Relay } from "./relay.ts";
+import { eventsReader } from "./sdk.ts";
 
 /** Ask again on our own, in case nothing else does. */
 const ASK_AGAIN_MS = 30_000;
@@ -21,7 +21,7 @@ const RECHECK_AFTER_MS = 1_000;
 type Row = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["queuedMessages"]["list"]>>[number];
 
 export function registerGate(bb: BbPluginApi, relay: Relay): void {
-  const events = bb.sdk.threads.events as unknown as EventsReader;
+  const events = eventsReader(bb.sdk);
   const recheck = (): void => void bb.experimental_hooks.recheck("message.dispatch").catch(() => undefined);
   /** Messages whose note could not be added; they go without one. */
   const without = new Set<string>();

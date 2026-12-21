@@ -111,10 +111,13 @@ export function createCli(options: { relay: Relay; actions: Actions }) {
         options: { json },
         run: ({ positionals, options }, ctx) =>
           attempt(async () => {
-            const id = threadId(positionals.thread, ctx.threadId);
-            if (positionals.visibility !== undefined) {
-              const wanted = visibilitySchema.safeParse(positionals.visibility);
-              if (!wanted.success) throw new PluginCliError(`Unknown visibility ${String(positionals.visibility)}`, { code: "bad_visibility", hint: "Use hidden, read-only or public." });
+            // `share <thread>` shows that thread's visibility.
+            const onlyThread = positionals.thread === undefined && String(positionals.visibility).startsWith("thr_");
+            const visibility = onlyThread ? undefined : positionals.visibility;
+            const id = threadId(onlyThread ? positionals.visibility : positionals.thread, ctx.threadId);
+            if (visibility !== undefined) {
+              const wanted = visibilitySchema.safeParse(visibility);
+              if (!wanted.success) throw new PluginCliError(`Unknown visibility ${String(visibility)}`, { code: "bad_visibility", hint: "Use hidden, read-only or public." });
               await relay.setVisibility(id, wanted.data satisfies Visibility);
             }
             const info = await actions.threadInfo(id);

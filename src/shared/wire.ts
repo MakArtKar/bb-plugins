@@ -159,8 +159,8 @@ export function parseReplayMarker(text: string): { replayId: string; by: string 
 export const mirrorFetchParamsSchema = z.object({
   /** Null for a message typed in the mirror: its turn is the one this bb asked the author for. */
   replayId: z.string().min(1).max(80).nullable(),
-  /** The typed message, when replayId is null. */
-  text: z.string().optional(),
+  /** The typed message and bb's id for it, when replayId is null. */
+  typed: z.object({ requestId: z.string().min(1).max(200), text: z.string() }).optional(),
   afterSeq: z.number().int().nonnegative(),
   first: z.boolean().default(false),
   waitMs: z.number().int().min(0).max(20_000).default(0),

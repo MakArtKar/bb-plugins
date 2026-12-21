@@ -7,7 +7,7 @@ import type { MemberInfo } from "../../hub/protocol.ts";
 import { MirrorEngine } from "../mirror/engine.ts";
 import { createMirrorHost, isNotFound } from "../mirror/host.ts";
 import { MirrorStore } from "../mirror/store.ts";
-import { Sharing, type AuthorSdk, type OwnThread } from "../share/sharing.ts";
+import { Sharing, type OwnThread } from "../share/sharing.ts";
 import {
   EVENTS,
   METHODS,
@@ -29,6 +29,7 @@ import { TurnDesk } from "../turns/desk.ts";
 import { TurnWriter } from "../turns/writer.ts";
 import { createAgentThreads } from "./helpers.ts";
 import type { SqlDatabase } from "./db.ts";
+import { authorSdk } from "./sdk.ts";
 
 export interface RelaySettings {
   hubUrl: string;
@@ -79,7 +80,7 @@ export class Relay {
     this.db = db;
     this.settings = options.settings;
     this.onStatus = options.onStatus;
-    const sdk = bb.sdk as unknown as AuthorSdk;
+    const sdk = authorSdk(bb.sdk);
     const log = (level: "info" | "warn", message: string, data?: Record<string, unknown>): void => this.log(level, message, data);
     const request = (to: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown> => this.request(to, method, params, timeoutMs);
     const isOnline = (memberId: string): boolean => this.online.has(memberId);
