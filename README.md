@@ -58,8 +58,8 @@ deleted together with theirs. You can archive or delete it for yourself.
 
 **Writing in it.** One person writes at a time; other messages wait in line.
 Your agent sees the conversation, but not your teammate's files. The author's
-agent learns about your message with the author's next one. Both of you can stop
-your agent's answer. If your agent asks something, you get the question in the
+agent learns about your message with the author's next one. You and the author
+can both stop your agent's answer. If your agent asks something, you get the question in the
 same thread. While the author is offline, your message waits.
 
 **From the command line**, also for your agents:

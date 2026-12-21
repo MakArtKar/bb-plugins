@@ -231,7 +231,7 @@
         {
           "name": "BB_SERVER_URL",
           "source": "shell",
-          "value": "http://127.0.0.1:47886"
+          "value": "http://127.0.0.1:38886"
         },
         {
           "name": "BB_HOST_DAEMON_PORT",
