@@ -118,8 +118,8 @@ export const turnKeyParamsSchema = z.object({ key: turnKeySchema });
 
 export const appendTurnParamsSchema = z.object({
   key: turnKeySchema,
-  /** Counts up from 1, so a batch sent twice is written once. */
-  batch: z.number().int().positive(),
+  /** Counts up from 1, so a batch sent twice is written once. An old number with no records says "still here". */
+  batch: z.number().int().nonnegative(),
   records: z.array(sharedRecordSchema).max(2000),
   done: z
     .object({

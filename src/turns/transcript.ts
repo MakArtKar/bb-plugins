@@ -2,6 +2,7 @@
 
 import { isRecord, rowTurnId, type ThreadEventRow } from "../shared/records.ts";
 import type { EventsReader } from "../share/feed.ts";
+import { parseReplayMarker } from "../shared/wire.ts";
 
 export interface PastTurn {
   turnId: string;
@@ -10,6 +11,8 @@ export interface PastTurn {
   asked: string;
   answered: string;
   ended: boolean;
+  /** In a copy of a teammate's thread: who wrote the turn. Null for a message typed in this bb. */
+  by: string | null;
 }
 
 export interface PastTurns {
@@ -37,6 +40,17 @@ export function visibleText(input: unknown): string {
     .trim();
 }
 
+/** Who wrote a message that this plugin sent into a copy; null for any other message. */
+export function markedWriter(input: unknown): string | null {
+  if (!Array.isArray(input)) return null;
+  for (const part of input) {
+    if (!isRecord(part) || part.visibility !== "agent-only" || typeof part.text !== "string") continue;
+    const marker = parseReplayMarker(part.text);
+    if (marker !== null) return marker.by;
+  }
+  return null;
+}
+
 /** Turns after `afterSeq`, the newest first to be kept when the text is longer than `maxChars`. */
 export async function pastTurns(
   events: EventsReader,
@@ -45,6 +59,7 @@ export async function pastTurns(
 ): Promise<PastTurns> {
   const afterSeq = options.afterSeq ?? 0;
   const requests = new Map<string, string>();
+  const writers = new Map<string, string>();
   const accepted = new Map<string, string[]>();
   const answers = new Map<string, string>();
   const ended = new Set<string>();
@@ -72,6 +87,8 @@ export async function pastTurns(
         const text = visibleText(data.input);
         chars += text.length;
         requests.set(String(data.requestId), text);
+        const by = markedWriter(data.input);
+        if (by !== null) writers.set(String(data.requestId), by);
       } else if (turnId === null) {
         continue;
       } else if (row.type === "turn/completed") {
@@ -99,6 +116,7 @@ export async function pastTurns(
     asked: (accepted.get(turnId) ?? []).map((id) => requests.get(id) ?? "").filter((text) => text !== "").join("\n\n"),
     answered: answers.get(turnId) ?? "",
     ended: ended.has(turnId),
+    by: writers.get(accepted.get(turnId)?.[0] ?? "") ?? null,
   }));
   let total = 0;
   const kept: PastTurn[] = [];
@@ -121,10 +139,10 @@ function clip(text: string, max: number): string {
 }
 
 /** `writer` names who asked in each turn. */
-export function transcriptText(turns: readonly PastTurn[], writer: (turnId: string) => string): string {
+export function transcriptText(turns: readonly PastTurn[], writer: (turn: PastTurn) => string): string {
   return turns
     .map((turn) => {
-      const name = writer(turn.turnId);
+      const name = writer(turn);
       const lines: string[] = [];
       if (turn.asked !== "") lines.push(`${name}: ${turn.asked}`);
       if (turn.answered !== "") lines.push(`${name}'s agent: ${turn.answered}`);

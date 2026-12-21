@@ -68,7 +68,7 @@ export async function noteText(
   // The request of the first turn comes a few records before its start.
   const { turns } = await pastTurns(events, threadId, { afterSeq: Math.max(0, afterSeq - 5), maxChars: MAX_NOTE_CHARS });
   const wanted = new Set(ids);
-  const text = transcriptText(turns.filter((turn) => wanted.has(turn.turnId)), (turnId) => name(turnWriter(turnId) ?? ""));
+  const text = transcriptText(turns.filter((turn) => wanted.has(turn.turnId)), (turn) => name(turnWriter(turn.turnId) ?? ""));
   return [
     `<teammate-turns ids="${ids.join(",")}">`,
     "Since your last answer, teammates wrote in this thread and their own agents answered them. The user sees these messages above.",

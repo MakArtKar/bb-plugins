@@ -102,9 +102,17 @@ export class TurnDesk {
     this.deps.db.prepare("DELETE FROM desk_turns WHERE thread_id = ?").run(turn.threadId);
   }
 
-  /** Whether a teammate has ever written in this thread. */
-  hasForeignTurns(threadId: string): boolean {
-    return this.deps.db.prepare("SELECT 1 FROM written_threads WHERE thread_id = ?").get(threadId) !== undefined;
+  /** Whether a teammate has ever written in this thread, or in the one it was forked from. */
+  hasForeignTurns(threadId: string, forkedFrom: string | null): boolean {
+    const known = (id: string): boolean => this.deps.db.prepare("SELECT 1 FROM written_threads WHERE thread_id = ?").get(id) !== undefined;
+    if (known(threadId)) return true;
+    if (forkedFrom === null || !known(forkedFrom)) return false;
+    this.markWritten(threadId); // so that forks of this fork know it too
+    return true;
+  }
+
+  private markWritten(threadId: string): void {
+    this.deps.db.prepare("INSERT OR IGNORE INTO written_threads (thread_id) VALUES (?)").run(threadId);
   }
 
   runningTurn(threadId: string): { memberId: string; turnId: string } | null {
@@ -208,7 +216,7 @@ export class TurnDesk {
     // Saved first: if bb stops between the two, the turn is closed on the next start.
     this.turns.set(threadId, turn);
     this.save(turn);
-    this.deps.db.prepare("INSERT OR IGNORE INTO written_threads (thread_id) VALUES (?)").run(threadId);
+    this.markWritten(threadId);
     try {
       await this.deps.core.append(threadId, [
         {

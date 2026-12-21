@@ -14,8 +14,13 @@ export interface Replay {
   fromSeq: number;
   inputRequestId: string | null;
   sentAt: number;
-  /** Last time the mirror agent asked for records. */
+  /** Last time the mirror agent asked for records, and the seq it had reached. */
   askedAt: number | null;
+  askedSeq: number;
+  /** The message was typed here: the key of the turn this bb asked the author for. */
+  typedKey: string | null;
+  /** Shown before an earlier turn, because the user pressed "Send now". */
+  early: boolean;
 }
 
 export interface Mirror {
@@ -37,8 +42,10 @@ export interface Mirror {
   /** Where the last handed-over turn ended. */
   shownEnd: number;
   replay: Replay | null;
+  /** Later turns that were shown before `shownStart` reached them. */
+  shownEarly: string[];
   /** A turn cut short because its author went offline: show the rest later. */
-  resume: { rootTurnId: string; fromSeq: number; inputRequestId: string | null } | null;
+  resume: { rootTurnId: string; startSeq: number; fromSeq: number } | null;
 }
 
 export interface NextTurn {
@@ -144,8 +151,22 @@ export class MirrorStore {
     const starts = this.db
       .prepare("SELECT seq, type, turn_id, data FROM records WHERE member_id = ? AND source_id = ? AND type = 'turn/started' AND seq > ? ORDER BY seq LIMIT 50")
       .all(memberId, sourceId, mirror.shownStart) as RecordRow[];
-    const start = starts.map(toRecord).find((record) => record.turnId !== null && record.data.parentToolCallId === undefined);
-    if (start === undefined) return null;
+    const start = starts.map(toRecord).find(
+      (record) => record.turnId !== null && record.data.parentToolCallId === undefined && !mirror.shownEarly.includes(record.turnId),
+    );
+    return start === undefined ? null : this.describe(mirror, start);
+  }
+
+  /** A turn by its id, once its start has arrived. */
+  turn(mirror: Mirror, turnId: string): NextTurn | null {
+    const row = this.db
+      .prepare("SELECT seq, type, turn_id, data FROM records WHERE member_id = ? AND source_id = ? AND type = 'turn/started' AND turn_id = ? LIMIT 1")
+      .get(mirror.memberId, mirror.sourceId, turnId) as RecordRow | undefined;
+    return row === undefined ? null : this.describe(mirror, toRecord(row));
+  }
+
+  private describe(mirror: Mirror, start: SharedRecord): NextTurn | null {
+    const { memberId, sourceId } = mirror;
     const turnId = start.turnId!;
     const ended = this.endOfTurn(memberId, sourceId, turnId) !== null;
     const accepted = this.db
