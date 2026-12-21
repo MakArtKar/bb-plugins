@@ -120,6 +120,10 @@ export class FakeBb {
     this.settings = settings;
   }
 
+  get token(): string {
+    return this.settings.token ?? "";
+  }
+
   async start(): Promise<this> {
     writeFileSync(join(this.dataDir, "auth.json"), JSON.stringify({ hostId: "host_main", hostKey: "key_main" }));
     this.database = new Database(join(this.dataDir, "bb.db"));

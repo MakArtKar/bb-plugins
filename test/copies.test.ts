@@ -128,4 +128,24 @@ describe.concurrent("a teammate's thread", () => {
     await until("caught up", () => bob.turns(copy).length === 3 && bob.turns(copy)[2]?.status === "completed");
     expect(bob.talk(copy)).toEqual(alice.talk(source));
   });
+
+  it("works for a name in another alphabet, and after leaving and coming back", async () => {
+    const made = await team();
+    const [alice, georgy] = await Promise.all([made.join("Alice"), made.join("Георгий")]);
+    const { source, copy } = await shared(alice, georgy);
+    georgy.agent = () => "привет";
+    await georgy.type(copy, "вопрос");
+    await until("the answer", () => alice.turns(source)[1]?.answered === "привет");
+    const authors = await alice.host.harness.behavior.callRpc("authors", { threadId: source });
+    expect(JSON.stringify(authors)).toContain("Георгий");
+    const { hubUrl, token } = (await georgy.host.harness.behavior.callRpc("status")) as { hubUrl: string; token?: string };
+    expect(token).toBeUndefined();
+    await georgy.host.harness.behavior.callRpc("leave");
+    await alice.type(source, "while away");
+    await until("answered", () => alice.turns(source)[2]?.status === "completed");
+    expect(georgy.turns(copy)).toHaveLength(2);
+    await georgy.host.harness.behavior.callRpc("join", { hubUrl, token: georgy.token });
+    await until("caught up", () => georgy.turns(copy)[2]?.status === "completed");
+    expect(georgy.talk(copy)).toEqual(alice.talk(source));
+  });
 });
