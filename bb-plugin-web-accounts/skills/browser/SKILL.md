@@ -14,7 +14,10 @@ commands.
 
 Use the default profile (`web-accounts default`). Use another profile only when the
 user explicitly asks for that account: by profile name, by email, or by a label such
-as "my work account". `web-accounts list` shows every profile and the sites saved
+as "my work account". The default is the user's main account. An email elsewhere in
+your context, such as `userEmail` (the login of the Claude subscription) or the git
+author, does not show which profile to use. If the default profile is not signed in
+to a site, tell the user and ask; do not try the other profiles. `web-accounts list` shows every profile and the sites saved
 for it; `web-accounts find <site>` shows which profiles have an account on a site.
 Exit code 3 from `default` means no default is set: ask the user which account to
 use and suggest they star it on the Аккаунты page.

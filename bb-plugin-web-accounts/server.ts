@@ -80,7 +80,16 @@ function browserRules(): string {
     ? "No profiles exist yet. If a task needs a browser, ask the user to add their account on the Аккаунты page in bb."
     : chosen === null
       ? `No default profile is set. Ask the user which account to use (${names.map(describe).join(", ")}), and suggest they mark it as the default on the Аккаунты page.`
-      : `Use the default profile ${describe(chosen)}.${others.length ? ` Use another profile (${others.map(describe).join(", ")}) only when the user explicitly asks for that account.` : ""}`;
+      : [
+        `The user's main account is the default profile ${describe(chosen)}: "my account", "my mail" and any request that names no account mean this one.`,
+        // Claude Code puts the email of its own subscription into every thread, and agents took it for the user's main account.
+        "An email address elsewhere in your context, such as `userEmail` or the git author, is only the login of that tool. It does not show which account to use, even when it matches another profile.",
+        "Claude's Google connectors (Gmail, Calendar, Drive tools) may be linked to a different account: check which one before you use them, and use the browser for the main account's data.",
+        ...(others.length ? [
+          `Use another profile (${others.map(describe).join(", ")}) only when the user names that account in their request.`,
+          `If \`${chosen}\` is not signed in to a site, tell the user and ask how to proceed; do not try the other profiles.`,
+        ] : []),
+      ].join(" ");
   return [
     "## Web browser",
     "For any task that needs a web browser, use this server's signed-in Chrome profiles through the `web-accounts` command; read the `browser` skill first.",
