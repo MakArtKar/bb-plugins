@@ -136,7 +136,7 @@ export class Relay {
       resolve: async (threadId, interactionId, resolution) => {
         await interactions.resolve({ threadId, interactionId, resolution: resolution as Parameters<typeof interactions.resolve>[0]["resolution"] });
       },
-      cancel: async (threadId, interactionId) => void (await interactions.cancel({ threadId, interactionId })),
+      giveUp: (threadId) => this.writer.agentFailed(threadId, "The agent asked something that can only be answered in a thread of its own"),
       isPending: async (threadId, interactionId) => (await interactions.list({ threadId })).some((entry) => entry.id === interactionId && entry.status === "pending"),
       log,
     });

@@ -30,6 +30,8 @@ export type Answers = z.infer<typeof answersSchema>;
 
 export const QUESTION_RENDERER = "question";
 
+const NO_ANSWER = "(The user closed the question without an answer.)";
+
 const grantSchema = z.record(z.string(), z.unknown()).nullable();
 const decisionSchema = z.enum(["allow_once", "allow_for_session", "deny"]);
 const DECISION_LABELS: Record<z.infer<typeof decisionSchema>, string> = {
@@ -62,7 +64,8 @@ export interface QuestionsDeps {
   /** Show the form in the copy; the user's answers, or null when they closed it. */
   ask(mirrorId: string, title: string, form: QuestionForm, signal: AbortSignal): Promise<unknown>;
   resolve(threadId: string, interactionId: string, resolution: Record<string, unknown>): Promise<void>;
-  cancel(threadId: string, interactionId: string): Promise<void>;
+  /** The agent asks something that cannot be passed on: end its answer. */
+  giveUp(threadId: string): void;
   /** Whether the agent still waits. */
   isPending(threadId: string, interactionId: string): Promise<boolean>;
   log(level: "info" | "warn", message: string, data?: Record<string, unknown>): void;
@@ -96,9 +99,12 @@ function toForm(asked: Asked): { title: string; form: QuestionForm } {
   };
 }
 
-function toResolution(asked: Asked, answers: Answers): Record<string, unknown> {
-  if (asked.kind === "user_question") return { kind: "user_answer", answers };
-  const decision = decisionSchema.catch("deny").parse(answers.decision?.selected[0]);
+/** `answers` is null when the user closed the form. bb has no "no answer", so the agent is told in words. */
+function toResolution(asked: Asked, answers: Answers | null): Record<string, unknown> {
+  if (asked.kind === "user_question") {
+    return { kind: "user_answer", answers: answers ?? Object.fromEntries(asked.questions.map((question) => [question.id, { selected: [], freeText: NO_ANSWER }])) };
+  }
+  const decision = decisionSchema.catch("deny").parse(answers?.decision?.selected[0]);
   if (decision === "deny") return { decision };
   const { permissions = null, sessionGrant = null } = asked.subject;
   return { decision, grantedPermissions: permissions ?? (decision === "allow_for_session" ? sessionGrant : null) };
@@ -118,8 +124,8 @@ export class Questions {
     const parsed = askedSchema.safeParse(interaction.payload);
     if (!parsed.success) {
       // A form of another plugin or of the provider: it cannot be shown elsewhere.
-      this.deps.log("info", "closed a question that can only be shown in its own thread", { thread: threadId });
-      await this.deps.cancel(threadId, id);
+      this.deps.log("info", "the agent asked something that can only be shown in its own thread", { thread: threadId });
+      this.deps.giveUp(threadId);
       return;
     }
     const abort = new AbortController();
@@ -128,8 +134,7 @@ export class Questions {
       const { title, form } = toForm(parsed.data);
       const answers = answersSchema.nullable().parse(await this.deps.ask(mirrorId, title, form, abort.signal));
       if (abort.signal.aborted) return;
-      if (answers === null) await this.deps.cancel(threadId, id);
-      else await this.deps.resolve(threadId, id, toResolution(parsed.data, answers));
+      await this.deps.resolve(threadId, id, toResolution(parsed.data, answers));
     } finally {
       this.open.delete(id);
     }

@@ -498,7 +498,8 @@ export class TurnWriter implements OwnTurns {
     if (stream.pending === null) {
       const page = await stream.feed.read(stream.sentSeq, MAX_BATCH_RECORDS);
       const { records, done } = this.toTurn(stream, page.records);
-      const ending = done ?? (page.hasMore ? undefined : (stream.ending ?? undefined));
+      // The agent was stopped because of `ending`, which says more than its own "interrupted".
+      const ending = done === undefined ? (page.hasMore ? undefined : (stream.ending ?? undefined)) : done.status === "interrupted" ? (stream.ending ?? done) : done;
       if (records.length === 0 && ending === undefined) {
         stream.sentSeq = page.lastSeq;
         return page.hasMore;

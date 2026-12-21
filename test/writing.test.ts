@@ -165,4 +165,28 @@ describe.concurrent("writing in a teammate's thread", () => {
     await until("the answer", () => alice.turns(source)[1]?.status === "completed");
     expect(alice.turns(source)[1]!.answered).toBe('{"q":{"selected":["r"]}}');
   });
+
+  it("goes on when the writer closes a question, and ends when it cannot be passed on", async () => {
+    const { alice, bob } = await pair();
+    const { source, copy } = await shared(alice, bob);
+    const question = { kind: "user_question", questions: [{ id: "q", prompt: "Which colour?", multiSelect: false, allowFreeText: true, options: [] }] };
+    let payload: Record<string, unknown> = question;
+    bob.agent = async ({ ask }) => JSON.stringify(await ask(payload));
+    const forms = () => bob.host.harness.inspection.pendingInteractions;
+    await bob.type(copy, "ask me");
+    await until("the form", () => forms().length > 0);
+    bob.host.harness.behavior.cancelInteraction(forms()[0]!.id);
+    await until("the answer", () => alice.turns(source)[1]?.status === "completed");
+    expect(alice.turns(source)[1]!.answered).toContain("closed the question");
+    payload = { kind: "approval", reason: null, availableDecisions: ["allow_once", "deny"], subject: { kind: "command", command: "rm -r build" } };
+    await bob.type(copy, "do it");
+    await until("the approval", () => forms().length > 0);
+    expect(forms()[0]!.payload).toMatchObject({ code: "rm -r build" });
+    bob.host.harness.behavior.cancelInteraction(forms()[0]!.id);
+    await until("the second answer", () => alice.turns(source)[2]?.status === "completed");
+    expect(alice.turns(source)[2]!.answered).toBe('{"decision":"deny"}');
+    payload = { kind: "form of another plugin" };
+    await bob.type(copy, "something odd");
+    await until("the end", () => alice.turns(source)[3]?.status === "failed");
+  });
 });
