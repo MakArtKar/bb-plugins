@@ -4,19 +4,25 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { createRequire, enableCompileCache } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
 process.umask(0o077);
+process.stdout.on("error", () => process.exit(0)); // the reader, such as head, has seen enough
 const ROOT = process.env.WEB_ACCOUNTS_HOME || path.join(os.homedir(), ".local/share/web-accounts");
 const DISPLAY_NUM = Number(process.env.WEB_ACCOUNTS_DISPLAY || 57);
+// An agent's Playwright session ends after this long without commands; its tabs stay, and `open` returns them.
 const IDLE_MS = 2 * 60 * 60 * 1000;
-// Each agent works in its own Playwright session attached to the profile's Chrome, with its own tab.
+// Tabs nobody used for this long are closed, and Chrome with them.
+const KEEP_MS = 12 * 60 * 60 * 1000;
+// Each agent works in its own Playwright session attached to the profile's Chrome, in its own window.
 // An agent is a bb thread; parallel helpers inside one thread set WEB_ACCOUNTS_AGENT to tell themselves apart.
 const AGENT = (process.env.WEB_ACCOUNTS_AGENT || process.env.BB_THREAD_ID || "terminal").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
-const sessionOf = (name) => `${name}--${AGENT}`;
-// The session that launched Chrome closes it after IDLE_MS without commands; agents' commands touch it this often.
+const sessionOf = (name, agent = AGENT) => `${name}--${agent}`;
+// The session that launched Chrome closes it after KEEP_MS without commands; agents' commands touch it this often.
 const KEEP_ALIVE_MS = 10 * 60 * 1000;
 // Chrome draws at twice the pixels so it looks sharp on Retina screens; the bb page shows the screen at half size.
 // Keep in sync with SCALE in the web-accounts plugin.
@@ -51,7 +57,7 @@ class UserError extends Error {}
 const fail = (message) => { throw new UserError(message); };
 
 function init() {
-  for (const dir of ["", "profiles", "work", "screen", "logs", ".playwright"]) fs.mkdirSync(p(dir), { recursive: true, mode: 0o700 });
+  for (const dir of ["", "profiles", "work", "agents", "screen", "logs", ".playwright"]) fs.mkdirSync(p(dir), { recursive: true, mode: 0o700 });
   if (!fs.existsSync(p("fonts.conf")) || fs.readFileSync(p("fonts.conf"), "utf8") !== FONTS) fs.writeFileSync(p("fonts.conf"), FONTS);
   if (!fs.existsSync(SECRETS)) fs.writeFileSync(SECRETS, "", { mode: 0o600 });
   if (!fs.existsSync(ACCOUNTS)) save({ profiles: {}, sites: {}, default: null });
@@ -110,7 +116,7 @@ function background(command, args, log, env = process.env) {
 }
 
 async function until(check, ms, message) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const value = check(); if (value) return value; }
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const value = await check(); if (value) return value; }
   fail(message);
 }
 
@@ -147,12 +153,145 @@ const show = (result) => { process.stdout.write(result.stdout); process.stderr.w
 const quiet = (result) => (result.status === 0 ? 0 : show(result));
 
 /** Agent sessions attached to the profile's Chrome. */
-function agentsIn(name, browsers = sessionsList()) {
+function attachedTo(name, browsers = sessionsList()) {
   return browsers.filter((entry) => entry.attached && entry.status === "open" && entry.name.startsWith(`${name}--`)).map((entry) => entry.name);
+}
+/** Sessions of agents with tabs in the profile, also those that left their tabs open and went idle. */
+function agentsIn(name, attached = attachedTo(name)) {
+  return [...new Set([...attached, ...liveStates().filter((state) => state.profile === name).map((state) => sessionOf(name, state.agent))])];
 }
 function sessionsList() {
   const result = spawnSync(PLAYWRIGHT, ["list", "--json"], { cwd: ROOT, env: displayEnv(), encoding: "utf8" });
   try { return JSON.parse(result.stdout).browsers ?? []; } catch { return []; }
+}
+
+// Each agent has its own Chrome window. The file agents/<session>.json records it:
+// { profile, agent, thread, chrome (pid), window, tabs (target ids seen), current, previous, since, closed? }
+const stateFile = (session) => p("agents", `${session}.json`);
+function readState(session) { try { return JSON.parse(fs.readFileSync(stateFile(session), "utf8")); } catch { return null; } }
+function writeState(state) {
+  const file = stateFile(sessionOf(state.profile, state.agent)), temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+const dropState = (session) => fs.rmSync(stateFile(session), { force: true });
+/** Windows of agents in running browsers; records of closed browsers are removed. */
+function liveStates() {
+  const pids = {};
+  return fs.readdirSync(p("agents")).filter((file) => file.endsWith(".json")).flatMap((file) => {
+    const session = file.slice(0, -5), state = readState(session);
+    if (!state) return [];
+    pids[state.profile] ??= chromeOf(p("profiles", state.profile))?.pid ?? 0;
+    if (pids[state.profile] !== state.chrome) { dropState(session); return []; }
+    return state.closed ? [] : [state];
+  }).sort((a, b) => a.since - b.since);
+}
+
+/**
+ * A direct connection to the profile's Chrome, next to the agents' sessions. Playwright CLI has no idea
+ * whose tab is whose, and when a session's tab closes it moves on to any other tab, even another agent's.
+ */
+async function connectTo(name) {
+  const registry = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "ms-playwright", "b");
+  // A closed Chrome leaves its entry behind, so only an entry whose socket exists counts.
+  const find = () => fs.readdirSync(registry).flatMap((file) => { try { return [JSON.parse(fs.readFileSync(path.join(registry, file), "utf8"))]; } catch { return []; } })
+    .find((item) => item.title === name && item.workspaceDir === ROOT && fs.existsSync(item.endpoint));
+  const entry = await until(find, 5_000, `Chrome for "${name}" is not reachable. Run: web-accounts close ${name} --all, then open it again`);
+  enableCompileCache(p("work/.compile-cache"));
+  const { chromium } = createRequire(import.meta.url)(p("runtime/node_modules/playwright-core"));
+  const browser = await chromium.connect(entry.endpoint);
+  const context = browser.contexts()[0], cdp = await browser.newBrowserCDPSession();
+  const ids = new WeakMap();
+  const idOf = async (page) => {
+    if (!ids.has(page)) {
+      const session = await context.newCDPSession(page);
+      ids.set(page, (await session.send("Target.getTargetInfo")).targetInfo.targetId);
+      await session.detach();
+    }
+    return ids.get(page);
+  };
+  /** Every tab in the order Playwright CLI numbers them. */
+  const tabs = async () => {
+    const info = new Map((await cdp.send("Target.getTargets")).targetInfos.map((target) => [target.targetId, target]));
+    const all = await Promise.all(context.pages().map(async (page) => {
+      try {
+        const id = await idOf(page), { windowId } = await cdp.send("Browser.getWindowForTarget", { targetId: id });
+        const target = info.get(id);
+        return { id, page, window: windowId, opener: target?.openerId ?? null, title: target?.title ?? "", url: target?.url ?? page.url() };
+      } catch { return null; } // closed meanwhile
+    }));
+    return all.map((tab, index) => tab && { ...tab, index }).filter(Boolean);
+  };
+  return { browser, context, cdp, tabs, close: () => browser.close().catch(() => {}) };
+}
+
+/** The agent's tabs: those in its window, and popups and tabs opened from them. */
+async function ownTabs(link, state) {
+  const all = await link.tabs(), own = new Set(state.tabs);
+  for (let size = -1; size !== own.size;) {
+    size = own.size;
+    for (const tab of all) if (tab.window === state.window || own.has(tab.opener)) own.add(tab.id);
+  }
+  const mine = all.filter((tab) => own.has(tab.id));
+  // Closed openers stay known, so a sign-in popup still belongs to the agent after the page behind it closes.
+  if (own.size !== state.tabs.length) {
+    state.tabs = [...own];
+    // The agent's command and the side panel both write the record, so change only this field.
+    const now = readState(sessionOf(state.profile, state.agent));
+    if (now?.since === state.since) writeState({ ...now, tabs: [...new Set([...now.tabs, ...own])] });
+  }
+  return mine;
+}
+
+async function closeTabs(link, state) {
+  for (const tab of await ownTabs(link, state)) await link.cdp.send("Target.closeTarget", { targetId: tab.id }).catch(() => {});
+}
+
+/** Closes windows other agents left open and nobody used for KEEP_MS; a busy profile's Chrome never idles out by itself. */
+async function closeForgotten(link, name, mine) {
+  for (const state of liveStates().filter((item) => item.profile === name)) {
+    const session = sessionOf(name, state.agent);
+    if (session === mine || Date.now() - fs.statSync(stateFile(session)).mtimeMs < KEEP_MS) continue;
+    await closeTabs(link, state);
+    dropState(session);
+  }
+}
+/** Notes that an agent or the user worked in these tabs. */
+function markUsed(state) {
+  const file = stateFile(sessionOf(state.profile, state.agent));
+  try { if (Date.now() - fs.statSync(file).mtimeMs > KEEP_ALIVE_MS) fs.utimesSync(file, new Date(), new Date()); } catch { /* closed meanwhile */ }
+}
+
+/** Makes a tab the current one of the agent's Playwright session. */
+async function selectTab(link, state, id) {
+  const session = sessionOf(state.profile, state.agent);
+  let result;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const tab = (await link.tabs()).find((item) => item.id === id);
+    if (!tab) break;
+    result = pw(state.profile, ["tab-select", String(tab.index)], { session });
+    if (result.status === 0) {
+      if (state.current !== id) { state.previous = state.current; state.current = id; writeState(state); }
+      return;
+    }
+    await sleep(200);
+  }
+  if (result) show(result);
+  fail("The tab is gone. See yours: web-accounts run " + state.profile + " tab-list");
+}
+
+async function newTab(link, options) {
+  const { targetId } = await link.cdp.send("Target.createTarget", { url: "about:blank", ...options });
+  await until(async () => (await link.tabs()).some((tab) => tab.id === targetId), 5_000, "Chrome did not open a tab");
+  return targetId;
+}
+
+const tabLine = (tab, index, state) => `- ${index}: ${tab.id === state.current ? "(current) " : ""}[${tab.title}](${tab.url})`;
+/** Keeps other agents' tabs out of the "Open tabs" list that Playwright CLI prints after some commands. */
+async function onlyOwn(text, link, state) {
+  if (!text.includes("### Open tabs\n")) return text;
+  const mine = await ownTabs(link, state);
+  return text.replace(/### Open tabs\n[\s\S]*?(?=\n### |$)/, () => `### Open tabs\n${mine.map((tab, index) => tabLine(tab, index, state)).join("\n")}`);
 }
 
 /** Resets the idle timer of the session that owns Chrome, so it stays open while agents work. */
@@ -191,6 +330,7 @@ async function closeProfile(name, dir) {
   if (chrome.mode === "agent") quiet(pw(name, ["close"])); // the agents' sessions end with it
   else process.kill(chrome.pid, "SIGTERM"); // Chrome saves cookies on SIGTERM
   await until(() => !chromeOf(dir), 15_000, `Chrome for "${name}" (pid ${chrome.pid}) is still closing; try again`);
+  liveStates(); // forgets the windows of this browser
   return true;
 }
 
@@ -208,9 +348,11 @@ const commands = {
     const names = Object.keys(data.profiles);
     const modes = Object.fromEntries(names.map((name) => [name, chromeOf(p("profiles", name))?.mode ?? "closed"]));
     const browsers = Object.values(modes).includes("agent") ? sessionsList() : [];
-    const agents = (name) => (modes[name] === "agent" ? agentsIn(name, browsers).length : 0);
+    const windows = liveStates();
+    const agents = (name) => (modes[name] === "agent" ? agentsIn(name, attachedTo(name, browsers)).length : 0);
     if (format === "--json") return console.log(JSON.stringify(names.map((name) => ({ name, google: data.profiles[name].google ?? null, default: name === data.default,
       state: modes[name], agents: agents(name),
+      windows: windows.filter((state) => state.profile === name).map(({ agent, thread, since }) => ({ agent, thread, since })),
       sites: Object.entries(data.sites).flatMap(([domain, entries]) => entries.filter((entry) => entry.profile === name).map((entry) => ({ domain, label: entry.label ?? null }))) }))));
     if (!names.length) return console.log('No profiles yet. Create one: web-accounts add <name> --google <email>');
     for (const name of names) {
@@ -254,11 +396,7 @@ const commands = {
     return withLock(name, async () => {
       const chrome = chromeOf(dir), mine = sessionOf(name);
       if (chrome?.mode === "login") fail(`The sign-in window for "${name}" is open. When the user is done: web-accounts close ${name}`);
-      const others = chrome ? agentsIn(name).filter((session) => session !== mine) : [];
-      if (chrome && agentsIn(name).includes(mine)) {
-        console.log(`"${name}" is already open for you.`);
-        return url ? show(pw(name, ["goto", url], { session: mine })) : 0;
-      }
+      const attached = chrome ? attachedTo(name) : [];
       if (!chrome) {
         await startDisplay();
         forgetTabs(dir);
@@ -267,26 +405,96 @@ const commands = {
           launchOptions: { channel: "chrome", headless: false, chromiumSandbox: true, args: ["--start-maximized", ...LOOK] },
           contextOptions: { viewport: null } } }), { mode: 0o600 });
         // This session owns Chrome; agents never use it directly, so one agent leaving does not close the browser for the others.
-        if (quiet(pw(name, ["open", "--headed", "--persistent", `--profile=${dir}`, `--config=${config}`, `--idle-timeout=${IDLE_MS}`]))) return 1;
+        if (quiet(pw(name, ["open", "--headed", "--persistent", `--profile=${dir}`, `--config=${config}`, `--idle-timeout=${KEEP_MS}`]))) return 1;
       } else keepAlive(name, true);
-      if (quiet(pw(name, ["attach", name, `--idle-timeout=${IDLE_MS}`], { session: mine }))) return 1;
-      // A new Chrome has one blank tab, and it becomes this agent's tab; otherwise the agent gets a new one.
-      const status = show(pw(name, chrome ? ["tab-new", ...(url ? [url] : [])] : url ? ["goto", url] : ["snapshot"], { session: mine }));
-      if (others.length) console.log(`\n${others.length} other agent(s) work in "${name}" too. This tab is yours: do not switch to or close the other tabs.`);
-      return status;
+      const link = await connectTo(name);
+      try {
+        if (!attached.includes(mine) && quiet(pw(name, ["attach", name, `--idle-timeout=${IDLE_MS}`], { session: mine }))) return 1;
+        const known = chrome && readState(mine);
+        let state = known && !known.closed && known.chrome === chrome.pid ? known : null;
+        const kept = state ? await ownTabs(link, state) : [];
+        if (kept.length) {
+          console.log(`"${name}" is already open for you.`);
+          await selectTab(link, state, (kept.find((tab) => tab.id === state.current) ?? kept.at(-1)).id);
+        } else {
+          // A new Chrome comes with one blank window, and it becomes this agent's; otherwise the agent gets a new one.
+          const id = chrome ? await newTab(link, { newWindow: true }) : (await link.tabs())[0].id;
+          const { window } = (await link.tabs()).find((tab) => tab.id === id);
+          state = { profile: name, agent: AGENT, thread: process.env.BB_THREAD_ID ?? null, chrome: chromeOf(dir).pid, window, tabs: [id], current: null, previous: null, since: Date.now() };
+          await selectTab(link, state, id);
+        }
+        await closeForgotten(link, name, mine); // only now: Chrome quits when its last window closes
+        const result = pw(name, url ? ["goto", url] : ["snapshot"], { session: mine });
+        result.stdout = await onlyOwn(result.stdout, link, state);
+        show(result);
+        const others = agentsIn(name).filter((session) => session !== mine);
+        if (others.length) console.log(`\n${others.length} other agent(s) work in "${name}" too, each in its own window.`);
+        return result.status;
+      } finally { await link.close(); }
     });
   },
-  run([name, command, ...args]) {
+  async run([name, command, ...args]) {
     const dir = profileDir(name);
     if (!command) fail("Usage: web-accounts run <profile> <playwright command> [args]. Commands: web-accounts run-help");
     if (BLOCKED.has(command) || command.startsWith("-")) fail(`"${command}" is not available here: it would replace the session or print its cookies`);
     if (args.some((arg) => /^(-s|--session)(=|$)/.test(arg))) fail("The profile name already selects the session");
-    if (chromeOf(dir)?.mode !== "agent") fail(`"${name}" is not open. Run first: web-accounts open ${name} <url>`);
-    const result = pw(name, [command, ...args.map((arg) => arg.replace(/^--(filename|path)=(?!\/)(.+)$/s, (_, key, file) => `--${key}=${path.resolve(file)}`))], { session: sessionOf(name) });
-    if (result.status !== 0 && /is not open, please run open first/.test(result.stdout + result.stderr))
-      fail(`You have no tab in "${name}" yet, or it was unused for ${IDLE_MS / 3_600_000} hours. Run: web-accounts open ${name} [url]`);
-    keepAlive(name);
-    return show(result);
+    const chrome = chromeOf(dir), session = sessionOf(name);
+    if (chrome?.mode !== "agent") fail(`"${name}" is not open. Run first: web-accounts open ${name} <url>`);
+    const state = readState(session);
+    if (state && (state.closed || state.chrome !== chrome.pid)) fail(`Your tabs in "${name}" were closed. Run: web-accounts open ${name} [url]`);
+    const act = (...argv) => {
+      const result = pw(name, argv, { session });
+      if (result.status !== 0 && /is not open, please run open first/.test(result.stdout + result.stderr))
+        fail(`You have no tab in "${name}" yet, or it was unused for ${IDLE_MS / 3_600_000} hours. Run: web-accounts open ${name} [url]`);
+      return result;
+    };
+    const argv = [command, ...args.map((arg) => arg.replace(/^--(filename|path)=(?!\/)(.+)$/s, (_, key, file) => `--${key}=${path.resolve(file)}`))];
+    // A session opened before agents had their own windows.
+    if (!state) { const result = act(...argv); keepAlive(name); return show(result); }
+
+    const link = await connectTo(name);
+    try {
+      let mine = await ownTabs(link, state);
+      if (!mine.length) { writeState({ ...state, closed: true }); fail(`Your tabs in "${name}" were closed. Run: web-accounts open ${name} [url]`); }
+      const currentGone = !mine.some((tab) => tab.id === state.current);
+      if (currentGone) {
+        const next = mine.find((tab) => tab.id === state.previous) ?? mine.at(-1);
+        await selectTab(link, state, next.id);
+        console.log(`Your tab was closed; you are now in: ${next.title || next.url}`);
+        // References from the closed page could hit something else here.
+        if (!/^(snapshot|goto|reload|screenshot|tab-.*)$/.test(command)) { console.log(`"${command}" was not run. Take a snapshot of this tab first.`); return 1; }
+      }
+      const list = async () => { mine = await ownTabs(link, state); console.log(mine.map((tab, index) => tabLine(tab, index, state)).join("\n")); };
+      const pick = (value) => mine[/^\d+$/.test(value ?? "") ? Number(value) : -1] ?? fail(`You have tabs 0-${mine.length - 1}. See: web-accounts run ${name} tab-list`);
+      keepAlive(name);
+      markUsed(state);
+      if (command === "tab-list") { await list(); return 0; }
+      if (command === "tab-select") { await selectTab(link, state, pick(args[0]).id); await list(); return 0; }
+      if (command === "tab-close") {
+        const tab = args[0] === undefined ? mine.find((item) => item.id === state.current) : pick(args[0]);
+        if (mine.length === 1) fail(`This is your last tab. To finish: web-accounts close ${name}`);
+        // Leave the tab before it closes, or the session would move to another agent's tab.
+        if (tab.id === state.current) await selectTab(link, state, (mine.find((item) => item.id === state.previous && item.id !== tab.id) ?? mine.filter((item) => item.id !== tab.id).at(-1)).id);
+        await link.cdp.send("Target.closeTarget", { targetId: tab.id });
+        await until(async () => !(await link.tabs()).some((item) => item.id === tab.id), 5_000, "The tab did not close");
+        await list();
+        return 0;
+      }
+      if (command === "tab-new") {
+        const id = await withLock(name, async () => {
+          // Chrome adds a tab to the window that was active last.
+          await mine.find((tab) => tab.id === state.current).page.bringToFront();
+          return newTab(link, {});
+        });
+        state.tabs.push(id);
+        await selectTab(link, state, id);
+        if (args[0] === undefined) { await list(); return 0; }
+        argv.splice(0, argv.length, "goto", ...args);
+      }
+      const result = act(...argv);
+      result.stdout = await onlyOwn(result.stdout, link, state);
+      return show(result);
+    } finally { await link.close(); }
   },
   "run-help"() { return spawnSync(PLAYWRIGHT, ["--help"], { stdio: "inherit" }).status ?? 1; },
   async remove(argv) {
@@ -319,20 +527,39 @@ const commands = {
     const { flags, rest: [name] } = parse(argv);
     const dir = profileDir(name);
     return withLock(name, async () => {
-      const chrome = chromeOf(dir), mine = sessionOf(name);
+      const chrome = chromeOf(dir), mine = sessionOf(name, typeof flags.agent === "string" ? flags.agent : AGENT);
       if (!chrome) return console.log(`"${name}" was not open.`);
       const others = chrome.mode === "agent" && flags.all !== true ? agentsIn(name).filter((session) => session !== mine) : [];
       if (!others.length) {
         await closeProfile(name, dir);
         return console.log(`Closed "${name}"; its sign-ins are saved.`);
       }
-      // Other agents still work here: close only this agent's tab and leave Chrome open.
-      if (agentsIn(name).includes(mine)) {
-        quiet(pw(name, ["tab-close"], { session: mine }));
-        quiet(pw(name, ["detach"], { session: mine }));
+      // Other agents still work here: close only this agent's tabs and leave Chrome open.
+      const state = readState(mine), attached = attachedTo(name).includes(mine);
+      if (!state && attached) quiet(pw(name, ["tab-close"], { session: mine }));
+      if (attached) quiet(pw(name, ["detach"], { session: mine }));
+      if (state && state.chrome === chrome.pid) {
+        const link = await connectTo(name);
+        try { await closeTabs(link, state); } finally { await link.close(); }
       }
-      console.log(`Closed your tab in "${name}". ${others.length} other agent(s) still work there, so Chrome stays open.`);
+      dropState(mine);
+      console.log(`Closed your tabs in "${name}". ${others.length} other agent(s) still work there, so Chrome stays open.`);
     });
+  },
+  /** Brings an agent's window to the front of the screen on the Аккаунты page. */
+  async show([name, agent]) {
+    const state = liveStates().find((item) => item.profile === name && item.agent === agent) ?? fail("This agent has no open tabs");
+    const link = await connectTo(name);
+    try {
+      const mine = await ownTabs(link, state);
+      await (mine.find((tab) => tab.id === state.current) ?? mine.at(-1) ?? fail("This agent has no open tabs")).page.bringToFront();
+    } finally { await link.close(); }
+  },
+  /** For the plugin: shows a thread's tabs as JSON lines on stdout and takes the user's input on stdin. */
+  async stream([thread]) {
+    if (!thread) fail("Usage: web-accounts stream <bb thread>");
+    const { streamTabs } = await import("./stream.mjs");
+    await streamTabs({ thread, input: createInterface({ input: process.stdin }), liveStates, readState: (state) => readState(sessionOf(state.profile, state.agent)), writeState, connectTo, ownTabs, used: (state) => { keepAlive(state.profile); markUsed(state); }, agentsDir: p("agents") });
   },
   find([site]) {
     const domain = domainOf(site), { sites } = load();
@@ -377,9 +604,9 @@ const HELP = `web-accounts: signed-in Chrome profiles for agents
   find <site>                              which profiles have an account on a site (exit 3: none)
   add <profile> [--google <email>] [--note <text>]
   login <profile> [url]                    plain Chrome on the screen, for the user to sign in
-  open <profile> [url]                     open the profile for agents; each agent (bb thread) gets its own tab
+  open <profile> [url]                     open the profile for agents; each agent (bb thread) gets its own window
   run <profile> <command> [args]           snapshot, click, fill, goto, screenshot, ... (run-help lists all)
-  close <profile> [--all]                  close your tab, and Chrome when no other agent uses it; --all closes it for everyone
+  close <profile> [--all]                  close your tabs, and Chrome when no other agent uses it; --all closes it for everyone
   remove <profile> --yes                   delete the profile, its sign-ins and sites
   site add|remove <site> <profile> [--via google|password|other] [--label L] [--login L] [--secret NAME]
   screen start|status|stop

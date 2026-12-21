@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { definePluginApp, experimental_usePluginId as usePluginId, useRpc } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, experimental_usePluginId as usePluginId, ThreadTitle, useRpc } from "@get-bb/plugin-sdk/app";
 import RFB from "@novnc/novnc";
+import { BrowserTab, OpenBrowserTab, TAB, useWindows } from "./browser-tab";
+import { chord, CTRL_KEY, IS_MAC, macShortcut, type Press } from "./keys";
 import type { contract, Profile } from "./server";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -30,20 +32,6 @@ function renderAtScale(rfb: RFB) {
 const stateOf = ({ state, agents }: Profile) =>
   state === "closed" ? "закрыт" : state === "login" ? "открыт для входа" : agents > 1 ? `открыт агентами: ${agents}` : "открыт агентом";
 
-// The same test noVNC uses: on a Mac it sends Cmd to the server as Alt and Option as Mode_switch.
-const IS_MAC = /mac/i.test(navigator.platform);
-
-/** An X keysym and the DOM code noVNC tracks it by. */
-type Key = readonly [keysym: number, code: string];
-const CTRL_KEY: Key = [CTRL, "ControlLeft"], SHIFT: Key = [0xffe1, "ShiftLeft"], ALT: Key = [0xffe9, "AltLeft"];
-const LEFT: Key = [0xff51, "ArrowLeft"], RIGHT: Key = [0xff53, "ArrowRight"];
-const HOME: Key = [0xff50, "Home"], END: Key = [0xff57, "End"], BACKSPACE: Key = [0xff08, "Backspace"], DELETE: Key = [0xffff, "Delete"];
-const ENTER: Key = [0xff0d, "Enter"];
-
-/** One key press in the remote browser with modifiers held; Shift the user holds is already down there. */
-interface Press { mods: Key[]; key: Key }
-const chord = (mods: Key[], key: Key): Press => ({ mods, key });
-
 /** Presses `key` with `mods` held in the remote browser. */
 function press(rfb: RFB, { mods, key }: Press) {
   for (const mod of mods) rfb.sendKey(mod[0], mod[1], true);
@@ -54,51 +42,6 @@ function press(rfb: RFB, { mods, key }: Press) {
 /** Presses Ctrl+<letter> in the remote browser. */
 function ctrl(rfb: RFB, letter: string) {
   press(rfb, chord([CTRL_KEY], [letter.charCodeAt(0), `Key${letter.toUpperCase()}`]));
-}
-
-// Mac shortcuts with Cmd that bb and macOS keep: quit, hide, minimise, settings.
-const MAC_OWN = new Set(["KeyQ", "KeyH", "KeyM", "Comma"]);
-
-/**
- * What a Mac key press with Cmd or Option means in Chrome on Linux:
- * key presses to send, "paste", "local" to leave it to bb, or null to let noVNC send it as it is.
- */
-function macShortcut(event: KeyboardEvent): Press[] | "paste" | "local" | null {
-  const { code } = event;
-  if (event.metaKey) {
-    switch (code) {
-      case "ArrowLeft": return [chord([], HOME)];
-      case "ArrowRight": return [chord([], END)];
-      case "ArrowUp": return [chord([CTRL_KEY], HOME)];
-      case "ArrowDown": return [chord([CTRL_KEY], END)];
-      case "Backspace": return [chord([SHIFT], HOME), chord([], BACKSPACE)];
-      case "Delete": return [chord([SHIFT], END), chord([], DELETE)];
-      case "BracketLeft": return [chord([ALT], LEFT)];
-      case "BracketRight": return [chord([ALT], RIGHT)];
-      case "Enter": return [chord([CTRL_KEY], ENTER)];
-      case "Equal": return [chord([CTRL_KEY], [0x3d, code])];
-      case "Minus": return [chord([CTRL_KEY], [0x2d, code])];
-      case "KeyV": return "paste";
-    }
-    if (MAC_OWN.has(code)) return "local";
-    const letter = /^Key([A-Z])$/.exec(code)?.[1];
-    if (letter) return [chord([CTRL_KEY], [(event.shiftKey ? letter : letter.toLowerCase()).charCodeAt(0), code])];
-    const digit = /^Digit(\d)$/.exec(code)?.[1];
-    if (digit) return [chord([CTRL_KEY], [digit.charCodeAt(0), code])];
-    return "local";
-  }
-  if (event.altKey && !event.ctrlKey) {
-    switch (code) {
-      case "ArrowLeft": return [chord([CTRL_KEY], LEFT)];
-      case "ArrowRight": return [chord([CTRL_KEY], RIGHT)];
-      // Chrome on Linux has no paragraph keys; the line's start and end come closest.
-      case "ArrowUp": return [chord([], HOME)];
-      case "ArrowDown": return [chord([], END)];
-      case "Backspace": return [chord([CTRL_KEY], BACKSPACE)];
-      case "Delete": return [chord([CTRL_KEY], DELETE)];
-    }
-  }
-  return null;
 }
 
 function useScreen() {
@@ -217,7 +160,7 @@ function AddProfile({ onAdd, onCancel }: { onAdd: (name: string, google: string 
   );
 }
 
-function ProfileRow({ profile, busy, onLogin, onClose, onRemove, onMakeDefault }: { profile: Profile; busy: boolean; onLogin: () => void; onClose: () => void; onRemove: () => void; onMakeDefault: () => void }) {
+function ProfileRow({ profile, busy, onShow, onLogin, onClose, onRemove, onMakeDefault }: { profile: Profile; busy: boolean; onShow: (agent: string) => void; onLogin: () => void; onClose: () => void; onRemove: () => void; onMakeDefault: () => void }) {
   const open = profile.state !== "closed";
   const [confirming, setConfirming] = useState(false);
   if (confirming) return (
@@ -249,6 +192,21 @@ function ProfileRow({ profile, busy, onLogin, onClose, onRemove, onMakeDefault }
         </Button>
       </div>
       <p className="mt-1 truncate text-xs text-muted-foreground">{[profile.default && "основной", profile.google, stateOf(profile)].filter(Boolean).join(" · ")}</p>
+      {profile.windows.length > 0 && (
+        <ul className="mt-2 space-y-0.5" aria-label={`Окна агентов в ${profile.name}`}>
+          {profile.windows.map(({ agent, thread }) => (
+            <li key={agent}>
+              <button type="button" disabled={busy} onClick={() => onShow(agent)} title="Показать это окно"
+                className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <Icon name="AppWindow" className="size-3.5 shrink-0 text-muted-foreground" />
+                {/* ThreadTitle renders nothing for a thread the sidebar does not list, such as an archived one. */}
+                <span className="peer min-w-0 flex-1 truncate empty:hidden">{thread ? <ThreadTitle threadId={thread} /> : "Терминал"}</span>
+                <span className="hidden min-w-0 flex-1 truncate text-muted-foreground peer-empty:block">Тред не в списке</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {profile.sites.length > 0 && (
         <p className="mt-1 text-xs text-muted-foreground">{profile.sites.map((site) => site.label ? `${site.domain} (${site.label})` : site.domain).join(", ")}</p>
       )}
@@ -294,6 +252,7 @@ function AccountsPage() {
         {profiles !== null && profiles.length > 0 && <ul className="space-y-2">
           {profiles.map((profile) => (
             <ProfileRow key={profile.name} profile={profile} busy={busy === profile.name}
+              onShow={(agent) => void act(profile.name, async () => { await rpc.call("show", { profile: profile.name, agent }); focus(); })}
               onLogin={() => void act(profile.name, async () => { await rpc.call("login", { profile: profile.name }); focus(); })}
               onClose={() => void act(profile.name, () => rpc.call("close", { profile: profile.name }))}
               onRemove={() => void act(profile.name, () => rpc.call("remove", { profile: profile.name }))}
@@ -341,4 +300,6 @@ function AccountsPage() {
 
 export default definePluginApp((app) => {
   app.slots.navPanel({ id: "accounts", title: "Аккаунты", icon: "Globe", path: "accounts", component: AccountsPage });
+  app.slots.experimental_tab({ ...TAB, title: "Браузер", icon: "Globe", layout: "flush", component: BrowserTab, useVisible: ({ threadId }) => useWindows(threadId).length > 0 });
+  app.slots.experimental_threadHeaderRow({ id: "open-browser-tab", component: OpenBrowserTab });
 });

@@ -6,8 +6,9 @@ description: Use for any task that needs a web browser - visiting, reading, clic
 # Browser
 
 `web-accounts` drives Chrome profiles on this server that stay signed in. A profile
-is one identity: a Google account plus every site entered with it. The user sees and
-controls the same screen on the Аккаунты page in bb. `web-accounts --help` lists all
+is one identity: a Google account plus every site entered with it. While you work, the
+user watches your tabs live in this thread's side panel in bb and can click and type
+there too. The Аккаунты page shows the whole screen. `web-accounts --help` lists all
 commands.
 
 ## Which profile
@@ -24,20 +25,24 @@ use and suggest they star it on the Аккаунты page.
 
 ## Work on a site
 
-1. `web-accounts open <profile> <url>` gives you your own tab in the profile's
+1. `web-accounts open <profile> <url>` gives you your own window in the profile's
    Chrome. Other agents may work in the same profile at the same time, each in its
-   own tab: never `tab-select` or `tab-close` a tab you did not open. `open` again
-   from the same thread navigates your tab.
-2. `web-accounts run <profile> <command>` acts in your tab: `snapshot` gives refs
+   own window; `tab-list`, `tab-select` and `tab-close` know only your tabs, numbered
+   from 0. `open` again from the same thread returns you to your tabs.
+2. `web-accounts run <profile> <command>` acts in your current tab: `snapshot` gives refs
    such as `e15`, then `click e15`, `fill e5 "text" --submit`, `goto <url>`,
    `find "text"`, `screenshot --filename=shot.png`. Full list:
-   `web-accounts run-help`. Take a new snapshot after the page changes.
-3. `web-accounts close <profile>` when finished. It closes your tab, and Chrome too
-   when no other agent is in it. `close --all` closes the browser for every agent:
-   only when the user asks. A tab unused for two hours is let go. Sign-ins are kept.
+   `web-accounts run-help`. Take a new snapshot after the page changes, also after the
+   user may have used the tab.
+3. When finished, leave open the tab the user may want to look at or continue in, such
+   as a found page, a filled form or a sign-in step: it stays in the side panel. Close
+   the others with `tab-close`. If nothing is worth looking at, run
+   `web-accounts close <profile>`: it closes your tabs, and Chrome too when no other
+   agent has tabs in it. `close --all` closes the browser for every agent: only when
+   the user asks. Tabs unused for 12 hours are closed. Sign-ins are kept.
 
 One bb thread is one agent. To run several browser tasks in parallel yourself, for
-example in subagents, give each its own tab with a distinct name on every command
+example in subagents, give each its own window with a distinct name on every command
 of that task: `WEB_ACCOUNTS_AGENT=$BB_THREAD_ID-1 web-accounts open ...`.
 
 If the site is signed out but uses Google, click its "Sign in with Google" button
@@ -68,7 +73,7 @@ bb secret request GITHUB_PASSWORD --purpose "Sign in to GitHub" \
 web-accounts site add github.com <profile> --via password --login <username> --secret GITHUB_PASSWORD
 ```
 
-Close your tab and `open` it again to load a new secret. To enter it, fill with the
+`close` and `open` again to load a new secret. To enter it, fill with the
 variable name: `web-accounts run <profile> fill e7 GITHUB_PASSWORD --submit`. First
 check that the page's address is the site the secret belongs to.
 
@@ -81,5 +86,5 @@ check that the page's address is the site the secret belongs to.
   for that profile to be deleted: its sign-ins cannot be restored.
 - Do not read or print `secrets.env`, profile files, cookies or site tokens,
   including through `eval`.
-- The screen is a private socket shown only through bb's sign-in. Do not expose it
+- The screen and the live tabs are shown only through bb's sign-in. Do not expose them
   any other way.

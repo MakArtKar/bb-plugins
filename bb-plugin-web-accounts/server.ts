@@ -1,11 +1,13 @@
 // The Аккаунты page and the browser rules for agents. bin/web-accounts.mjs owns the profiles,
 // Chrome and the screen; this plugin runs it, relays the screen's VNC socket and tells agents
 // which browser and profile to use.
-import { execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, watch } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -17,15 +19,22 @@ const TOOL = [join(HERE, "bin/web-accounts.mjs"), join(HERE, "../bin/web-account
 const LINK = join(homedir(), ".local/bin/web-accounts");
 const DATA = join(homedir(), ".local/share/web-accounts");
 const SCREEN = join(DATA, "screen/vnc.sock");
+const AGENTS = join(DATA, "agents");
+/** Realtime channel: an agent opened or closed its browser window. */
+export const WINDOWS_CHANNEL = "windows";
 
 const profile = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Латинские строчные буквы, цифры и дефис");
+const thread = z.string().regex(/^[A-Za-z0-9_-]{1,60}$/);
+const agent = z.string().regex(/^[A-Za-z0-9_-]{1,60}$/);
 const profilesSchema = z.array(z.object({
   name: z.string(),
   google: z.string().nullable(),
   default: z.boolean(),
   state: z.enum(["closed", "login", "agent"]),
-  /** Agents with their own tab in the profile's Chrome. */
+  /** Agents with tabs in the profile's Chrome. */
   agents: z.number(),
+  /** The agents' windows; thread is null for one opened outside a bb thread. */
+  windows: z.array(z.object({ agent: z.string(), thread: z.string().nullable(), since: z.number() })),
   sites: z.array(z.object({ domain: z.string(), label: z.string().nullable() })),
 }));
 export type Profile = z.infer<typeof profilesSchema>[number];
@@ -35,6 +44,10 @@ export const contract = defineRpcContract({
   add: { input: z.object({ profile, google: z.email().nullable() }).strict(), output: z.null() },
   login: { input: z.object({ profile }).strict(), output: z.null() },
   close: { input: z.object({ profile }).strict(), output: z.null() },
+  /** When each of the thread's open browser windows was opened. */
+  threadWindows: { input: z.object({ thread }).strict(), output: z.array(z.number()) },
+  closeThread: { input: z.object({ thread }).strict(), output: z.null() },
+  show: { input: z.object({ profile, agent }).strict(), output: z.null() },
   remove: { input: z.object({ profile }).strict(), output: z.null() },
   setDefault: { input: z.object({ profile }).strict(), output: z.null() },
 });
@@ -61,6 +74,20 @@ function linkTool(bb: BbPluginApi) {
   } catch (cause) {
     bb.log.warn(`could not link ${LINK}: ${String(cause)}`);
   }
+}
+
+const windowSchema = z.object({ profile, agent, thread: z.string().nullable(), since: z.number(), chrome: z.number(), closed: z.boolean().optional() }).loose();
+
+/** The thread's open windows, read from the tool's records; a record of a Chrome that is gone does not count. */
+async function windowsOf(thread: string) {
+  const files = await readdir(AGENTS).catch(() => [] as string[]);
+  const records = await Promise.all(files.filter((file) => file.endsWith(".json")).map(async (file) => {
+    try { return windowSchema.parse(JSON.parse(await readFile(join(AGENTS, file), "utf8"))); } catch { return null; }
+  }));
+  return records.filter((record) => record !== null).filter((record) => {
+    if (record.thread !== thread || record.closed) return false;
+    try { return readFileSync(`/proc/${record.chrome}/cmdline`, "utf8").includes(join(DATA, "profiles", record.profile)); } catch { return false; }
+  });
 }
 
 const accountsSchema = z.object({
@@ -109,8 +136,46 @@ export default function plugin(bb: BbPluginApi) {
     login: async ({ profile }) => { await tool("login", profile); return null; },
     // The user closes the browser for every agent in it.
     close: async ({ profile }) => { await tool("close", profile, "--all"); return null; },
+    threadWindows: async ({ thread }) => (await windowsOf(thread)).map((window) => window.since),
+    closeThread: async ({ thread }) => {
+      for (const window of await windowsOf(thread)) await tool("close", window.profile, `--agent=${window.agent}`);
+      return null;
+    },
+    show: async ({ profile, agent }) => { await tool("show", profile, agent); return null; },
     remove: async ({ profile }) => { await tool("remove", profile, "--yes"); return null; },
     setDefault: async ({ profile }) => { await tool("default", profile); return null; },
+  });
+
+  // The tool writes one file per window here.
+  mkdirSync(AGENTS, { recursive: true, mode: 0o700 });
+  let announce: ReturnType<typeof setTimeout> | undefined;
+  const watcher = watch(AGENTS, (_event, file) => {
+    if (!file?.endsWith(".json")) return;
+    clearTimeout(announce);
+    announce = setTimeout(() => bb.realtime.publish(WINDOWS_CHANNEL, null), 100);
+  });
+  bb.onDispose(() => { clearTimeout(announce); watcher.close(); });
+
+  // A thread's own tabs, for its side panel. The tool streams them as JSON lines (bin/stream.mjs lists the messages).
+  bb.http.experimental_websocket("/tabs", ({ url }) => {
+    const id = thread.safeParse(new URL(url).searchParams.get("thread"));
+    let stream: ChildProcess | null = null;
+    const stop = () => { stream?.kill(); stream = null; };
+    return {
+      onOpen: (socket) => {
+        if (!id.success) { socket.close(1008, "no thread"); return; }
+        const child = spawn(process.execPath, [TOOL, "stream", id.data], { stdio: ["pipe", "pipe", "pipe"] });
+        stream = child;
+        createInterface({ input: child.stdout }).on("line", (line) => socket.send(line));
+        child.stderr.on("data", (data) => bb.log.warn(`tabs: ${String(data).trim().slice(0, 500)}`));
+        child.stdin.on("error", () => undefined);
+        child.on("error", (cause) => bb.log.error(`tabs: ${cause.message}`));
+        child.on("exit", () => { if (stream === child) { stream = null; socket.close(1011, "stream ended"); } });
+      },
+      onMessage: (_socket, data) => { if (typeof data === "string" && !data.includes("\n")) stream?.stdin?.write(`${data}\n`); },
+      onClose: stop,
+      onError: stop,
+    };
   });
 
   // Default "local" auth: only a device signed in to this bb, from bb's own origin.
