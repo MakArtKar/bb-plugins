@@ -44,6 +44,8 @@ interface OpenTurn {
   checkpoint: string | null;
   batch: number;
   heardAt: number;
+  /** The writer is done, but bb has not taken the end of the turn yet. */
+  ending?: { status: "completed" | "failed" | "interrupted"; error?: string };
 }
 
 /** A writer that says nothing for this long is gone (it sends an empty batch every 20 s). */
@@ -160,15 +162,15 @@ export class TurnDesk {
       const turn = this.turns.get(known.threadId);
       if (turn === undefined || turn.key !== params.key) return { state: "over" };
       turn.heardAt = this.now();
-      if (params.batch <= turn.batch) return { state: "running" };
-      await this.write(turn, params.records);
-      turn.batch = params.batch;
-      if (params.done !== undefined) {
-        await this.close(turn, params.done.status, params.done.error);
-        return { state: "over" };
+      if (params.batch > turn.batch) {
+        await this.write(turn, params.records);
+        turn.batch = params.batch;
+        if (params.done !== undefined) turn.ending = params.done;
+        if (params.records.length > 0 || params.done !== undefined) this.save(turn);
       }
-      if (params.records.length > 0) this.save(turn);
-      return { state: "running" };
+      if (turn.ending === undefined) return { state: "running" };
+      await this.close(turn, turn.ending.status, turn.ending.error);
+      return { state: "over" };
     });
   }
 
@@ -374,12 +376,13 @@ export class TurnDesk {
     }).catch((error: unknown) => this.deps.log("warn", "could not pass the thread on", { thread: threadId, error: String(error) }));
   }
 
-  /** Every few seconds: give up on writers that went silent, retry the queues. */
+  /** Every few seconds: finish turns that could not be closed, give up on writers that went silent, retry the queues. */
   async tick(name: (memberId: string) => string): Promise<void> {
     for (const turn of [...this.turns.values()]) {
-      if (this.now() - turn.heardAt < SILENCE_MS) continue;
-      await this.locked(turn.threadId, () => this.close(turn, "failed", `${name(turn.memberId)}'s bb went offline before the answer was finished.`)).catch((error: unknown) =>
-        this.deps.log("warn", "could not close a silent turn", { thread: turn.threadId, error: String(error) }),
+      if (turn.ending === undefined && this.now() - turn.heardAt < SILENCE_MS) continue;
+      const { status, error } = turn.ending ?? { status: "failed", error: `${name(turn.memberId)}'s bb went offline before the answer was finished.` };
+      await this.locked(turn.threadId, () => this.close(turn, status, error)).catch((error: unknown) =>
+        this.deps.log("warn", "could not close a turn", { thread: turn.threadId, error: String(error) }),
       );
     }
     for (const threadId of [...this.queue.keys()]) await this.next(threadId);
