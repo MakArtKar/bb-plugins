@@ -158,16 +158,17 @@ export class TurnWriter implements OwnTurns {
     if (mirror.state !== "active") return { action: "reject", message: `${name} does not share this thread any more.` };
     if (mirror.thread.visibility !== "public") return { action: "reject", message: `This thread is read-only: ${name} lets teammates read it, not write in it.` };
     if (!canWrite(mirror.thread)) return { action: "reject", message: `You cannot write in this thread: ${mirror.thread.writeBlocked}.` };
+    const away = this.deps.isOnline(mirror.memberId) ? null : `${name} is offline. The message goes when their bb is back`;
     const [row, ...joined] = rows;
     // bb queues the message first and tells about it; the turn is asked for then.
-    if (row === undefined) return { action: "wait", reason: `Sending to ${name}` };
+    if (row === undefined) return { action: "wait", reason: away ?? `Sending to ${name}` };
     for (const other of joined) this.cancelled(other.id);
     const out = this.queued(mirror, row.id, input);
     if (out.reached) {
       this.markSent(out.key);
       return { action: "proceed" };
     }
-    if (!this.deps.isOnline(mirror.memberId)) return { action: "wait", reason: `${name} is offline. The message goes when their bb is back` };
+    if (away !== null) return { action: "wait", reason: away };
     return { action: "wait", reason: out.turnId === null ? `Waiting for a turn in ${name}'s thread` : `Sending to ${name}` };
   }
 

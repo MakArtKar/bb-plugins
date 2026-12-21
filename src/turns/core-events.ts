@@ -32,7 +32,7 @@ interface DaemonAuth {
 const READ_SESSION = `
 const { DatabaseSync } = require("node:sqlite");
 const db = new DatabaseSync(process.argv[1], { readOnly: true });
-const row = db.prepare("SELECT id FROM host_daemon_sessions WHERE status = 'active' AND host_id = ? ORDER BY updated_at DESC LIMIT 1").get(process.argv[2]);
+const row = db.prepare("SELECT id FROM host_daemon_sessions WHERE status = 'active' AND host_id = ? AND updated_at >= ? ORDER BY updated_at DESC LIMIT 1").get(process.argv[2], Number(process.argv[3]));
 process.stdout.write(typeof row?.id === "string" ? row.id : "");
 `;
 
@@ -41,8 +41,8 @@ process.stdout.write(typeof row?.id === "string" ? row.id : "");
  * server: a second SQLite library in one process drops the locks of the first
  * when it closes the file, and that crashes bb.
  */
-async function readSessionId(database: string, hostId: string): Promise<string> {
-  const { stdout } = await promisify(execFile)(process.execPath, ["--no-warnings", "-e", READ_SESSION, database, hostId], {
+async function readSessionId(database: string, hostId: string, since: number): Promise<string> {
+  const { stdout } = await promisify(execFile)(process.execPath, ["--no-warnings", "-e", READ_SESSION, database, hostId, String(since)], {
     timeout: 10_000,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
   });
@@ -54,8 +54,14 @@ export class CoreEvents {
   private readonly dataDir: string;
   private readonly baseUrl: () => string;
   private readonly fetchImpl: typeof fetch;
-  private readonly readSession: (database: string, hostId: string) => Promise<string>;
+  private readonly readSession: typeof readSessionId;
   private sessionId: string | null = null;
+  /**
+   * A session counts once the daemon has been heard after this moment (it
+   * reports every few seconds). After a restart the old session still looks
+   * alive for a while, and the daemon's return interrupts every running turn.
+   */
+  private since = Date.now();
 
   constructor(options: { dataDir: string; baseUrl: () => string; fetchImpl?: typeof fetch; readSession?: typeof readSessionId }) {
     this.dataDir = options.dataDir;
@@ -76,9 +82,25 @@ export class CoreEvents {
     return { hostId, hostKey };
   }
 
+  /** The daemon went away: wait for its next session. */
+  disconnected(): void {
+    this.sessionId = null;
+    this.since = Date.now();
+  }
+
+  /** Whether a turn can be written now. */
+  async ready(): Promise<boolean> {
+    try {
+      await this.session((await this.auth()).hostId, false);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** The daemon's session with the server; it changes when the daemon reconnects. */
   private async session(hostId: string, fresh: boolean): Promise<string> {
-    if (fresh || this.sessionId === null) this.sessionId = await this.readSession(join(this.dataDir, "bb.db"), hostId);
+    if (fresh || this.sessionId === null) this.sessionId = await this.readSession(join(this.dataDir, "bb.db"), hostId, this.since);
     return this.sessionId;
   }
 

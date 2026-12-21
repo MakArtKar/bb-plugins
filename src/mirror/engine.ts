@@ -344,6 +344,12 @@ export class MirrorEngine {
       if (this.now() - Math.max(mirror.replay.sentAt, mirror.replay.askedAt ?? 0) < STALE_REPLAY_MS) return;
       mirror = this.putBack(mirror, mirror.replay)!;
     }
+    if (mirror.resume !== null && store.isShown(mirror, mirror.resume.rootTurnId, mirror.resume.fromSeq)) {
+      mirror = this.update(memberId, sourceId, (current) => {
+        current.shownEnd = Math.max(current.shownEnd, store.endOfTurn(memberId, sourceId, current.resume!.rootTurnId)!);
+        current.resume = null;
+      })!;
+    }
     const { resume } = mirror;
     let next: NextTurn | null;
     if (resume === null) {

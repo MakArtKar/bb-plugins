@@ -60,6 +60,7 @@ export class Relay {
   readonly engine: MirrorEngine;
   readonly writer: TurnWriter;
 
+  private readonly core: CoreEvents;
   private client: HubClient | null = null;
   private clientKey = "";
   private running = false;
@@ -96,10 +97,11 @@ export class Relay {
       writeBlocked: (thread) => this.writeBlocked(thread),
       wasDeleted: (threadId) => db.prepare("SELECT 1 FROM deleted_threads WHERE thread_id = ?").get(threadId) !== undefined,
     });
+    this.core = new CoreEvents({ dataDir: bb.server.experimental_dataDir, baseUrl: () => bb.server.loopbackBaseUrl });
     this.desk = new TurnDesk({
       sdk,
       db,
-      core: new CoreEvents({ dataDir: bb.server.experimental_dataDir, baseUrl: () => bb.server.loopbackBaseUrl }),
+      core: this.core,
       shared: (threadId) => this.sharing.shared(threadId),
       request,
       isOnline,
@@ -189,6 +191,12 @@ export class Relay {
       this.writer.tick();
       if (ticks % (LIST_EVERY_MS / TICK_MS) === 0) void this.engine.syncAll(false);
     }, TICK_MS);
+    const unsubscribeHosts = this.bb.sdk.subscribe({
+      event: "host:changed",
+      callback: (change) => {
+        if (change.changes.includes("host-disconnected") && (change.id === undefined || change.id === this.hostId)) this.core.disconnected();
+      },
+    });
     const unsubscribe = this.bb.sdk.subscribe({
       event: "thread:changed",
       callback: (change) => {
@@ -201,6 +209,7 @@ export class Relay {
     } finally {
       this.running = false;
       unsubscribe();
+      unsubscribeHosts();
       clearInterval(timer);
       for (const pending of this.announcing.values()) clearTimeout(pending);
       this.announcing.clear();

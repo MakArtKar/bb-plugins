@@ -15,7 +15,7 @@ import { CoreEventsError, type CoreEvent } from "./core-events.ts";
 export interface DeskDeps {
   sdk: AuthorSdk;
   db: SqlDatabase;
-  core: { append(threadId: string, events: readonly CoreEvent[]): Promise<void> };
+  core: { append(threadId: string, events: readonly CoreEvent[]): Promise<void>; ready(): Promise<boolean> };
   shared(threadId: string): Promise<SharedThread | null>;
   /** Ask a member's Relay (the writer of a turn). */
   request(memberId: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
@@ -181,7 +181,7 @@ export class TurnDesk {
     const starting = this.authorStarting.get(threadId);
     if (starting !== undefined && this.now() - starting < STARTING_MS) return false;
     const thread = await this.deps.sdk.threads.get({ threadId });
-    return thread.status === "idle" || thread.status === "error";
+    return (thread.status === "idle" || thread.status === "error") && (await this.deps.core.ready());
   }
 
   private async latest(threadId: string, type: string, wanted: (data: Record<string, unknown>) => boolean = () => true): Promise<Record<string, unknown> | null> {

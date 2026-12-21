@@ -147,6 +147,16 @@ export class MirrorStore {
     return row?.seq ?? null;
   }
 
+  /** Whether the turn ended and has nothing to show after this seq. */
+  isShown(mirror: Mirror, turnId: string, afterSeq: number): boolean {
+    const end = this.endOfTurn(mirror.memberId, mirror.sourceId, turnId);
+    if (end === null) return false;
+    const more = this.db
+      .prepare("SELECT 1 FROM records WHERE member_id = ? AND source_id = ? AND seq > ? AND seq < ? AND type LIKE 'item/%' LIMIT 1")
+      .get(mirror.memberId, mirror.sourceId, afterSeq, end);
+    return more === undefined;
+  }
+
   /** The first turn after `mirror.shownStart` that can be shown: its message is known, it is at work, or it has ended. */
   nextTurn(mirror: Mirror): NextTurn | null {
     const { memberId, sourceId } = mirror;
