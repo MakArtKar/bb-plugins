@@ -229,9 +229,9 @@ async function connectTo(name) {
     const info = new Map((await cdp.send("Target.getTargets")).targetInfos.map((target) => [target.targetId, target]));
     const all = await Promise.all(context.pages().map(async (page) => {
       try {
-        const id = await idOf(page), { windowId } = await cdp.send("Browser.getWindowForTarget", { targetId: id });
+        const id = await idOf(page), { windowId, bounds } = await cdp.send("Browser.getWindowForTarget", { targetId: id });
         const target = info.get(id);
-        return { id, page, window: windowId, opener: target?.openerId ?? null, title: target?.title ?? "", url: target?.url ?? page.url() };
+        return { id, page, window: windowId, width: bounds.width, opener: target?.openerId ?? null, title: target?.title ?? "", url: target?.url ?? page.url() };
       } catch { return null; } // closed meanwhile
     }));
     return all.map((tab, index) => tab && { ...tab, index }).filter(Boolean);
@@ -573,7 +573,7 @@ const commands = {
   async stream([thread]) {
     if (!thread) fail("Usage: web-accounts stream <bb thread>");
     const { streamTabs } = await import("./stream.mjs");
-    await streamTabs({ thread, input: createInterface({ input: process.stdin }), liveStates, readState: (state) => readState(sessionOf(state.profile, state.agent)), writeState, connectTo, ownTabs, used: (state) => { keepAlive(state.profile, { wait: false }); markUsed(state); }, agentsDir: p("agents") });
+    await streamTabs({ thread, input: createInterface({ input: process.stdin }), liveStates, readState: (state) => readState(sessionOf(state.profile, state.agent)), writeState, connectTo, ownTabs, withLock, used: (state) => { keepAlive(state.profile, { wait: false }); markUsed(state); }, agentsDir: p("agents") });
   },
   find([site]) {
     const domain = domainOf(site), { sites } = load();

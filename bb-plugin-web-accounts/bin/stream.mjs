@@ -25,7 +25,7 @@ const DESCRIBE = `function () { this.found.focus(); const { found, ...rest } = t
 const CHOOSE = `function (index) { const e = this.found; if (e.selectedIndex === index) return; e.selectedIndex = index;
   for (const name of ["input", "change"]) e.dispatchEvent(new Event(name, { bubbles: true })); }`;
 
-export async function streamTabs({ thread, input, liveStates, readState, writeState, connectTo, ownTabs, used, agentsDir }) {
+export async function streamTabs({ thread, input, liveStates, readState, writeState, connectTo, ownTabs, withLock, used, agentsDir }) {
   const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
   const links = new Map(); // profile -> connection
   let list = null; // the <select> whose options the panel shows: { session, objectId }
@@ -63,6 +63,17 @@ export async function streamTabs({ thread, input, liveStates, readState, writeSt
     const message = { type: "tabs", shown: chosen, tabs: tabs.map(({ id, title, url, profile, agent, current }) => ({ id, title, url, profile, agent, current })) };
     if (JSON.stringify(message) !== lastTabs) { lastTabs = JSON.stringify(message); send(message); }
     await cast();
+    const tab = tabs.find((item) => item.id === shown?.id);
+    if (tab) await fit(tab);
+  }
+
+  // A tab behind another one of its window keeps its old size when the window changes, so its page would look cut off.
+  async function fit(tab) {
+    if (shown.width === tab.width) return;
+    shown.width = tab.width;
+    const { cssLayoutViewport } = await shown.session.send("Page.getLayoutMetrics");
+    // Under the lock, because another agent may be about to add a tab to the window in front.
+    if (Math.abs(cssLayoutViewport.clientWidth - tab.width) > 30) await withLock(tab.profile, () => tab.page.bringToFront());
   }
 
   // On a slow connection the panel gets fewer frames, not older ones: with IN_FLIGHT on their way only the newest is kept.
