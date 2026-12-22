@@ -54,6 +54,10 @@ one in its metadata, or the default team.
   worker alive. Teammates connect to the machine's address.
 - On a server, as `bin/multiplayer-hub.mjs` (`hub/cli.ts` in one file).
 
+**Who is online.** Behind a proxy, a WebSocket ping only proves that the proxy
+is alive. So the hub also asks a quiet member's bb `hub.ping` and disconnects a
+member who has sent nothing for three heartbeats (75 s).
+
 ## Reading a teammate's thread
 
 ```mermaid

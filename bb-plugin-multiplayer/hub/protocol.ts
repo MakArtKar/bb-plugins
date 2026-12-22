@@ -24,6 +24,14 @@ export const HUB_JOIN_PATH = "/v1/join";
 
 /** The address of requests meant for the hub itself. */
 export const HUB_TARGET = "@hub";
+/**
+ * The hub asks a quiet member this, as a request from HUB_PROBE_FROM, to learn
+ * that their bb still answers: a WebSocket ping only proves that whatever holds
+ * the other end of the socket is alive, which behind a proxy is the proxy.
+ * Members answer it; older ones answer "unknown method", which proves it as well.
+ */
+export const HUB_PING_METHOD = "hub.ping";
+export const HUB_PROBE_FROM = "hub";
 
 export const memberIdSchema = z
   .string()

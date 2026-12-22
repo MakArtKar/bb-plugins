@@ -17,6 +17,8 @@ import {
   HUB_JOIN_PATH,
   HUB_MAX_FRAME_BYTES,
   HUB_METHODS,
+  HUB_PING_METHOD,
+  HUB_PROBE_FROM,
   HUB_PROTOCOL_VERSION,
   HUB_TARGET,
   HUB_WS_PATH,
@@ -72,6 +74,8 @@ export interface HubOptions {
   requestTimeoutMs?: number;
   authTimeoutMs?: number;
   heartbeatMs?: number;
+  /** A member who sent nothing for this long, asked or not, is disconnected (default 3 heartbeats). */
+  silentMs?: number;
   /** How often to re-read the store to pick up CLI edits (0 = never). */
   reloadIntervalMs?: number;
 }
@@ -81,6 +85,8 @@ interface Connection {
   teamId: string;
   member: StoredMember;
   alive: boolean;
+  /** When the member last sent a frame. */
+  heardAt: number;
 }
 
 function connectionKey(teamId: string, memberId: string): string {
@@ -438,7 +444,7 @@ export class MultiplayerHub {
       previous.socket.close(HUB_CLOSE_CODES.replaced, "replaced by a new connection");
       this.dropConnection(previous);
     }
-    const connection: Connection = { socket, teamId: team.id, member, alive: true };
+    const connection: Connection = { socket, teamId: team.id, member, alive: true, heardAt: Date.now() };
     this.connections.set(key, connection);
     socket.on("pong", () => {
       connection.alive = true;
@@ -446,6 +452,7 @@ export class MultiplayerHub {
     socket.on("message", (raw) => {
       // A member busy sending a large answer may answer pings late.
       connection.alive = true;
+      connection.heardAt = Date.now();
       this.onFrame(connection, raw);
     });
     socket.on("close", () => {
@@ -721,9 +728,13 @@ export class MultiplayerHub {
   }
 
   private sweep(): void {
+    const heartbeatMs = this.options.heartbeatMs ?? 25_000;
+    const silentMs = this.options.silentMs ?? 3 * heartbeatMs;
+    const now = Date.now();
     for (const connection of [...this.connections.values()]) {
-      if (!connection.alive) {
-        this.logger.warn("member missed heartbeat; terminating", {
+      const quiet = now - connection.heardAt;
+      if (!connection.alive || quiet > silentMs) {
+        this.logger.warn(connection.alive ? "member went silent; terminating" : "member missed heartbeat; terminating", {
           team: connection.teamId,
           member: connection.member.id,
         });
@@ -737,6 +748,11 @@ export class MultiplayerHub {
         connection.socket.ping();
       } catch {
         // The close handler cleans up.
+      }
+      // Behind a proxy the ping is answered by the proxy: ask the member's bb itself.
+      // Its answer is a frame like any other, so it moves heardAt.
+      if (quiet >= heartbeatMs / 2) {
+        this.send(connection, { t: "req", id: `probe-${randomUUID()}`, from: HUB_PROBE_FROM, method: HUB_PING_METHOD });
       }
     }
   }

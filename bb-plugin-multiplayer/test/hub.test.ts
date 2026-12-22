@@ -354,3 +354,32 @@ describe("member ids", () => {
     expect(ids[4]).toBe("ivan-2");
   });
 });
+
+describe("who is online", () => {
+  it("drops a member whose socket stays open but whose bb stopped answering", async () => {
+    const store = new MemoryHubStore();
+    const hub = await MultiplayerHub.create({ store, name: "test", heartbeatMs: 100 });
+    const port = await listenOnTestPort((p) => hub.listen({ port: p }));
+    cleanups.push(() => hub.close());
+    const url = `ws://127.0.0.1:${port}`;
+    const [bob, carol, frozen] = [await inviteMember(store, "Bob"), await inviteMember(store, "Carol"), await inviteMember(store, "Frozen")];
+    const watcher = client(url, bob.token);
+    // An older plugin answers the hub's question with "unknown method": that is an answer too.
+    client(url, carol.token, {
+      onRequest: async () => {
+        throw new HubRequestError("unknown_method", "Unknown method");
+      },
+    });
+    // A socket whose WebSocket pings are answered, as a proxy answers them, while the bb behind it says nothing.
+    const socket = new WebSocket(`${url}/v1/ws`, { headers: { authorization: `Bearer ${frozen.token}` } });
+    cleanups.push(() => socket.terminate());
+    socket.on("open", () => socket.send(JSON.stringify({ t: "hello", token: frozen.token, protocol: HUB_PROTOCOL_VERSION })));
+    const online = (name: string) => watcher.c.members.find((member) => member.name === name)?.online === true;
+    await until(() => online("Frozen") && online("Carol"));
+    await until(() => !online("Frozen"), 3_000);
+    // Long enough for several questions: the members whose bb answers stay online.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(online("Carol")).toBe(true);
+    expect(watcher.c.state).toBe("connected");
+  });
+});

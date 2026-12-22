@@ -23620,6 +23620,8 @@ var HUB_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 var HUB_WS_PATH = "/v1/ws";
 var HUB_JOIN_PATH = "/v1/join";
 var HUB_TARGET = "@hub";
+var HUB_PING_METHOD = "hub.ping";
+var HUB_PROBE_FROM = "hub";
 var memberIdSchema = external_exports.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/u, "lowercase letters, digits and dashes");
 var roleSchema = external_exports.enum(["admin", "member"]);
 var memberInfoSchema = external_exports.object({
@@ -24525,13 +24527,14 @@ var MultiplayerHub = class _MultiplayerHub {
       previous.socket.close(HUB_CLOSE_CODES.replaced, "replaced by a new connection");
       this.dropConnection(previous);
     }
-    const connection = { socket, teamId: team.id, member, alive: true };
+    const connection = { socket, teamId: team.id, member, alive: true, heardAt: Date.now() };
     this.connections.set(key, connection);
     socket.on("pong", () => {
       connection.alive = true;
     });
     socket.on("message", (raw) => {
       connection.alive = true;
+      connection.heardAt = Date.now();
       this.onFrame(connection, raw);
     });
     socket.on("close", () => {
@@ -24781,9 +24784,13 @@ var MultiplayerHub = class _MultiplayerHub {
     }
   }
   sweep() {
+    const heartbeatMs = this.options.heartbeatMs ?? 25e3;
+    const silentMs = this.options.silentMs ?? 3 * heartbeatMs;
+    const now = Date.now();
     for (const connection of [...this.connections.values()]) {
-      if (!connection.alive) {
-        this.logger.warn("member missed heartbeat; terminating", {
+      const quiet = now - connection.heardAt;
+      if (!connection.alive || quiet > silentMs) {
+        this.logger.warn(connection.alive ? "member went silent; terminating" : "member missed heartbeat; terminating", {
           team: connection.teamId,
           member: connection.member.id
         });
@@ -24796,6 +24803,9 @@ var MultiplayerHub = class _MultiplayerHub {
       try {
         connection.socket.ping();
       } catch {
+      }
+      if (quiet >= heartbeatMs / 2) {
+        this.send(connection, { t: "req", id: `probe-${randomUUID()}`, from: HUB_PROBE_FROM, method: HUB_PING_METHOD });
       }
     }
   }

@@ -8,6 +8,8 @@ import {
   HUB_ERROR_CODES,
   HUB_JOIN_PATH,
   HUB_MAX_FRAME_BYTES,
+  HUB_PING_METHOD,
+  HUB_PROBE_FROM,
   HUB_PROTOCOL_VERSION,
   HUB_WS_PATH,
   encodeFrame,
@@ -405,6 +407,10 @@ export class HubClient {
 
   private async answer(socket: WebSocket, frame: ForwardedRequestFrame): Promise<void> {
     let reply: unknown;
+    if (frame.from === HUB_PROBE_FROM && frame.method === HUB_PING_METHOD) {
+      if (socket.readyState === WebSocket.OPEN) socket.send(encodeFrame({ t: "res", id: frame.id, ok: true, result: {} }));
+      return;
+    }
     try {
       const result = await this.options.onRequest({
         from: frame.from,
