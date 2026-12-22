@@ -23,7 +23,7 @@ flowchart LR
 **1. Install the plugin**, each member in their own bb (0.52 or newer).
 
 ```sh
-bb plugin install https://github.com/MakArtKar/bb-plugin-multiplayer
+bb plugin install git:https://github.com/MakArtKar/bb-plugins.git@main --subdirectory bb-plugin-multiplayer
 ```
 
 **2. One of you creates the team:** Settings → Multiplayer → Teams → Create a
@@ -36,7 +36,8 @@ team. Pick where its hub runs:
 | **A server** | Run one command there and paste the code it prints in Join a team. It needs Node 20 or newer. |
 
 ```sh
-npx -y github:MakArtKar/bb-plugin-multiplayer start --background --team Design
+curl -fsSLo multiplayer-hub.mjs https://raw.githubusercontent.com/MakArtKar/bb-plugins/main/bb-plugin-multiplayer/bin/multiplayer-hub.mjs \
+  && node multiplayer-hub.mjs start --background --team Design
 ```
 
 **3. Invite each member:** Invite on the team's card makes a code for one
@@ -94,11 +95,11 @@ same thread. While the author is offline, your message waits.
 
 ## The hub on a server
 
-The command above keeps the hub in `~/.multiplayer-hub` (`--data`): teams,
+The command downloads the hub (one file, it needs only Node) and keeps it in `~/.multiplayer-hub` (`--data`): teams,
 members and hashes of their tokens. Members connect to
 `ws://<the server's address>:47900`, which is not encrypted: on the open
 internet, put the hub behind HTTPS and pass `--url wss://<your domain>`.
-The same command runs the hub's own tools: `invite`, `members`, `role`,
+`node multiplayer-hub.mjs` also runs the hub's own tools: `invite`, `members`, `role`,
 `remove`, `revoke`, `create-team`, `stop` (`--help` lists them).
 
 ## Develop

@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { openSync } from "node:fs";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { guessHubUrl } from "./address.ts";
 import { encodeInviteCode, type Role } from "./protocol.ts";
@@ -209,7 +209,7 @@ async function main(argv: string[]): Promise<number> {
           return 1;
         }
         out(await announce(started.port));
-        out(`The hub runs in the background${started.pid === null ? "" : ` (pid ${started.pid})`}. Log: ${join(dataDir, "hub.log")}\nStop it: multiplayer-hub stop`);
+        out(`The hub runs in the background${started.pid === null ? "" : ` (pid ${started.pid})`}. Log: ${join(dataDir, "hub.log")}\nStop it: node ${relative(process.cwd(), process.argv[1]!) || process.argv[1]} stop`);
         return 0;
       }
       const hub = await MultiplayerHub.create({

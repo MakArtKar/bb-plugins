@@ -29,7 +29,8 @@ const ROUTE_HEALTH = `${ROUTE_BASE}/healthz`;
 const MACHINE_CHECK_MS = 60_000;
 
 /** Starts a hub on any machine with Node 20+, and keeps it running after logout. */
-export const SERVER_COMMAND = "npx -y github:MakArtKar/bb-plugin-multiplayer start --background";
+export const SERVER_COMMAND =
+  "curl -fsSLo multiplayer-hub.mjs https://raw.githubusercontent.com/MakArtKar/bb-plugins/main/bb-plugin-multiplayer/bin/multiplayer-hub.mjs && node multiplayer-hub.mjs start --background";
 
 export interface HereOption {
   /** The address teammates use, or null when there is none. */

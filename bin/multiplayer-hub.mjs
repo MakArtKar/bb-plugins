@@ -3867,7 +3867,7 @@ import { spawn } from "node:child_process";
 import { openSync } from "node:fs";
 import { readFile as readFile2, writeFile as writeFile2, mkdir as mkdir2, rm as rm2 } from "node:fs/promises";
 import { homedir, hostname as hostname3 } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 // hub/address.ts
@@ -25005,7 +25005,7 @@ async function main(argv) {
         }
         out(await announce(started.port));
         out(`The hub runs in the background${started.pid === null ? "" : ` (pid ${started.pid})`}. Log: ${join(dataDir, "hub.log")}
-Stop it: multiplayer-hub stop`);
+Stop it: node ${relative(process.cwd(), process.argv[1]) || process.argv[1]} stop`);
         return 0;
       }
       const hub = await MultiplayerHub.create({

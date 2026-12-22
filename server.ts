@@ -108,7 +108,7 @@ export default async function plugin(bb: BbPluginApi) {
       signInHint: "Nothing to sign in to: these threads show a teammate's thread.",
       expiredHint: "Nothing to sign in to.",
       brandPrefix: "Teammate ",
-      installUrl: "https://github.com/MakArtKar/bb-plugin-multiplayer",
+      installUrl: "https://github.com/MakArtKar/bb-plugins/tree/main/bb-plugin-multiplayer",
     },
     maintenance: { health: true, usage: false, installation: false },
     capabilities: {
