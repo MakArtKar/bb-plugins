@@ -1,5 +1,5 @@
 // The hub: authenticates members and routes requests and events between
-// their bb plugins. It keeps no thread data.
+// their bb plugins, team by team. It keeps no thread data.
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -14,25 +14,48 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   HUB_CLOSE_CODES,
   HUB_ERROR_CODES,
+  HUB_JOIN_PATH,
   HUB_MAX_FRAME_BYTES,
+  HUB_METHODS,
   HUB_PROTOCOL_VERSION,
+  HUB_TARGET,
   HUB_WS_PATH,
   clientFrameSchema,
   clientHelloSchema,
   encodeFrame,
+  joinRequestSchema,
   parseJson,
+  roleSchema,
   type HubError,
+  type JoinResult,
   type MemberInfo,
+  type PublicInvite,
+  type Role,
+  type TeamDetails,
+  type TeamInfo,
 } from "./protocol.ts";
 import {
+  HubStoreError,
+  addMember,
+  createInvite,
+  createTeamWithAdmin,
+  deleteTeam,
   emptyHubState,
   hashToken,
-  inviteMember,
+  leaveTeam,
+  liveInvites,
+  redeemInvite,
   removeMember,
+  renameTeam,
+  revokeInvite,
+  setMemberRole,
   type HubState,
   type HubStore,
+  type StoredInvite,
   type StoredMember,
+  type StoredTeam,
 } from "./store.ts";
+import { z } from "zod";
 
 export interface HubLogger {
   info(message: string, data?: Record<string, unknown>): void;
@@ -43,7 +66,7 @@ const silentLogger: HubLogger = { info() {}, warn() {} };
 
 export interface HubOptions {
   store: HubStore;
-  /** Shown to members in `welcome`. Defaults to the stored name. */
+  /** The team `invite()` adds to when the hub has none yet. */
   name?: string;
   logger?: HubLogger;
   requestTimeoutMs?: number;
@@ -55,8 +78,25 @@ export interface HubOptions {
 
 interface Connection {
   socket: WebSocket;
+  teamId: string;
   member: StoredMember;
   alive: boolean;
+}
+
+function connectionKey(teamId: string, memberId: string): string {
+  return `${teamId}/${memberId}`;
+}
+
+const idParams = z.object({ id: z.string().min(1).max(128) });
+const roleParams = z.object({ id: z.string().min(1).max(128), role: roleSchema });
+const nameParams = z.object({ name: z.string().min(1).max(120) });
+const inviteParams = z
+  .object({ role: roleSchema.optional(), note: z.string().max(200).optional() })
+  .optional();
+
+function publicInvite(invite: StoredInvite): PublicInvite {
+  const { id, role, createdAt, expiresAt, createdBy, note } = invite;
+  return { id, role, createdAt, expiresAt, createdBy, note };
 }
 
 interface PendingRequest {
@@ -118,73 +158,94 @@ export class MultiplayerHub {
   }
 
   get name(): string {
-    return this.options.name ?? this.state.name;
+    return this.options.name ?? "team";
   }
 
-  /** Re-read members from the store; disconnects members that were removed. */
+  get teams(): TeamInfo[] {
+    return this.state.teams.map((team) => ({ id: team.id, name: team.name }));
+  }
+
+  /**
+   * Re-read the store (the CLI and other processes edit it too). Members who
+   * were removed, whose token changed or whose team is gone are disconnected;
+   * the others hear about changes to their team.
+   */
   async reload(): Promise<void> {
-    const before = this.membershipKey();
+    const before = new Map(this.state.teams.map((team) => [team.id, this.teamKey(team)]));
     const loaded = await this.options.store.load();
-    if (loaded === null) {
-      this.state = emptyHubState(this.options.name ?? "team");
-      await this.options.store.save(this.state);
-    } else {
-      this.state = loaded;
-    }
-    for (const [id, connection] of this.connections) {
-      const current = this.state.members.find((member) => member.id === id);
-      if (
-        current === undefined ||
-        current.tokenHash !== connection.member.tokenHash
-      ) {
-        this.logger.info("member removed or token rotated; disconnecting", {
-          member: id,
-        });
-        connection.socket.close(HUB_CLOSE_CODES.removed, "member removed");
-        this.dropConnection(connection);
+    this.state = loaded ?? emptyHubState();
+    for (const connection of [...this.connections.values()]) {
+      const team = this.team(connection.teamId);
+      const current = team?.members.find((member) => member.id === connection.member.id);
+      if (team === undefined) {
+        this.disconnect(connection, HUB_CLOSE_CODES.teamDeleted, "The team was deleted");
+      } else if (current === undefined) {
+        this.disconnect(connection, HUB_CLOSE_CODES.removed, `You were removed from ${team.name}`);
+      } else if (current.tokenHash !== connection.member.tokenHash) {
+        this.disconnect(connection, HUB_CLOSE_CODES.unauthorized, "This member token was replaced");
       } else {
         connection.member = current;
       }
     }
-    // The standalone CLI edits the store behind our back: tell members.
-    if (this.membershipKey() !== before) this.broadcastMembers();
+    for (const team of this.state.teams) {
+      if (before.get(team.id) !== this.teamKey(team)) this.broadcastMembers(team.id);
+    }
   }
 
-  private membershipKey(): string {
-    return this.state.members.map((member) => `${member.id}\u0000${member.name}`).join("\u0001");
+  private teamKey(team: StoredTeam): string {
+    return [team.name, ...team.members.map((member) => `${member.id}\u0000${member.name}\u0000${member.role}`)].join("\u0001");
   }
 
-  members(): MemberInfo[] {
-    return this.state.members.map((member) => ({
+  private team(id: string): StoredTeam | undefined {
+    return this.state.teams.find((team) => team.id === id);
+  }
+
+  private disconnect(connection: Connection, code: number, reason: string): void {
+    this.logger.info("disconnecting member", { team: connection.teamId, member: connection.member.id, reason });
+    connection.socket.close(code, reason.slice(0, 120));
+    this.dropConnection(connection);
+  }
+
+  /** The members of a team (the hub's only team by default) and who is online. */
+  members(teamId?: string): MemberInfo[] {
+    const team = teamId === undefined ? this.state.teams[0] : this.team(teamId);
+    if (team === undefined) return [];
+    return team.members.map((member) => ({
       id: member.id,
       name: member.name,
-      online: this.connections.has(member.id),
+      online: this.connections.has(connectionKey(team.id, member.id)),
+      role: member.role,
     }));
   }
 
+  /** Add a member and hand back their token (tests and scripts). */
   async invite(
     name: string,
-    options: { reissue?: boolean } = {},
-  ): Promise<{ member: MemberInfo; token: string; reissued: boolean }> {
-    const { member, token, reissued } = await inviteMember(this.options.store, name, options);
+    options: { reissue?: boolean; team?: string; role?: Role; owner?: boolean } = {},
+  ): Promise<{ member: MemberInfo; token: string; reissued: boolean; team: TeamInfo }> {
+    const { team, member, token, reissued } = await addMember(this.options.store, name, {
+      ...options,
+      teamName: this.name,
+    });
     await this.reload();
-    this.broadcastMembers();
-    return { member: { id: member.id, name: member.name, online: this.connections.has(member.id) }, token, reissued };
+    return {
+      member: { id: member.id, name: member.name, role: member.role, online: this.connections.has(connectionKey(team.id, member.id)) },
+      token,
+      reissued,
+      team: { id: team.id, name: team.name },
+    };
   }
 
-  async remove(id: string): Promise<boolean> {
-    const removed = await removeMember(this.options.store, id);
-    if (removed) {
-      await this.reload();
-      this.broadcastMembers();
-    }
+  async remove(id: string, team?: string): Promise<boolean> {
+    const removed = await removeMember(this.options.store, id, team);
+    if (removed) await this.reload();
     return removed;
   }
 
   /** Accept WebSocket upgrades from an existing HTTP server. */
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
-    const path = (request.url ?? "/").split("?")[0];
-    if (path !== HUB_WS_PATH && path !== "/") return false;
+    const path = (request.url ?? "/").split("?")[0] ?? "/";
+    if (!path.endsWith(HUB_WS_PATH) && path !== "/") return false;
     socket.on("error", () => {});
     // Authenticate before the WebSocket exists, so a peer without a member
     // token never gets to send a frame (or make the hub buffer one).
@@ -214,10 +275,17 @@ export class MultiplayerHub {
     return this.findByTokenHash(tokenHash) !== undefined;
   }
 
-  /** Answer plain HTTP requests (health check). */
+  /** Answer plain HTTP requests: joining with an invite, and a health check. */
   handleHttp(request: IncomingMessage, response: ServerResponse): void {
-    const path = (request.url ?? "/").split("?")[0];
-    if (path === "/healthz" || path === "/") {
+    const path = (request.url ?? "/").split("?")[0] ?? "/";
+    if (path.endsWith(HUB_JOIN_PATH)) {
+      void this.join(request, response).catch((error: unknown) => {
+        this.logger.warn("join failed", { error: String(error) });
+        if (!response.headersSent) reply(response, 500, { ok: false, error: { code: "internal", message: "The hub failed" } });
+      });
+      return;
+    }
+    if (path === "/healthz" || path === "/" || path.endsWith("/healthz")) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
@@ -232,12 +300,37 @@ export class MultiplayerHub {
     response.end(JSON.stringify({ ok: false, error: "not_found" }));
   }
 
+  private async join(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (request.method !== "POST") {
+      reply(response, 405, { ok: false, error: { code: HUB_ERROR_CODES.badRequest, message: "POST {secret, name}" } });
+      return;
+    }
+    const body = joinRequestSchema.safeParse(parseJson(await readBody(request, 16 * 1024)));
+    if (!body.success) {
+      reply(response, 400, { ok: false, error: { code: HUB_ERROR_CODES.badRequest, message: "Send {secret, name}" } });
+      return;
+    }
+    try {
+      const { team, member, token } = await redeemInvite(this.options.store, body.data.secret, body.data.name);
+      await this.reload();
+      this.logger.info("member joined", { team: team.id, member: member.id });
+      const result: JoinResult = {
+        token,
+        team: { id: team.id, name: team.name },
+        member: { id: member.id, name: member.name, role: member.role, owner: member.owner },
+      };
+      reply(response, 200, { ok: true, ...result });
+    } catch (error) {
+      if (!(error instanceof HubStoreError)) throw error;
+      const status = error.code === "invite_invalid" ? 404 : error.code === "name_taken" ? 409 : 400;
+      reply(response, status, { ok: false, error: { code: error.code, message: error.message } });
+    }
+  }
+
   /** Start a standalone HTTP server for the hub. Resolves to the bound port. */
   async listen(options: HubListenOptions): Promise<number> {
     if (this.httpServer !== null) throw new Error("Hub is already listening");
-    const server = createServer((request, response) =>
-      this.handleHttp(request, response),
-    );
+    const server = createServer((request, response) => this.handleHttp(request, response));
     server.on("upgrade", (request, socket, head) => {
       if (!this.handleUpgrade(request, socket, head)) {
         socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
@@ -323,13 +416,13 @@ export class MultiplayerHub {
       return;
     }
     const tokenHash = hashToken(hello.data.token);
-    let member = this.findByTokenHash(tokenHash);
-    if (member === undefined) {
+    let found = this.findByTokenHash(tokenHash);
+    if (found === undefined) {
       // The standalone CLI may have invited this member after we loaded.
       await this.reload();
-      member = this.findByTokenHash(tokenHash);
+      found = this.findByTokenHash(tokenHash);
     }
-    if (member === undefined) {
+    if (found === undefined) {
       this.fatal(socket, HUB_CLOSE_CODES.unauthorized, {
         code: HUB_ERROR_CODES.unauthorized,
         message: "Unknown or revoked member token",
@@ -337,14 +430,16 @@ export class MultiplayerHub {
       return;
     }
     if (socket.readyState !== WebSocket.OPEN || this.closed) return;
+    const { team, member } = found;
+    const key = connectionKey(team.id, member.id);
 
-    const previous = this.connections.get(member.id);
+    const previous = this.connections.get(key);
     if (previous !== undefined) {
       previous.socket.close(HUB_CLOSE_CODES.replaced, "replaced by a new connection");
       this.dropConnection(previous);
     }
-    const connection: Connection = { socket, member, alive: true };
-    this.connections.set(member.id, connection);
+    const connection: Connection = { socket, teamId: team.id, member, alive: true };
+    this.connections.set(key, connection);
     socket.on("pong", () => {
       connection.alive = true;
     });
@@ -354,37 +449,42 @@ export class MultiplayerHub {
       this.onFrame(connection, raw);
     });
     socket.on("close", () => {
-      if (this.connections.get(member.id) === connection) {
+      if (this.connections.get(key) === connection) {
         this.dropConnection(connection);
-        this.broadcastMembers();
+        this.broadcastMembers(team.id);
       }
     });
-    // The hub never writes the store on its own: the standalone CLI may edit
-    // the same file, and a stale in-memory copy would overwrite its changes.
-    this.logger.info("member connected", { member: member.id });
+    // Every store edit goes through the store's lock and is followed by a
+    // reload, so the hub never overwrites what the CLI wrote.
+    this.logger.info("member connected", { team: team.id, member: member.id });
     this.send(connection, {
       t: "welcome",
       protocol: HUB_PROTOCOL_VERSION,
-      hub: { name: this.name },
-      me: { id: member.id, name: member.name, online: true },
-      members: this.members(),
+      hub: { name: team.name },
+      team: { id: team.id, name: team.name },
+      me: { id: member.id, name: member.name, online: true, role: member.role, owner: member.owner },
+      members: this.members(team.id),
     });
-    this.broadcastMembers(member.id);
+    this.broadcastMembers(team.id, key);
   }
 
-  private findByTokenHash(tokenHash: string): StoredMember | undefined {
+  private findByTokenHash(tokenHash: string): { team: StoredTeam; member: StoredMember } | undefined {
     const expected = Buffer.from(tokenHash, "hex");
-    return this.state.members.find((member) => {
-      const actual = Buffer.from(member.tokenHash, "hex");
-      return actual.length === expected.length && timingSafeEqual(actual, expected);
-    });
+    for (const team of this.state.teams) {
+      const member = team.members.find((candidate) => {
+        const actual = Buffer.from(candidate.tokenHash, "hex");
+        return actual.length === expected.length && timingSafeEqual(actual, expected);
+      });
+      if (member !== undefined) return { team, member };
+    }
+    return undefined;
   }
 
   private onFrame(connection: Connection, raw: RawData): void {
-    if (this.connections.get(connection.member.id) !== connection) return;
+    if (this.connections.get(connectionKey(connection.teamId, connection.member.id)) !== connection) return;
     const parsed = clientFrameSchema.safeParse(parseJson(rawToString(raw)));
     if (!parsed.success) {
-      this.logger.warn("dropping malformed frame", { member: connection.member.id });
+      this.logger.warn("dropping malformed frame", { team: connection.teamId, member: connection.member.id });
       return;
     }
     const frame = parsed.data;
@@ -399,7 +499,7 @@ export class MultiplayerHub {
         return;
       case "pub":
         for (const other of this.connections.values()) {
-          if (other === connection) continue;
+          if (other === connection || other.teamId !== connection.teamId) continue;
           this.send(other, {
             t: "event",
             from: connection.member.id,
@@ -419,15 +519,19 @@ export class MultiplayerHub {
   ): void {
     const fail = (error: HubError) =>
       this.send(origin, { t: "res", id: originId, ok: false, error });
+    if (to === HUB_TARGET) {
+      void this.answerAsHub(origin, originId, method, params);
+      return;
+    }
     if (to === origin.member.id) {
       fail({ code: HUB_ERROR_CODES.badRequest, message: "Cannot send a request to yourself" });
       return;
     }
-    if (!this.state.members.some((member) => member.id === to)) {
+    if (!this.team(origin.teamId)?.members.some((member) => member.id === to)) {
       fail({ code: HUB_ERROR_CODES.unknownMember, message: `No member ${to}` });
       return;
     }
-    const target = this.connections.get(to);
+    const target = this.connections.get(connectionKey(origin.teamId, to));
     if (target === undefined) {
       fail({ code: HUB_ERROR_CODES.offline, message: `${to} is offline` });
       return;
@@ -460,7 +564,7 @@ export class MultiplayerHub {
     if (pending === undefined || pending.target !== responder) return;
     this.pending.delete(frame.id);
     clearTimeout(pending.timer);
-    if (this.connections.get(pending.origin.member.id) !== pending.origin) return;
+    if (this.connections.get(connectionKey(pending.origin.teamId, pending.origin.member.id)) !== pending.origin) return;
     this.send(
       pending.origin,
       frame.ok
@@ -470,9 +574,10 @@ export class MultiplayerHub {
   }
 
   private dropConnection(connection: Connection): void {
-    if (this.connections.get(connection.member.id) === connection) {
-      this.connections.delete(connection.member.id);
-      this.logger.info("member disconnected", { member: connection.member.id });
+    const key = connectionKey(connection.teamId, connection.member.id);
+    if (this.connections.get(key) === connection) {
+      this.connections.delete(key);
+      this.logger.info("member disconnected", { team: connection.teamId, member: connection.member.id });
     }
     for (const [hubId, pending] of this.pending) {
       if (pending.target === connection) {
@@ -494,11 +599,124 @@ export class MultiplayerHub {
     }
   }
 
-  private broadcastMembers(exceptId?: string): void {
-    const members = this.members();
-    for (const connection of this.connections.values()) {
-      if (connection.member.id === exceptId) continue;
-      this.send(connection, { t: "members", members });
+  private broadcastMembers(teamId: string, exceptKey?: string): void {
+    const team = this.team(teamId);
+    if (team === undefined) return;
+    const members = this.members(teamId);
+    for (const [key, connection] of this.connections) {
+      if (connection.teamId !== teamId || key === exceptKey) continue;
+      this.send(connection, { t: "members", team: { id: team.id, name: team.name }, members });
+    }
+  }
+
+  // ---- team administration ---------------------------------------------------
+
+  private async answerAsHub(origin: Connection, id: string, method: string, params: unknown): Promise<void> {
+    try {
+      const result = await this.hubMethod(origin, method, params);
+      this.send(origin, { t: "res", id, ok: true, result });
+    } catch (error) {
+      const known = error instanceof HubStoreError;
+      if (!known) this.logger.warn("team request failed", { method, error: String(error) });
+      const code = known ? error.code : error instanceof z.ZodError ? HUB_ERROR_CODES.badRequest : "internal";
+      const message = known ? error.message : error instanceof z.ZodError ? `Bad parameters for ${method}` : "The hub failed";
+      this.send(origin, { t: "res", id, ok: false, error: { code, message } });
+    }
+    // Leaving and deleting close connections only after the answer went out.
+    const after = this.afterAnswer.get(origin);
+    if (after !== undefined) {
+      this.afterAnswer.delete(origin);
+      after();
+    }
+  }
+
+  private readonly afterAnswer = new Map<Connection, () => void>();
+
+  private async hubMethod(origin: Connection, method: string, params: unknown): Promise<unknown> {
+    const store = this.options.store;
+    const teamId = origin.teamId;
+    const me = origin.member;
+    const requireAdmin = () => {
+      if (me.role !== "admin") throw new HubStoreError(HUB_ERROR_CODES.forbidden, "Only team admins can do this");
+    };
+    switch (method) {
+      case HUB_METHODS.teamInfo: {
+        const team = this.team(teamId);
+        if (team === undefined) throw new HubStoreError("team_not_found", "The team is gone");
+        const details: TeamDetails = {
+          team: { id: team.id, name: team.name },
+          me: { id: me.id, name: me.name, online: true, role: me.role, owner: me.owner },
+          members: this.members(teamId),
+          invites: me.role === "admin" ? liveInvites(team).map(publicInvite) : [],
+        };
+        return details;
+      }
+      case HUB_METHODS.inviteCreate: {
+        requireAdmin();
+        const input = inviteParams.parse(params) ?? {};
+        const { invite, secret } = await createInvite(store, {
+          team: teamId,
+          role: input.role ?? "member",
+          note: input.note ?? null,
+          createdBy: me.id,
+        });
+        await this.reload();
+        return { invite: publicInvite(invite), secret };
+      }
+      case HUB_METHODS.inviteRevoke: {
+        requireAdmin();
+        const revoked = await revokeInvite(store, teamId, idParams.parse(params).id);
+        await this.reload();
+        return { revoked };
+      }
+      case HUB_METHODS.memberRemove: {
+        requireAdmin();
+        const { id } = idParams.parse(params);
+        if (id === me.id) throw new HubStoreError(HUB_ERROR_CODES.badRequest, "To remove yourself, leave the team");
+        const removed = await removeMember(store, id, teamId);
+        await this.reload();
+        return { removed };
+      }
+      case HUB_METHODS.memberRole: {
+        requireAdmin();
+        const { id, role } = roleParams.parse(params);
+        const member = await setMemberRole(store, teamId, id, role);
+        await this.reload();
+        return { member: { id: member.id, name: member.name, role: member.role } };
+      }
+      case HUB_METHODS.teamRename: {
+        requireAdmin();
+        const team = await renameTeam(store, teamId, nameParams.parse(params).name);
+        await this.reload();
+        return { team: { id: team.id, name: team.name } };
+      }
+      case HUB_METHODS.teamDelete: {
+        requireAdmin();
+        await deleteTeam(store, teamId);
+        this.afterAnswer.set(origin, () => void this.reload());
+        return { deleted: true };
+      }
+      case HUB_METHODS.teamLeave: {
+        const { deleted } = await leaveTeam(store, teamId, me.id);
+        this.afterAnswer.set(origin, () => {
+          this.disconnect(origin, HUB_CLOSE_CODES.left, "You left the team");
+          void this.reload();
+        });
+        return { deleted };
+      }
+      case HUB_METHODS.teamCreate: {
+        if (!me.owner) throw new HubStoreError(HUB_ERROR_CODES.forbidden, "Only the hub's owners can create teams on it");
+        const { team, member, token } = await createTeamWithAdmin(store, nameParams.parse(params).name, me.name);
+        await this.reload();
+        const result: JoinResult = {
+          token,
+          team: { id: team.id, name: team.name },
+          member: { id: member.id, name: member.name, role: member.role, owner: member.owner },
+        };
+        return result;
+      }
+      default:
+        throw new HubStoreError(HUB_ERROR_CODES.badRequest, `The hub has no method ${method}`);
     }
   }
 
@@ -506,11 +724,12 @@ export class MultiplayerHub {
     for (const connection of [...this.connections.values()]) {
       if (!connection.alive) {
         this.logger.warn("member missed heartbeat; terminating", {
+          team: connection.teamId,
           member: connection.member.id,
         });
         connection.socket.terminate();
         this.dropConnection(connection);
-        this.broadcastMembers();
+        this.broadcastMembers(connection.teamId);
         continue;
       }
       connection.alive = false;
@@ -533,6 +752,29 @@ export class MultiplayerHub {
       socket.close(code, error.message.slice(0, 120));
     }
   }
+}
+
+function reply(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+function readBody(request: IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error("request body too large"));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
 }
 
 function rawToString(data: RawData): string {

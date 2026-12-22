@@ -6,16 +6,22 @@ import { WebSocket } from "ws";
 import {
   HUB_CLOSE_CODES,
   HUB_ERROR_CODES,
+  HUB_JOIN_PATH,
   HUB_MAX_FRAME_BYTES,
   HUB_PROTOCOL_VERSION,
   HUB_WS_PATH,
   encodeFrame,
   hubFrameSchema,
+  hubHttpUrl,
+  joinResultSchema,
+  parseInviteCode,
   parseJson,
   type EventFrame,
   type ForwardedRequestFrame,
   type HubError,
+  type JoinResult,
   type MemberInfo,
+  type TeamInfo,
   type WelcomeFrame,
 } from "./protocol.ts";
 
@@ -26,6 +32,8 @@ export type HubConnectionState =
   | "reconnecting"
   | "unauthorized"
   | "replaced"
+  /** Removed from the team, left it, or the team was deleted: no retries. */
+  | "removed"
   | "closed";
 
 export class HubRequestError extends Error {
@@ -95,6 +103,7 @@ export class HubClient {
   private stateDetail: string | null = null;
   private welcome: WelcomeFrame | null = null;
   private memberList: MemberInfo[] = [];
+  private teamInfo: TeamInfo | null = null;
   private readonly url: string;
   private readonly options: HubClientOptions;
 
@@ -117,7 +126,22 @@ export class HubClient {
   }
 
   get hubName(): string | null {
-    return this.welcome?.hub.name ?? null;
+    return this.teamInfo?.name ?? this.welcome?.hub.name ?? null;
+  }
+
+  get team(): TeamInfo | null {
+    return this.teamInfo;
+  }
+
+  /** My role, as of the last member list. */
+  get role(): "admin" | "member" | null {
+    const me = this.welcome?.me;
+    if (me === undefined) return null;
+    return this.memberList.find((member) => member.id === me.id)?.role ?? me.role ?? null;
+  }
+
+  get owner(): boolean {
+    return this.welcome?.me.owner === true;
   }
 
   get members(): MemberInfo[] {
@@ -277,6 +301,7 @@ export class HubClient {
         case "welcome":
           this.welcome = frame;
           this.memberList = frame.members;
+          this.teamInfo = frame.team ?? null;
           this.backoffMs = this.options.minBackoffMs ?? 1_000;
           this.setState("connected", null);
           this.options.onWelcome?.(frame);
@@ -284,6 +309,7 @@ export class HubClient {
           return;
         case "members":
           this.memberList = frame.members;
+          if (frame.team !== undefined) this.teamInfo = frame.team;
           this.options.onMembers?.(frame.members);
           return;
         case "req":
@@ -338,7 +364,14 @@ export class HubClient {
         this.scheduleReconnect("replaced", 5 * 60_000);
         return;
       }
-      if (code === HUB_CLOSE_CODES.unauthorized || code === HUB_CLOSE_CODES.removed) {
+      if (code === HUB_CLOSE_CODES.removed || code === HUB_CLOSE_CODES.left || code === HUB_CLOSE_CODES.teamDeleted) {
+        // The token is gone for good: retrying would only knock on a closed door.
+        this.log("warn", "no longer in the team", { code, reason });
+        this.stopped = true;
+        this.setState("removed", reason || "No longer in the team");
+        return;
+      }
+      if (code === HUB_CLOSE_CODES.unauthorized) {
         this.log("warn", "hub rejected this member", { code, reason });
         this.setState("unauthorized", reason || "Unauthorized");
         // Keep retrying slowly: an admin may re-invite or restore the member.
@@ -395,4 +428,41 @@ export class HubClient {
       pending.reject(error);
     }
   }
+}
+
+/**
+ * Join a team with an invite code: ask the hub named in the code for a member
+ * token. Rejects with HubRequestError (invite_invalid, name_taken, ...).
+ */
+export async function joinWithInvite(
+  code: string,
+  name: string,
+  options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<JoinResult & { hubUrl: string }> {
+  const invite = parseInviteCode(code);
+  const hubUrl = normalizeHubUrl(invite.hubUrl);
+  let response: Response;
+  try {
+    response = await (options.fetch ?? fetch)(hubHttpUrl(hubUrl, HUB_JOIN_PATH), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ secret: invite.secret, name }),
+      signal: options.signal ?? AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    throw new HubRequestError(
+      HUB_ERROR_CODES.offline,
+      `Cannot reach the hub at ${hubUrl}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const body = parseJson(await response.text()) as { ok?: unknown; error?: { code?: unknown; message?: unknown } } | undefined;
+  if (!response.ok || body?.ok !== true) {
+    const code = typeof body?.error?.code === "string" ? body.error.code : `http_${response.status}`;
+    const message =
+      typeof body?.error?.message === "string" ? body.error.message : `The hub answered HTTP ${response.status}`;
+    throw new HubRequestError(code, message);
+  }
+  const result = joinResultSchema.safeParse(body);
+  if (!result.success) throw new HubRequestError(HUB_ERROR_CODES.badRequest, "The hub sent an answer this plugin does not understand");
+  return { ...result.data, hubUrl };
 }

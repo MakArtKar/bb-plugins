@@ -1,48 +1,89 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// The hub as its own process.
+// The hub as its own process, and the commands that run its teams.
 //
-//   node hub/cli.ts serve  [--host 127.0.0.1] [--port 47900] [--data <dir>] [--name <team>]
-//   node hub/cli.ts invite <member name> [--reissue] [--data <dir>] [--url <public hub url>] [--json]
-//   node hub/cli.ts members [--data <dir>] [--json]
-//   node hub/cli.ts remove <member id> [--data <dir>]
-//   node hub/cli.ts rotate <member id> [--data <dir>] [--url <public hub url>]
-//
-// The data directory holds hub.json (members and token hashes). `invite`,
-// `remove` and `rotate` edit that file; a running `serve` picks the change up
-// within a few seconds. $MULTIPLAYER_HUB_PORT and $MULTIPLAYER_HUB_DATA set the defaults of
-// --port and --data.
+// The data directory holds hub.json (teams, members, token and invite hashes)
+// and config.json (the address members use). Commands that change teams edit
+// hub.json under a lock; a running hub picks the change up within seconds.
+// $MULTIPLAYER_HUB_PORT and $MULTIPLAYER_HUB_DATA set the defaults of --port
+// and --data.
 
-import { homedir } from "node:os";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { guessHubUrl } from "./address.ts";
+import { encodeInviteCode, type Role } from "./protocol.ts";
 import { MultiplayerHub } from "./server.ts";
 import {
   FileHubStore,
-  emptyHubState,
-  inviteMember,
+  addMember,
+  createInvite,
+  createTeam,
+  findTeam,
+  liveInvites,
   removeMember,
-  rotateMemberToken,
+  revokeInvite,
+  setMemberRole,
+  type HubStore,
+  type StoredTeam,
 } from "./store.ts";
 
 const USAGE = `Usage:
-  multiplayer-hub serve  [--host 127.0.0.1] [--port 47900] [--data <dir>] [--name <team name>]
-  multiplayer-hub invite <member name> [--reissue] [--data <dir>] [--url <hub url members use>] [--json]
-  multiplayer-hub members [--data <dir>] [--json]
-  multiplayer-hub remove <member id> [--data <dir>]
-  multiplayer-hub rotate <member id> [--data <dir>] [--url <hub url members use>]
+  multiplayer-hub start [--url <address members use>] [--team <name>] [--port 47900] [--host 0.0.0.0]
+      Run the hub for other machines. On the first start it makes a team and
+      prints the code its owner pastes in bb.
+  multiplayer-hub serve [--host 127.0.0.1] [--port 47900]
+      Run the hub, nothing else.
 
-Default port: $MULTIPLAYER_HUB_PORT or 47900
-Default data dir: $MULTIPLAYER_HUB_DATA or ~/.multiplayer-hub`;
+  multiplayer-hub create-team <name> [--json]      a new team and its owner code
+  multiplayer-hub teams [--json]
+  multiplayer-hub invite [--team <team>] [--admin] [--json]
+      a code for one person, valid 7 days
+  multiplayer-hub invites [--team <team>] [--json]
+  multiplayer-hub revoke <invite id> [--team <team>]
+  multiplayer-hub members [--team <team>] [--json]
+  multiplayer-hub role <member id> admin|member [--team <team>]
+  multiplayer-hub remove <member id> [--team <team>]
+  multiplayer-hub add-member <name> [--team <team>] [--admin] [--reissue] [--json]
+      a member token for scripts (people join with invite codes)
 
-function joinHint(url: string | undefined, token: string): string {
-  const hubUrl = url ?? "ws://<this-host>:<port>";
-  return [
-    `Token: ${token}`,
-    "",
-    "The member runs this in their bb (or pastes the values in Settings, Multiplayer):",
-    `  bb multiplayer join ${hubUrl} --token ${token}`,
-  ].join("\n");
+Every command takes --data <dir> (default $MULTIPLAYER_HUB_DATA or ~/.multiplayer-hub).
+Codes carry the address from --url, saved by start; pass --url to any command to change it.`;
+
+interface HubConfig {
+  url?: string;
+}
+
+async function readConfig(dataDir: string): Promise<HubConfig> {
+  try {
+    return JSON.parse(await readFile(join(dataDir, "config.json"), "utf8")) as HubConfig;
+  } catch {
+    return {};
+  }
+}
+
+async function writeConfig(dataDir: string, config: HubConfig): Promise<void> {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  await writeFile(join(dataDir, "config.json"), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+}
+
+function isPrivateUrl(url: string): boolean {
+  const host = new URL(url).hostname;
+  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host) || host === "localhost";
+}
+
+/** A fresh owner code for a team nobody joined yet; older unused ones stop working. */
+async function ownerCode(store: HubStore, team: StoredTeam, url: string): Promise<string> {
+  for (const invite of team.invites) {
+    if (invite.owner && invite.createdBy === null) await revokeInvite(store, team.id, invite.id);
+  }
+  const { secret } = await createInvite(store, { team: team.id, role: "admin", owner: true });
+  return encodeInviteCode({ hubUrl: url, secret, teamName: team.name });
+}
+
+function codeBlock(title: string, code: string): string {
+  return [title, "", `  ${code}`, "", "Paste it in bb: Settings > Multiplayer > Join a team. It works once, for 7 days.", ""].join("\n");
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -53,9 +94,10 @@ async function main(argv: string[]): Promise<number> {
       host: { type: "string" },
       port: { type: "string" },
       data: { type: "string" },
-      name: { type: "string" },
+      team: { type: "string" },
       url: { type: "string" },
       json: { type: "boolean" },
+      admin: { type: "boolean" },
       reissue: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -69,26 +111,52 @@ async function main(argv: string[]): Promise<number> {
     values.data ?? process.env.MULTIPLAYER_HUB_DATA ?? join(homedir(), ".multiplayer-hub"),
   );
   const store = new FileHubStore(join(dataDir, "hub.json"));
+  const config = await readConfig(dataDir);
+  const port = Number(values.port ?? process.env.MULTIPLAYER_HUB_PORT ?? 47900);
+  if (values.url !== undefined && values.url !== config.url) {
+    config.url = values.url;
+    await writeConfig(dataDir, config);
+  }
+  const url = () => config.url ?? guessHubUrl(port);
+  const out = (text: string) => process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+  const state = async () => (await store.load()) ?? { version: 2 as const, teams: [] };
 
   switch (command) {
+    case "start":
     case "serve": {
-      if ((await store.load()) === null) {
-        await store.save(emptyHubState(values.name ?? "team"));
-      }
       const hub = await MultiplayerHub.create({
         store,
-        name: values.name,
         reloadIntervalMs: 3_000,
         logger: {
           info: (message, data) => log("info", message, data),
           warn: (message, data) => log("warn", message, data),
         },
       });
-      const port = await hub.listen({
-        host: values.host ?? "127.0.0.1",
-        port: Number(values.port ?? process.env.MULTIPLAYER_HUB_PORT ?? 47900),
-      });
-      log("info", "hub ready", { port, dataDir, name: hub.name });
+      const bound = await hub.listen({ host: values.host ?? (command === "start" ? "0.0.0.0" : "127.0.0.1"), port });
+      log("info", "hub ready", { port: bound, dataDir });
+      if (command === "start") {
+        if (config.url === undefined) {
+          config.url = guessHubUrl(bound);
+          await writeConfig(dataDir, config);
+        }
+        if ((await state()).teams.length === 0) {
+          await createTeam(store, values.team ?? `${hostname()} team`);
+        }
+        const lines = [`Multiplayer hub is running. Members connect to ${config.url}`, ""];
+        if (config.url.startsWith("ws://") && !isPrivateUrl(config.url)) {
+          lines.push(
+            "Traffic to this address is not encrypted. For the open internet, put the hub",
+            "behind HTTPS and start it with --url wss://<your domain>.",
+            "",
+          );
+        }
+        for (const team of (await state()).teams) {
+          if (team.members.length > 0) continue;
+          lines.push(codeBlock(`Owner code for ${team.name}:`, await ownerCode(store, team, config.url)));
+        }
+        await hub.reload();
+        out(lines.join("\n"));
+      }
       const shutdown = () => {
         log("info", "shutting down");
         void hub.close().then(() => process.exit(0));
@@ -97,36 +165,82 @@ async function main(argv: string[]): Promise<number> {
       process.on("SIGTERM", shutdown);
       return await new Promise<number>(() => {});
     }
-    case "invite": {
+    case "create-team": {
       const name = rest.join(" ").trim();
       if (name === "") {
-        process.stderr.write(`invite needs a member name\n${USAGE}\n`);
+        process.stderr.write(`create-team needs a name\n${USAGE}\n`);
         return 1;
       }
-      const { member, token, reissued } = await inviteMember(store, name, { reissue: values.reissue === true });
+      const team = await createTeam(store, name);
+      const code = await ownerCode(store, team, url());
+      out(values.json === true ? JSON.stringify({ team: { id: team.id, name: team.name }, code }) : codeBlock(`Made ${team.name}. Its owner code:`, code));
+      return 0;
+    }
+    case "teams": {
+      const teams = (await state()).teams;
       if (values.json === true) {
-        process.stdout.write(`${JSON.stringify({ member: { id: member.id, name: member.name }, token, reissued })}\n`);
+        out(JSON.stringify(teams.map((team) => ({ id: team.id, name: team.name, members: team.members.length }))));
+      } else if (teams.length === 0) {
+        out("No teams yet. Run: multiplayer-hub create-team <name>");
       } else {
-        process.stdout.write(
-          `${reissued ? `New token for ${member.name} (${member.id}); the old one stops working.` : `Invited ${member.name} as ${member.id}.`}\n${joinHint(values.url, token)}\n`,
-        );
+        for (const team of teams) out(`${team.id}\t${team.name}\t${team.members.length} members`);
       }
       return 0;
     }
-    case "members": {
-      const state = await store.load();
-      const members = state?.members ?? [];
+    case "invite": {
+      const role: Role = values.admin === true ? "admin" : "member";
+      const { team, invite, secret } = await createInvite(store, { team: values.team, role });
+      const code = encodeInviteCode({ hubUrl: url(), secret, teamName: team.name });
+      out(
+        values.json === true
+          ? JSON.stringify({ team: { id: team.id, name: team.name }, invite: { id: invite.id, role, expiresAt: invite.expiresAt }, code })
+          : codeBlock(`Invite to ${team.name}${role === "admin" ? " as an admin" : ""} (${invite.id}):`, code),
+      );
+      return 0;
+    }
+    case "invites": {
+      const team = findTeam(await state(), values.team);
+      const invites = liveInvites(team);
       if (values.json === true) {
-        process.stdout.write(
-          `${JSON.stringify(members.map(({ id, name, createdAt }) => ({ id, name, createdAt })))}\n`,
-        );
-      } else if (members.length === 0) {
-        process.stdout.write("No members yet. Run: multiplayer-hub invite <name>\n");
+        out(JSON.stringify(invites.map(({ id, role, createdAt, expiresAt, createdBy }) => ({ id, role, createdAt, expiresAt, createdBy }))));
+      } else if (invites.length === 0) {
+        out(`No open invites to ${team.name}.`);
       } else {
-        for (const member of members) {
-          process.stdout.write(`${member.id}\t${member.name}\n`);
+        for (const invite of invites) {
+          out(`${invite.id}\t${invite.role}\tuntil ${new Date(invite.expiresAt).toISOString().slice(0, 16)}\tby ${invite.createdBy ?? "hub"}`);
         }
       }
+      return 0;
+    }
+    case "revoke": {
+      const id = rest[0];
+      if (id === undefined) {
+        process.stderr.write(`revoke needs an invite id\n${USAGE}\n`);
+        return 1;
+      }
+      const revoked = await revokeInvite(store, values.team, id);
+      out(revoked ? `Revoked ${id}.` : `No invite ${id}.`);
+      return revoked ? 0 : 1;
+    }
+    case "members": {
+      const team = findTeam(await state(), values.team);
+      if (values.json === true) {
+        out(JSON.stringify(team.members.map(({ id, name, role, createdAt }) => ({ id, name, role, createdAt }))));
+      } else if (team.members.length === 0) {
+        out(`Nobody in ${team.name} yet. Run: multiplayer-hub invite --admin`);
+      } else {
+        for (const member of team.members) out(`${member.id}\t${member.name}\t${member.role}`);
+      }
+      return 0;
+    }
+    case "role": {
+      const [id, role] = rest;
+      if (id === undefined || (role !== "admin" && role !== "member")) {
+        process.stderr.write(`role needs a member id and admin or member\n${USAGE}\n`);
+        return 1;
+      }
+      const member = await setMemberRole(store, values.team, id, role);
+      out(`${member.name} is now ${role === "admin" ? "an admin" : "a member"}.`);
       return 0;
     }
     case "remove": {
@@ -135,22 +249,27 @@ async function main(argv: string[]): Promise<number> {
         process.stderr.write(`remove needs a member id\n${USAGE}\n`);
         return 1;
       }
-      const removed = await removeMember(store, id);
-      process.stdout.write(removed ? `Removed ${id}.\n` : `No member ${id}.\n`);
+      const removed = await removeMember(store, id, values.team);
+      out(removed ? `Removed ${id}.` : `No member ${id}.`);
       return removed ? 0 : 1;
     }
-    case "rotate": {
-      const id = rest[0];
-      if (id === undefined) {
-        process.stderr.write(`rotate needs a member id\n${USAGE}\n`);
+    case "add-member": {
+      const name = rest.join(" ").trim();
+      if (name === "") {
+        process.stderr.write(`add-member needs a name\n${USAGE}\n`);
         return 1;
       }
-      const token = await rotateMemberToken(store, id);
-      if (token === null) {
-        process.stdout.write(`No member ${id}.\n`);
-        return 1;
-      }
-      process.stdout.write(`New token for ${id}.\n${joinHint(values.url, token)}\n`);
+      const { team, member, token, reissued } = await addMember(store, name, {
+        team: values.team,
+        teamName: "team",
+        role: values.admin === true ? "admin" : undefined,
+        reissue: values.reissue === true,
+      });
+      out(
+        values.json === true
+          ? JSON.stringify({ team: { id: team.id, name: team.name }, member: { id: member.id, name: member.name, role: member.role }, token, reissued })
+          : `${reissued ? "New token for" : "Added"} ${member.name} (${member.id}) in ${team.name}.\nToken: ${token}\n  bb multiplayer join ${url()} --token-stdin`,
+      );
       return 0;
     }
     default:
@@ -166,9 +285,12 @@ function log(level: string, message: string, data?: Record<string, unknown>): vo
 }
 
 main(process.argv.slice(2)).then(
-  (code) => process.exit(code),
+  (code) => {
+    if (code !== 0) process.exit(code);
+  },
   (error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+    const known = error instanceof Error && "code" in error && typeof (error as { code: unknown }).code === "string";
+    process.stderr.write(`${known ? (error as Error).message : error instanceof Error ? error.stack : String(error)}\n`);
     process.exit(1);
   },
 );

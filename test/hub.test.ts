@@ -219,7 +219,7 @@ describe("team hub", () => {
     await until(() => b2.c.state === "connected");
     await until(() => b1.c.state !== "connected");
     await hub.remove("bob");
-    await until(() => b2.c.state === "unauthorized");
+    await until(() => b2.c.state === "removed");
     await until(() => a.c.members.every((m) => m.id !== "bob"));
   });
 
@@ -253,7 +253,7 @@ describe("team hub", () => {
     const d = client(`ws://127.0.0.1:${port}`, token);
     await until(() => d.c.state === "connected");
     await removeMember(cliStore, "dave");
-    await until(() => d.c.state === "unauthorized");
+    await until(() => d.c.state === "removed");
   });
 
   it("refuses a second member with the same name unless reissued, keeping the id", async () => {
@@ -263,7 +263,7 @@ describe("team hub", () => {
     const again = await inviteMember(store, "Bob", { reissue: true });
     expect(again).toMatchObject({ reissued: true, member: { id: "bob" } });
     expect(again.token).not.toBe(first.token);
-    expect((await store.load())?.members).toHaveLength(1);
+    expect((await store.load())?.teams[0]?.members).toHaveLength(1);
   });
 
   it("disconnects a member whose token was reissued", async () => {
@@ -326,7 +326,7 @@ describe("team hub", () => {
     const b = new FileHubStore(join(dir, "hub.json"));
     const names = Array.from({ length: 12 }, (_, i) => `Member ${i}`);
     await Promise.all(names.map((name, i) => inviteMember(i % 2 === 0 ? a : b, name)));
-    expect((await a.load())?.members.map((m) => m.name).sort()).toEqual([...names].sort());
+    expect((await a.load())?.teams[0]?.members.map((m) => m.name).sort()).toEqual([...names].sort());
   });
 
   it("stores only token hashes", async () => {
