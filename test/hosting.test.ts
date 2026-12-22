@@ -46,7 +46,8 @@ describe("a hub on this computer", () => {
     await until("Bob's copy", () => bob.copy("at home"));
 
     // Deleting the last team stops the hub.
-    await rpc(alice, "deleteTeam", { team: made.key });
+    const deleted = await alice.host.harness.behavior.runCli(["delete", "Home"]);
+    expect(deleted).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("deleted") });
     await until("Bob is told", async () => (await bob.teams())[0]?.state === "removed");
   });
 

@@ -101,6 +101,13 @@ export function createCli(options: { relay: Relay; actions: Actions; teams: Team
         run: ({ positionals, options }) =>
           attempt(async () => print(options.json, await teams.leave(teams.resolve(String(positionals.team)), options.force === true), "You left the team.")),
       }),
+      delete: cliCommand({
+        summary: "Delete a team for everyone (admins); copies of its threads stay",
+        positionals: [team],
+        options: { json },
+        run: ({ positionals, options }) =>
+          attempt(async () => print(options.json, await teams.deleteTeam(teams.resolve(String(positionals.team))), "The team is deleted.")),
+      }),
       create: cliCommand({
         summary: "Make a new team with you as its admin",
         positionals: [{ name: "name", description: "The team's name", required: true }],
