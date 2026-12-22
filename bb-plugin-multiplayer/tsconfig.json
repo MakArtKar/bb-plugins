@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "ESNext.Disposable", "DOM"],
+    "types": ["node"],
+    "paths": { "@/*": ["./*"] },
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["server.ts", "host.ts", "app.tsx", "hub", "src", "test", "components", "lib", "hooks", "vitest.config.ts"]
+}
