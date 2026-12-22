@@ -131,6 +131,17 @@ describe.concurrent("a teammate's thread", () => {
     expect(bob.talk(copy)).toEqual(alice.talk(source));
   });
 
+  it("names the author in a copy even when nobody else wrote in it", async () => {
+    const { alice, bob } = await pair();
+    const { source, copy } = await shared(alice, bob, "alone");
+    const inCopy = (await bob.host.harness.behavior.callRpc("authors", { threadId: copy })) as { labelled: boolean; turns: Record<string, string> };
+    expect(inCopy.labelled).toBe(true);
+    expect(Object.values(inCopy.turns)).toContain("Alice");
+    // Alice's own thread stays unlabelled while only she writes in it.
+    const own = (await alice.host.harness.behavior.callRpc("authors", { threadId: source })) as { labelled: boolean };
+    expect(own.labelled).toBe(false);
+  });
+
   it("works for a name in another alphabet, and after leaving and coming back", async () => {
     const made = await team();
     const [alice, georgy] = await Promise.all([made.join("Alice"), made.join("Георгий")]);

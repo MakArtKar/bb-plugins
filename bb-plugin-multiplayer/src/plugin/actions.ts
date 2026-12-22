@@ -160,7 +160,8 @@ export class Actions {
     const people = new Set([...turns.values(), mirror === null ? me : splitPeer(mirror.memberId).member]);
     if (isCopy && relay.writer.hasWritten(threadId)) people.add(me);
     return {
-      labelled: people.size > 1,
+      // A copy always says whose it is; my own thread only once someone else wrote in it.
+      labelled: isCopy || people.size > 1,
       fallback: (team === null ? null : relay.myName(team)) ?? "You",
       turns: Object.fromEntries([...turns].map(([turnId, by]) => [turnId, name(by)])),
       messages: Object.fromEntries([...messages].map(([seq, by]) => [String(seq), name(by)])),

@@ -1,4 +1,4 @@
-// Names over the messages of a thread where more than one person wrote.
+// Names over the messages of a teammate's thread, and of mine once someone else wrote in it.
 
 import type { ExperimentalMessageMetadataProps, PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 import { useAuthor } from "./data.ts";
