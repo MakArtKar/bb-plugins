@@ -25,9 +25,34 @@ flowchart TB
 
 | Part | What it does | Runs in | Code |
 |---|---|---|---|
-| **Hub** | Knows the members, passes requests and events between them, stores no threads | its own process | `hub/` |
+| **Hub** | Knows the teams and their members, passes requests and events within a team, stores no threads | the plugin, the host entry on a machine, or its own process on a server | `hub/` |
 | **Relay** | Shares this bb's threads, keeps copies of teammates' threads, passes turns between them | the bb server (`server.ts`) | `src/plugin`, `src/share`, `src/mirror`, `src/turns` |
 | **Mirror agent** | Draws a copy by replaying a teammate's turn; calls no model | a process the daemon starts (`host.ts`) | `src/bridge` |
+
+## Teams and hubs
+
+A hub holds teams. A member token belongs to one member of one team, and
+everything a member sends stays in that team. Requests to `@hub` run the team:
+invites, removing people, roles; admins may make changes, members may leave.
+
+An **invite code** (`mp1.…`) carries the hub's address, a secret for one person
+and the team's name. Joining trades the secret for a token
+(`POST …/v1/join`). The hub stores only hashes of secrets and tokens.
+
+A bb can be in **several teams**: one connection per team, kept in the
+plugin's storage (`src/plugin/teams.ts`). Each thread belongs to one team: the
+one in its metadata, or the default team.
+
+**Where the hub runs** (`src/plugin/hosting.ts`):
+
+- In the plugin. With a public bb address (`BB_APP_URL`), teammates connect to
+  `…/api/v1/plugins/multiplayer/http/hub/v1/ws`, and the plugin passes the
+  connection on to the hub on loopback. bb does no sign-in check on these
+  routes; the hub checks tokens and secrets itself. This bb connects over
+  loopback.
+- On a machine of this bb, through the host entry (`host.ts`), which keeps its
+  worker alive. Teammates connect to the machine's address.
+- On a server, as `bin/multiplayer-hub.mjs` (`hub/cli.ts` in one file).
 
 ## Reading a teammate's thread
 

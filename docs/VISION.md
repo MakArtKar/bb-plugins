@@ -22,5 +22,8 @@ that members can see each other's threads and later write in them.
   also acceptable.
 - **Seamless**: in the UI, it looks as if your teammate wrote the message
   right in your thread.
-- **Hub runs anywhere**: a process of its own on any machine. No fixed server or
-  domain.
+- **Hub runs anywhere**: inside a member's bb, on a machine of their bb, or as
+  a process of its own on any server. No fixed server or domain. Starting one
+  takes one click or one command.
+- **Several teams**: a person can be in several teams at once, and each thread
+  is shared with one of them.

@@ -10,7 +10,7 @@ live, and write in them with your own agent.
 - Passwords, tokens and keys are masked before anything leaves your machine.
 
 It is an ordinary plugin for an ordinary bb. Members connect through a small
-hub that one of you runs.
+hub, which the plugin runs for you in one click.
 
 ```mermaid
 flowchart LR
@@ -20,32 +20,27 @@ flowchart LR
 
 ## Set up
 
-**1. Run the hub** on a machine every member can reach. It needs Node 22.18 or
-newer.
-
-```sh
-git clone https://github.com/MakArtKar/bb-plugin-multiplayer
-cd bb-plugin-multiplayer
-npm install --omit=dev
-node hub/cli.ts serve
-```
-
-It listens on `127.0.0.1:47900`. Put it behind a proxy with TLS, or use a
-private network (`--host`): the hub sees the threads that are shared.
-
-**2. Invite each member.** The command prints a token for this member alone.
-
-```sh
-node hub/cli.ts invite Alice --url wss://team.example.com
-```
-
-**3. Install the plugin and join**, each member in their own bb (0.52 or newer).
+**1. Install the plugin**, each member in their own bb (0.52 or newer).
 
 ```sh
 bb plugin install https://github.com/MakArtKar/bb-plugin-multiplayer
 ```
 
-Then open Settings → Multiplayer → Team and enter the hub's address and the token.
+**2. One of you creates the team:** Settings → Multiplayer → Teams → Create a
+team. Pick where its hub runs:
+
+| Where | What happens |
+|---|---|
+| **This computer** | The plugin runs the hub. Teammates connect through bb's public address when bb has one (`BB_APP_URL`), otherwise through this computer's address (Tailscale, public or LAN). |
+| **A machine of your bb** | A server you added to bb that stays on. The plugin runs the hub there. |
+| **A server** | Run one command there and paste the code it prints in Join a team. It needs Node 20 or newer. |
+
+```sh
+npx -y github:MakArtKar/bb-plugin-multiplayer start --background --team Design
+```
+
+**3. Invite each member:** Invite on the team's card makes a code for one
+person, valid 7 days. They paste it in Join a team, with their name.
 
 ## Use
 
@@ -53,7 +48,15 @@ Then open Settings → Multiplayer → Team and enter the hub's address and the 
 Read-only or Hidden. New threads are public; the default is a setting. Threads
 from before you joined are hidden until you change them.
 
-**A teammate's thread** is in the project `<name> (team)`. It is archived and
+**Several teams.** You can be in several teams at once. Each thread is shared
+with one of them: the default team (a star on the Teams page), or the one you
+pick in the thread's visibility dialog.
+
+**Admins** invite, withdraw invites, remove members and make others admins.
+The person who created the team is one. Leaving keeps the copies you have;
+deleting the team removes it for everyone.
+
+**A teammate's thread** is in the project `<name> (<team>)`. It is archived and
 deleted together with theirs. You can archive or delete it for yourself.
 
 **Writing in it.** One person writes at a time; other messages wait in line.
@@ -66,11 +69,13 @@ same thread. While the author is offline, your message waits.
 
 | Command | |
 |---|---|
-| `bb multiplayer status` | the team, and who is online |
+| `bb multiplayer status` | your teams, and who is online |
 | `bb multiplayer threads` | threads teammates share |
 | `bb multiplayer read <thread>` | the end of a teammate's thread as text |
-| `bb multiplayer share <visibility> [<thread>]` | who sees a thread of yours |
-| `bb multiplayer join <hub>`, `leave` | join a team, leave it |
+| `bb multiplayer share <visibility> [<thread>] [--team <team>]` | who sees a thread of yours |
+| `bb multiplayer join <code> --name <you>`, `leave <team>` | join a team, leave it |
+| `bb multiplayer create <name> --as <you> [--machine <name>]` | a new team, its hub here or on a machine |
+| `bb multiplayer invite <team>`, `revoke`, `remove`, `role` | run a team you are an admin of |
 
 ## Good to know
 
@@ -87,11 +92,14 @@ same thread. While the author is offline, your message waits.
 - When the author edits an old message, copies show both the old turns and the
   new ones.
 
-## Run the hub for good
+## The hub on a server
 
-`serve` keeps members in `~/.multiplayer-hub` (`--data`), as hashes of their
-tokens. `members` lists them, `remove <id>` removes one at once, `rotate <id>`
-replaces a token.
+The command above keeps the hub in `~/.multiplayer-hub` (`--data`): teams,
+members and hashes of their tokens. Members connect to
+`ws://<the server's address>:47900`, which is not encrypted: on the open
+internet, put the hub behind HTTPS and pass `--url wss://<your domain>`.
+The same command runs the hub's own tools: `invite`, `members`, `role`,
+`remove`, `revoke`, `create-team`, `stop` (`--help` lists them).
 
 ## Develop
 
@@ -99,6 +107,7 @@ replaces a token.
 npm install
 npm test            # a hub and several bbs in memory
 npm run typecheck
+npm run build:hub   # after changing hub/: rebuilds bin/multiplayer-hub.mjs
 bb plugin install . # then: bb plugin reload multiplayer
 ```
 

@@ -161,7 +161,8 @@ export class Hosting implements HubHosting {
       const port = this.here.port!;
       return { ...joined, hubUrl: this.hereUrl(port).url!, hosted: { kind: "here", port } };
     }
-    const machine = (await this.machines()).find((candidate) => candidate.hostId === where.hostId);
+    // The command line names the machine; the app passes its id.
+    const machine = (await this.machines()).find((candidate) => candidate.hostId === where.hostId || candidate.name === where.hostId);
     if (machine === undefined) throw new Error("That machine is not connected to this bb");
     if (!machine.connected) throw new Error(`${machine.name} is offline`);
     const made = await this.hosts.call("hubCreateTeam", { teamName, adminName: myName }, { hostId: machine.hostId, timeoutMs: 60_000 });
