@@ -31,6 +31,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A word for a POSIX shell. */
+function shellQuote(text: string): string {
+  return /^[\w.@-]+$/u.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
+}
+
 /** The team name inside an invite code, for a friendlier Join button. */
 function teamInCode(code: string): string | null {
   const compact = code.replace(/\s+/gu, "");
@@ -158,7 +163,7 @@ function CreatePanel({ myName, owned, onClose }: { myName: string; owned: TeamSt
     {
       where: { kind: "here" },
       title: "This computer",
-      detail: options?.here.url ?? options?.here.reason ?? "…",
+      detail: options === null ? "…" : options.here.url === null ? (options.here.reason ?? "") : (options.here.reason ?? `Teammates connect to ${new URL(options.here.url).host}`),
       disabled: options !== null && options.here.url === null,
     },
     ...(options?.machines ?? []).map((machine) => ({
@@ -171,6 +176,7 @@ function CreatePanel({ myName, owned, onClose }: { myName: string; owned: TeamSt
     ...owned.map((team) => ({ where: { kind: "hub", team: team.key } as Where, title: `${team.teamName}'s hub`, detail: team.hubUrl })),
   ];
   const same = (a: Where, b: Where) => JSON.stringify(a) === JSON.stringify(b);
+  const serverCommand = options === null ? "…" : teamName.trim() === "" ? options.serverCommand : `${options.serverCommand} --team ${shellQuote(teamName.trim())}`;
 
   const create = (event: FormEvent): void => {
     event.preventDefault();
@@ -222,9 +228,9 @@ function CreatePanel({ myName, owned, onClose }: { myName: string; owned: TeamSt
         {where.kind === "server" ? (
           <div className="flex flex-col gap-2 text-xs text-muted-foreground">
             <span>On the server, run:</span>
-            <code className="break-all rounded-md bg-muted px-2 py-1.5 font-mono text-foreground">{options?.serverCommand ?? "…"}</code>
+            <code className="break-all rounded-md bg-muted px-2 py-1.5 font-mono text-foreground">{serverCommand}</code>
             <span>It prints an owner code. Paste it in Join a team.</span>
-            <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => void copyToClipboard({ text: options?.serverCommand ?? "" })}>
+            <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => void copyToClipboard({ text: serverCommand })}>
               Copy the command
             </Button>
           </div>

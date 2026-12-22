@@ -12,7 +12,7 @@
     "bbPluginSdk": ">=0.6.255"
   },
   "bin": {
-    "multiplayer-hub": "hub/cli.ts"
+    "multiplayer-hub": "bin/multiplayer-hub.mjs"
   },
   "bb": {
     "name": "Multiplayer",
@@ -30,7 +30,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "hub": "node hub/cli.ts"
+    "hub": "node hub/cli.ts",
+    "build:hub": "node scripts/build-hub.mjs"
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.255",

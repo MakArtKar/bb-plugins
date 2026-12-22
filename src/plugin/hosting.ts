@@ -28,7 +28,8 @@ const ROUTE_HEALTH = `${ROUTE_BASE}/healthz`;
 /** How often hubs on machines are checked (a daemon restart stops them silently). */
 const MACHINE_CHECK_MS = 60_000;
 
-export const SERVER_COMMAND = "npx -y github:MakArtKar/bb-plugin-multiplayer start";
+/** Starts a hub on any machine with Node 20+, and keeps it running after logout. */
+export const SERVER_COMMAND = "npx -y github:MakArtKar/bb-plugin-multiplayer start --background";
 
 export interface HereOption {
   /** The address teammates use, or null when there is none. */
