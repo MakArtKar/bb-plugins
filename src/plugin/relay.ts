@@ -79,8 +79,6 @@ const TICK_MS = 5_000;
 const LIST_EVERY_MS = 60_000;
 const ANNOUNCE_MS = 200;
 
-const signatureOf = (entry: TeamEntry): string => JSON.stringify([entry.hubUrl, entry.token]);
-
 export class Relay {
   readonly store: MirrorStore;
   readonly sharing: Sharing;
@@ -102,10 +100,20 @@ export class Relay {
   private readonly bb: BbPluginApi;
   private readonly settings: () => RelaySettings;
   private readonly onStatus: () => void;
+  private readonly localUrl: (entry: TeamEntry) => string | null;
 
-  constructor(options: { bb: BbPluginApi; db: SqlDatabase; book: TeamBook; settings: () => RelaySettings; onStatus: () => void }) {
+  constructor(options: {
+    bb: BbPluginApi;
+    db: SqlDatabase;
+    book: TeamBook;
+    settings: () => RelaySettings;
+    onStatus: () => void;
+    /** A shorter way to a hub this bb runs itself (loopback), or null. */
+    localUrl?: (entry: TeamEntry) => string | null;
+  }) {
     const { bb, db } = options;
     this.bb = bb;
+    this.localUrl = options.localUrl ?? (() => null);
     this.db = db;
     this.book = options.book;
     this.settings = options.settings;
@@ -343,7 +351,7 @@ export class Relay {
     const wanted = this.paused ? [] : this.book.list();
     for (const [key, link] of [...this.links]) {
       const entry = wanted.find((candidate) => candidate.key === key);
-      if (entry === undefined || signatureOf(entry) !== link.signature) await this.unlink(key);
+      if (entry === undefined || this.signatureOf(entry) !== link.signature) await this.unlink(key);
     }
     for (const entry of wanted) {
       if (!this.links.has(entry.key)) this.link(entry);
@@ -351,12 +359,20 @@ export class Relay {
     this.onStatus();
   }
 
+  private urlOf(entry: TeamEntry): string {
+    return this.localUrl(entry) ?? entry.hubUrl;
+  }
+
+  private signatureOf(entry: TeamEntry): string {
+    return JSON.stringify([this.urlOf(entry), entry.token]);
+  }
+
   private link(entry: TeamEntry): void {
     const { key } = entry;
     let client: HubClient;
     try {
       client = new HubClient({
-        url: entry.hubUrl,
+        url: this.urlOf(entry),
         token: entry.token,
         clientName: "bb-plugin-multiplayer",
         onRequest: ({ from, method, params }) => this.answer(key, from, method, params),
@@ -374,7 +390,7 @@ export class Relay {
       this.log("warn", "the hub address does not work", { team: key, error: String(error) });
       return;
     }
-    this.links.set(key, { key, client, signature: signatureOf(entry), online: new Set() });
+    this.links.set(key, { key, client, signature: this.signatureOf(entry), online: new Set() });
     client.start();
   }
 

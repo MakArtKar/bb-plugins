@@ -11,6 +11,7 @@ import { Actions } from "./src/plugin/actions.ts";
 import { createCli } from "./src/plugin/cli.ts";
 import { MIGRATIONS, adoptLegacyPeers, type SqlDatabase } from "./src/plugin/db.ts";
 import { registerGate } from "./src/plugin/gate.ts";
+import { Hosting, SERVER_COMMAND } from "./src/plugin/hosting.ts";
 import { Relay, type RelaySettings } from "./src/plugin/relay.ts";
 import { TeamActions } from "./src/plugin/team-actions.ts";
 import { TeamBook } from "./src/plugin/teams.ts";
@@ -75,12 +76,17 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set(LEGACY_MOVED, true);
   }
 
+  // Hubs this bb runs for teams made here or on its machines.
+  const hosting = new Hosting({ bb, book });
+  hosting.registerRoutes();
+
   const relay = new Relay({
     bb,
     db,
     book,
     settings: () => current,
     onStatus: () => bb.realtime.publish(CHANGED_CHANNEL, {}),
+    localUrl: (entry) => hosting.localUrl(entry),
   });
   const apply = async (): Promise<void> => {
     const before = current;
@@ -90,7 +96,7 @@ export default async function plugin(bb: BbPluginApi) {
   settings.onChange(() => void apply().catch((error: unknown) => bb.log.warn(`could not apply the settings: ${String(error)}`)));
 
   const actions = new Actions({ bb, relay });
-  const teams = new TeamActions({ bb, relay });
+  const teams = new TeamActions({ bb, relay, hosting });
 
   // ---- the mirror agent ------------------------------------------------------------
 
@@ -145,6 +151,15 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.events.on("interaction.pending", ({ thread, interaction }) => relay.asked(thread.id, interaction));
 
+  bb.background.service("hubs", {
+    start: async (signal) => {
+      await hosting.start();
+      // Teams on the hub here switch to loopback now that it runs.
+      await relay.connect();
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      await hosting.stop();
+    },
+  });
   bb.background.service("relay", { start: (signal) => relay.run(signal) });
 
   // ---- the app and the command line ---------------------------------------------------
@@ -163,7 +178,7 @@ export default async function plugin(bb: BbPluginApi) {
     renameTeam: ({ team, name }) => teams.rename(team, name),
     setDefaultTeam: ({ team }) => teams.setDefault(team),
     pause: ({ paused }) => teams.pause(paused),
-    hostOptions: () => ({ here: { url: null, reason: "Not ready yet" }, machines: [], serverCommand: "" }),
+    hostOptions: async () => ({ here: hosting.hereOption(), machines: await hosting.machines(), serverCommand: SERVER_COMMAND }),
     createTeam: ({ teamName, myName, where }) => teams.createTeam(where, teamName, myName),
     thread: ({ threadId }) => actions.threadInfo(threadId),
     setVisibility: async ({ threadId, visibility, team }) => {

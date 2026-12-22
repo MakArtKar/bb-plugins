@@ -91,6 +91,15 @@ class NotFound extends Error {
   readonly status = 404;
 }
 
+export interface FakeBbOptions {
+  /** bb's public address (BB_APP_URL). */
+  appUrl?: string | null;
+  /** What bb.sdk.hosts.list() returns. */
+  machines?: unknown[];
+  /** Answers calls to the plugin's host entry on a machine. */
+  callHostRpc?: (call: { hostId: string; method: string; input: unknown }) => unknown;
+}
+
 export class FakeBb {
   readonly threads = new Map<string, FakeThread>();
   /** The user's agent. */
@@ -114,10 +123,13 @@ export class FakeBb {
   private timers: NodeJS.Timeout[] = [];
   private service: { controller: AbortController; done: Promise<void> } | null = null;
   private rechecks = 0;
+  private hubs: { controller: AbortController; done: Promise<void> } | null = null;
   private readonly settings: Record<string, string>;
+  private readonly options: FakeBbOptions;
 
-  constructor(settings: Record<string, string>) {
+  constructor(settings: Record<string, string>, options: FakeBbOptions = {}) {
     this.settings = settings;
+    this.options = options;
   }
 
   get token(): string {
@@ -153,6 +165,8 @@ export class FakeBb {
       sdk: this.sdk() as never,
       agentSkillIds: [PLUGIN_ID],
       experimental_declaredIconNames: ["users"],
+      appUrl: this.options.appUrl ?? null,
+      ...(this.options.callHostRpc === undefined ? {} : { experimental_callHostRpc: this.options.callHostRpc as never }),
     });
     await plugin(this.host.bb);
     this.runService();
@@ -169,6 +183,8 @@ export class FakeBb {
   }
 
   private runService(): void {
+    this.hubs = this.host.harness.behavior.runService("hubs");
+    this.hubs.done.catch((error: unknown) => console.error("hubs failed", error));
     this.service = this.host.harness.behavior.runService("relay");
     this.service.done.catch((error: unknown) => console.error("relay failed", error));
   }
@@ -254,7 +270,8 @@ export class FakeBb {
   /** Stop bb with everything in it and start it again. */
   async restart(): Promise<void> {
     this.service?.controller.abort();
-    await this.service?.done;
+    this.hubs?.controller.abort();
+    await Promise.all([this.service?.done, this.hubs?.done]);
     this.newBridge();
     this.session = newId("session_");
     for (const thread of this.threads.values()) if (thread.record.status === "active") this.interrupt(thread, "host-daemon-restarted");
@@ -584,6 +601,7 @@ export class FakeBb {
         config: async () => ({ primaryHostId: "host_main" }),
       },
       files: { mkdir: async ({ path }: { path: string }) => void mkdirSync(path, { recursive: true }) },
+      hosts: { list: async () => copy(this.options.machines ?? []) },
       environments: { get: async () => ({ hostId: "host_main" }) },
       projects: {
         list: async () => [...this.projects].map(([id, name]) => ({ id, name })),
