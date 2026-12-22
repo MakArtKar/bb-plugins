@@ -7,7 +7,7 @@ import { MIRROR_MODEL_ID, MIRROR_PROVIDER_ID, PLUGIN_ID, replayMarker } from "..
 import type { MirrorStore } from "./store.ts";
 
 export interface MirrorHost {
-  projectFor(member: { id: string; name: string }): Promise<string>;
+  projectFor(member: { id: string; name: string; teamName: string | null }): Promise<string>;
   spawn(args: { projectId: string; title: string; message: MirrorMessage; metadata: { member: string; source: string } }): Promise<string>;
   send(threadId: string, message: MirrorMessage): Promise<void>;
   rename(threadId: string, title: string): Promise<void>;
@@ -31,8 +31,9 @@ function toInput(message: MirrorMessage): TextPart[] {
   return message.text.trim() === "" ? [marker] : [{ type: "text", text: message.text, mentions: [] }, marker];
 }
 
-export function memberProjectName(name: string): string {
-  return `${name} (team)`;
+/** "Alice (Design)": a project per teammate, per team. */
+export function memberProjectName(name: string, teamName: string | null): string {
+  return `${name} (${teamName ?? "team"})`;
 }
 
 export function isNotFound(error: unknown): boolean {
@@ -44,7 +45,7 @@ export function createMirrorHost(bb: BbPluginApi, store: MirrorStore): MirrorHos
   return {
     async projectFor(member) {
       const known = store.project(member.id);
-      const name = memberProjectName(member.name);
+      const name = memberProjectName(member.name, member.teamName);
       if (known !== null) {
         try {
           const project = await sdk.projects.get({ projectId: known.projectId });
@@ -60,7 +61,7 @@ export function createMirrorHost(bb: BbPluginApi, store: MirrorStore): MirrorHos
       }
       const { primaryHostId: hostId } = await sdk.system.config();
       if (hostId === null) throw new Error("This bb has no machine to keep teammates' threads on");
-      const path = join(bb.server.experimental_dataDir, "plugins", PLUGIN_ID, "mirrors", member.id);
+      const path = join(bb.server.experimental_dataDir, "plugins", PLUGIN_ID, "mirrors", member.id.replace(/[^a-z0-9-]/gu, "-"));
       await sdk.files.mkdir({ hostId, path, recursive: true });
       const project = await sdk.projects.create({ name, source: { type: "local_path", hostId, path } });
       store.setProject(member.id, project.id, name);

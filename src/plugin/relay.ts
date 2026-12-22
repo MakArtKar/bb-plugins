@@ -1,10 +1,13 @@
-// Ties the parts together: the hub connection, what teammates may ask this bb,
-// what this bb tells them, and the copies of their threads.
+// Ties the parts together: the teams' hub connections, what teammates may ask
+// this bb, what this bb tells them, and the copies of their threads.
+//
+// Teammates are peers, `<team key>:<member id>` (see teams.ts). A request from
+// a hub becomes a peer at the door, and only sees what is shared with that team.
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { HubClient, HubRequestError, type HubConnectionState } from "../../hub/client.ts";
-import type { MemberInfo } from "../../hub/protocol.ts";
-import { MirrorEngine } from "../mirror/engine.ts";
+import { HUB_TARGET, type MemberInfo, type Role } from "../../hub/protocol.ts";
+import { MirrorEngine, type Peer } from "../mirror/engine.ts";
 import { createMirrorHost, isNotFound } from "../mirror/host.ts";
 import { MirrorStore } from "../mirror/store.ts";
 import { Sharing, type OwnThread } from "../share/sharing.ts";
@@ -31,30 +34,52 @@ import { TurnWriter } from "../turns/writer.ts";
 import { createAgentThreads } from "./helpers.ts";
 import type { SqlDatabase } from "./db.ts";
 import { authorSdk } from "./sdk.ts";
+import { peerId, splitPeer, type Hosted, type TeamBook, type TeamEntry } from "./teams.ts";
 
 export interface RelaySettings {
-  hubUrl: string;
-  token: string;
   defaultVisibility: Visibility;
   agentProvider: string;
   agentModel: string;
 }
 
 export interface TeamStatus {
-  state: HubConnectionState | "off";
+  key: string;
+  state: HubConnectionState | "paused";
   detail: string | null;
-  hubName: string | null;
-  hubUrl: string | null;
+  teamId: string | null;
+  teamName: string;
+  hubUrl: string;
   me: MemberInfo | null;
+  role: Role;
+  owner: boolean;
   members: MemberInfo[];
+  isDefault: boolean;
+  hosted: Hosted | null;
+}
+
+export interface MultiplayerStatus {
+  /** Disconnected from every team on purpose. */
+  paused: boolean;
+  teams: TeamStatus[];
+}
+
+/** One team's hub connection. */
+interface Link {
+  key: string;
+  client: HubClient;
+  signature: string;
+  /** Hub member ids of teammates online, without this bb's own member. */
+  online: Set<string>;
 }
 
 /** The question itself is a step of the turn, so the form leaves no row of its own. */
 const ANSWERED_ROW = { label: { pending: "Your agent asks", completed: "You answered" }, icon: { glyph: "MessageQuestion" }, suppress: true } as const;
-const JOINED_AT = "joined-at";
+const PAUSED = "paused";
 const TICK_MS = 5_000;
 const LIST_EVERY_MS = 60_000;
 const ANNOUNCE_MS = 200;
+
+const signatureOf = (entry: TeamEntry): string => JSON.stringify([entry.hubUrl, entry.token]);
 
 export class Relay {
   readonly store: MirrorStore;
@@ -62,27 +87,27 @@ export class Relay {
   readonly desk: TurnDesk;
   readonly engine: MirrorEngine;
   readonly writer: TurnWriter;
+  readonly book: TeamBook;
 
   private readonly questions: Questions;
   private readonly core: CoreEvents;
-  private client: HubClient | null = null;
-  private clientKey = "";
+  private readonly links = new Map<string, Link>();
   private running = false;
-  private joinedAt: number | null = null;
+  private paused = false;
   private writeProblem: string | null = "bb is still starting";
   private hostId: string | null = null;
   private readonly environmentHosts = new Map<string, string>();
   private readonly announcing = new Map<string, NodeJS.Timeout>();
-  private online = new Set<string>();
   private readonly db: SqlDatabase;
   private readonly bb: BbPluginApi;
   private readonly settings: () => RelaySettings;
   private readonly onStatus: () => void;
 
-  constructor(options: { bb: BbPluginApi; db: SqlDatabase; settings: () => RelaySettings; onStatus: () => void }) {
+  constructor(options: { bb: BbPluginApi; db: SqlDatabase; book: TeamBook; settings: () => RelaySettings; onStatus: () => void }) {
     const { bb, db } = options;
     this.bb = bb;
     this.db = db;
+    this.book = options.book;
     this.settings = options.settings;
     // While the plugin is being unloaded its bb handle is dead already.
     this.onStatus = () => {
@@ -91,7 +116,7 @@ export class Relay {
     const sdk = authorSdk(bb.sdk);
     const log = (level: "info" | "warn", message: string, data?: Record<string, unknown>): void => this.log(level, message, data);
     const request = (to: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown> => this.request(to, method, params, timeoutMs);
-    const isOnline = (memberId: string): boolean => this.online.has(memberId);
+    const isOnline = (peer: string): boolean => this.isOnline(peer);
     const release = (): void => {
       void bb.experimental_hooks.recheck("message.dispatch").catch((error: unknown) => log("warn", "could not release waiting messages", { error: String(error) }));
     };
@@ -100,7 +125,11 @@ export class Relay {
     this.sharing = new Sharing({
       sdk,
       defaultVisibility: () => this.settings().defaultVisibility,
-      joinedAt: () => this.joinedAt,
+      teamOf: (metadata) => {
+        const key = typeof metadata.team === "string" ? metadata.team : this.book.defaultTeam();
+        const entry = key === null ? null : this.book.get(key);
+        return entry === null ? null : { key: entry.key, joinedAt: entry.joinedAt };
+      },
       writeBlocked: (thread) => this.writeBlocked(thread),
       wasDeleted: (threadId) => db.prepare("SELECT 1 FROM deleted_threads WHERE thread_id = ?").get(threadId) !== undefined,
     });
@@ -109,7 +138,7 @@ export class Relay {
       sdk,
       db,
       core: this.core,
-      shared: (threadId) => this.sharing.shared(threadId),
+      shared: (threadId, asker) => this.sharing.shared(threadId, splitPeer(asker).team),
       request,
       isOnline,
       release,
@@ -121,8 +150,8 @@ export class Relay {
       agent: createAgentThreads(bb, () => this.settings()),
       request,
       isOnline,
-      name: (memberId) => this.name(memberId),
-      me: () => this.client?.me?.id ?? null,
+      name: (peer) => this.name(peer),
+      me: (peer) => this.myPeer(splitPeer(peer).team),
       release,
       poke: (mirrorId) => this.engine.poke(mirrorId),
       log,
@@ -145,8 +174,8 @@ export class Relay {
       host: createMirrorHost(bb, this.store),
       own: this.writer,
       request,
-      member: (memberId) => this.members().find((member) => member.id === memberId) ?? null,
-      online: () => this.members().filter((member) => member.online && member.id !== this.client?.me?.id),
+      member: (peer) => this.peer(peer),
+      online: () => this.onlinePeers(),
       onChange: () => this.onStatus(),
       log,
     });
@@ -156,50 +185,113 @@ export class Relay {
     this.bb.log[level](Object.keys(data).length === 0 ? message : `${message} ${JSON.stringify(data)}`);
   }
 
-  // ---- the team ---------------------------------------------------------------------
+  // ---- teams and teammates -----------------------------------------------------------
 
-  members(): MemberInfo[] {
-    return this.client?.members ?? [];
+  /** My peer id in a team. */
+  myPeer(team: string): string | null {
+    const id = this.links.get(team)?.client.me?.id ?? this.book.get(team)?.memberId ?? null;
+    return id === null ? null : peerId(team, id);
   }
 
-  me(): MemberInfo | null {
-    return this.client?.me ?? null;
+  /** My name in a team. */
+  myName(team: string): string | null {
+    return this.links.get(team)?.client.me?.name ?? this.book.get(team)?.memberName ?? null;
   }
 
-  isOnline(memberId: string): boolean {
-    return this.online.has(memberId);
+  isOnline(peer: string): boolean {
+    const { team, member } = splitPeer(peer);
+    return this.links.get(team)?.online.has(member) ?? false;
   }
 
-  name(memberId: string): string {
-    return this.members().find((member) => member.id === memberId)?.name ?? this.store.project(memberId)?.name.replace(/ \(team\)$/u, "") ?? memberId;
+  teamName(team: string): string | null {
+    return this.links.get(team)?.client.team?.name ?? this.book.get(team)?.teamName ?? null;
   }
 
-  status(): TeamStatus {
-    const { hubUrl } = this.settings();
+  peer(peer: string): Peer | null {
+    const { team, member } = splitPeer(peer);
+    const info = this.links.get(team)?.client.members.find((candidate) => candidate.id === member);
+    if (info === undefined) return null;
+    return { id: peer, name: info.name, online: this.isOnline(peer), teamName: this.teamName(team) };
+  }
+
+  /** Teammates online in every team, without this bb's own members. */
+  onlinePeers(): Peer[] {
+    const out: Peer[] = [];
+    for (const link of this.links.values()) {
+      for (const member of link.client.members) {
+        if (link.online.has(member.id)) out.push({ id: peerId(link.key, member.id), name: member.name, online: true, teamName: this.teamName(link.key) });
+      }
+    }
+    return out;
+  }
+
+  name(peer: string): string {
+    const { member } = splitPeer(peer);
+    return this.peer(peer)?.name ?? this.store.project(peer)?.name.replace(/ \([^)]*\)$/u, "") ?? member;
+  }
+
+  /** The team a thread of this bb is in: a copy's author's team, or the team the thread is shared with. */
+  async threadTeam(threadId: string): Promise<string | null> {
+    const mirror = this.store.byThread(threadId);
+    if (mirror !== null) return splitPeer(mirror.memberId).team;
+    return (await this.sharing.visibility(threadId).catch(() => null))?.team ?? null;
+  }
+
+  /** Names for the hub member ids written in a thread (turn ids, markers). */
+  async namesIn(threadId: string): Promise<(memberId: string) => string> {
+    const team = await this.threadTeam(threadId);
+    return (memberId) => (team === null ? memberId : this.name(peerId(team, memberId)));
+  }
+
+  status(): MultiplayerStatus {
+    const defaultTeam = this.book.defaultTeam();
     return {
-      state: this.client?.state ?? "off",
-      detail: this.client?.detail ?? null,
-      hubName: this.client?.hubName ?? null,
-      hubUrl: hubUrl === "" ? null : hubUrl,
-      me: this.me(),
-      members: this.members(),
+      paused: this.paused,
+      teams: this.book.list().map((entry) => {
+        const client = this.links.get(entry.key)?.client ?? null;
+        return {
+          key: entry.key,
+          state: client?.state ?? (this.paused ? "paused" : "idle"),
+          detail: client?.detail ?? null,
+          teamId: client?.team?.id ?? entry.teamId,
+          teamName: client?.team?.name ?? entry.teamName,
+          hubUrl: entry.hubUrl,
+          me: client?.me ?? null,
+          role: client?.role ?? entry.role,
+          owner: client?.owner ?? entry.owner,
+          members: client?.members ?? [],
+          isDefault: entry.key === defaultTeam,
+          hosted: entry.hosted,
+        };
+      }),
     };
   }
 
-  /** Ask a member's Relay. */
+  /** Ask a teammate's Relay; `to` is a peer id. */
   ask(to: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     return this.request(to, method, params, timeoutMs);
   }
 
   private request(to: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
-    if (this.client === null) return Promise.reject(new HubRequestError("disconnected", "Not connected to the hub"));
-    return this.client.request(to, method, params, timeoutMs);
+    const { team, member } = splitPeer(to);
+    const client = this.links.get(team)?.client;
+    if (client === undefined) return Promise.reject(new HubRequestError("disconnected", "Not connected to that team's hub"));
+    return client.request(member, method, params, timeoutMs);
+  }
+
+  /** Ask a team's hub itself (invites, members, roles). */
+  hubRequest<T = unknown>(team: string, method: string, params?: unknown): Promise<T> {
+    const client = this.links.get(team)?.client;
+    if (client === undefined || client.state !== "connected") {
+      return Promise.reject(new HubRequestError("disconnected", `Not connected to ${this.teamName(team) ?? "that team"}'s hub`));
+    }
+    return client.request<T>(HUB_TARGET, method, params, 20_000);
   }
 
   // ---- life -------------------------------------------------------------------------------
 
   async run(signal: AbortSignal): Promise<void> {
-    this.joinedAt = (await this.bb.storage.kv.get<number>(JOINED_AT)) ?? null;
+    this.paused = (await this.bb.storage.kv.get<boolean>(PAUSED)) === true;
     await this.checkWriting();
     await this.engine.afterRestart();
     this.writer.afterRestart();
@@ -207,7 +299,7 @@ export class Relay {
     let ticks = 0;
     const timer = setInterval(() => {
       ticks += 1;
-      void this.desk.tick((memberId) => this.name(memberId)).catch((error: unknown) => this.log("warn", "desk upkeep failed", { error: String(error) }));
+      void this.desk.tick((peer) => this.name(peer)).catch((error: unknown) => this.log("warn", "desk upkeep failed", { error: String(error) }));
       this.writer.tick();
       if (ticks % (LIST_EVERY_MS / TICK_MS) === 0) void this.engine.syncAll(false);
     }, TICK_MS);
@@ -233,70 +325,102 @@ export class Relay {
       clearInterval(timer);
       for (const pending of this.announcing.values()) clearTimeout(pending);
       this.announcing.clear();
-      await this.disconnect();
+      await Promise.all([...this.links.keys()].map((key) => this.unlink(key)));
       await this.engine.settle(3_000);
     }
   }
 
-  private async disconnect(): Promise<void> {
-    const { client } = this;
-    this.client = null;
-    this.clientKey = "";
-    this.online = new Set();
-    await client?.stop();
+  private async unlink(key: string): Promise<void> {
+    const link = this.links.get(key);
+    if (link === undefined) return;
+    this.links.delete(key);
+    await link.client.stop();
   }
 
-  /** Follow the settings: connect, reconnect with another token, or leave. */
+  /** Follow the list of teams: connect to new ones, reconnect changed ones, drop the others. */
   async connect(): Promise<void> {
     if (!this.running) return;
-    const { hubUrl, token } = this.settings();
-    const key = hubUrl === "" || token === "" ? "" : JSON.stringify([hubUrl, token]);
-    if (key === this.clientKey) return;
-    await this.disconnect();
-    this.clientKey = key;
-    if (key !== "") {
-      try {
-        const client: HubClient = new HubClient({
-          url: hubUrl,
-          token,
-          clientName: "bb-plugin-multiplayer",
-          onRequest: ({ from, method, params }) => this.answer(from, method, params),
-          onEvent: (frame) => this.heard(frame.from, frame.event),
-          onWelcome: () => void this.welcomed().catch((error: unknown) => this.log("warn", "could not finish joining", { error: String(error) })),
-          onMembers: () => this.membersChanged(),
-          onState: (state) => {
-            if (this.client === client && state !== "connected") this.online = new Set();
-            this.onStatus();
-          },
-          log: (level, message, data) => this.log(level, message, data),
-        });
-        this.client = client;
-        client.start();
-      } catch (error) {
-        this.log("warn", "the hub address does not work", { error: String(error) });
-      }
+    const wanted = this.paused ? [] : this.book.list();
+    for (const [key, link] of [...this.links]) {
+      const entry = wanted.find((candidate) => candidate.key === key);
+      if (entry === undefined || signatureOf(entry) !== link.signature) await this.unlink(key);
+    }
+    for (const entry of wanted) {
+      if (!this.links.has(entry.key)) this.link(entry);
     }
     this.onStatus();
   }
 
-  private async welcomed(): Promise<void> {
-    if (this.joinedAt === null) {
-      this.joinedAt = Date.now();
-      await this.bb.storage.kv.set(JOINED_AT, this.joinedAt);
+  private link(entry: TeamEntry): void {
+    const { key } = entry;
+    let client: HubClient;
+    try {
+      client = new HubClient({
+        url: entry.hubUrl,
+        token: entry.token,
+        clientName: "bb-plugin-multiplayer",
+        onRequest: ({ from, method, params }) => this.answer(key, from, method, params),
+        onEvent: (frame) => this.heard(key, frame.from, frame.event),
+        onWelcome: () => void this.welcomed(key).catch((error: unknown) => this.log("warn", "could not finish joining", { team: key, error: String(error) })),
+        onMembers: () => this.membersChanged(key),
+        onState: (state) => {
+          const link = this.links.get(key);
+          if (link?.client === client && state !== "connected") link.online = new Set();
+          this.onStatus();
+        },
+        log: (level, message, data) => this.log(level, message, { team: key, ...data }),
+      });
+    } catch (error) {
+      this.log("warn", "the hub address does not work", { team: key, error: String(error) });
+      return;
     }
-    this.client?.publish({ type: EVENTS.threadsReset });
-    this.membersChanged();
+    this.links.set(key, { key, client, signature: signatureOf(entry), online: new Set() });
+    client.start();
   }
 
-  private membersChanged(): void {
-    const me = this.client?.me?.id;
-    const before = this.online;
-    this.online = new Set(this.members().filter((member) => member.online && member.id !== me).map((member) => member.id));
-    for (const memberId of this.online) {
+  /** Stay off every team until resumed (it lasts across restarts). */
+  async setPaused(paused: boolean): Promise<void> {
+    this.paused = paused;
+    await this.bb.storage.kv.set(PAUSED, paused);
+    await this.connect();
+  }
+
+  private async welcomed(key: string): Promise<void> {
+    const client = this.links.get(key)?.client;
+    if (client === undefined) return;
+    await this.remember(key);
+    client.publish({ type: EVENTS.threadsReset });
+    this.membersChanged(key);
+  }
+
+  /** Keep what the hub says about the team and me (names, role) for when it is offline. */
+  private async remember(key: string): Promise<void> {
+    const client = this.links.get(key)?.client;
+    const entry = this.book.get(key);
+    if (client === undefined || entry === null || client.me === null) return;
+    const patch: Partial<TeamEntry> = {};
+    if (client.team !== null && client.team.id !== entry.teamId) patch.teamId = client.team.id;
+    if (client.team !== null && client.team.name !== entry.teamName) patch.teamName = client.team.name;
+    if (client.me.id !== entry.memberId) patch.memberId = client.me.id;
+    if (client.me.name !== entry.memberName) patch.memberName = client.me.name;
+    if (client.role !== null && client.role !== entry.role) patch.role = client.role;
+    if (client.owner !== entry.owner) patch.owner = client.owner;
+    if (Object.keys(patch).length > 0) await this.book.update(key, patch);
+  }
+
+  private membersChanged(key: string): void {
+    const link = this.links.get(key);
+    if (link === undefined) return;
+    const me = link.client.me?.id;
+    const before = link.online;
+    link.online = new Set(link.client.members.filter((member) => member.online && member.id !== me).map((member) => member.id));
+    for (const memberId of link.online) {
       if (before.has(memberId)) continue;
-      void this.engine.syncMember(memberId, true);
-      this.writer.memberOnline(memberId);
+      const peer = peerId(key, memberId);
+      void this.engine.syncMember(peer, true);
+      this.writer.memberOnline(peer);
     }
+    void this.remember(key).catch(() => undefined);
     this.onStatus();
   }
 
@@ -327,23 +451,27 @@ export class Relay {
 
   // ---- teammates ask -------------------------------------------------------------------------
 
-  private async answer(from: string, method: string, params: unknown): Promise<unknown> {
+
+  // ---- teammates ask -------------------------------------------------------------------------
+
+  private async answer(team: string, from: string, method: string, params: unknown): Promise<unknown> {
+    const peer = peerId(team, from);
     switch (method) {
       case METHODS.listThreads:
-        return { threads: await this.sharing.list() };
+        return { threads: await this.sharing.list(team) };
       case METHODS.readRecords: {
         const { threadId, afterSeq, limit } = readRecordsParamsSchema.parse(params);
-        return this.sharing.read(threadId, afterSeq, limit);
+        return this.sharing.read(threadId, team, afterSeq, limit);
       }
       case METHODS.threadStatus:
-        return { statuses: await this.sharing.standings(threadStatusParamsSchema.parse(params).threadIds) };
+        return { statuses: await this.sharing.standings(threadStatusParamsSchema.parse(params).threadIds, team) };
       case METHODS.requestTurn:
-        return this.desk.requestTurn(from, requestTurnParamsSchema.parse(params));
+        return this.desk.requestTurn(peer, requestTurnParamsSchema.parse(params));
       case METHODS.cancelTurn:
-        await this.desk.cancelTurn(from, turnKeyParamsSchema.parse(params).key);
+        await this.desk.cancelTurn(peer, turnKeyParamsSchema.parse(params).key);
         return {};
       case METHODS.appendTurn:
-        return this.desk.appendTurn(from, appendTurnParamsSchema.parse(params));
+        return this.desk.appendTurn(peer, appendTurnParamsSchema.parse(params));
       case METHODS.turnGranted: {
         const { key, turnId } = turnGrantedParamsSchema.parse(params);
         if (!this.writer.granted(key, turnId)) throw new HubRequestError("not_found", "This message was withdrawn");
@@ -357,17 +485,18 @@ export class Relay {
     }
   }
 
-  private heard(from: string, event: { type: string } & Record<string, unknown>): void {
+  private heard(team: string, from: string, event: { type: string } & Record<string, unknown>): void {
+    const peer = peerId(team, from);
     if (event.type === EVENTS.threadsReset) {
-      void this.engine.syncMember(from, true);
+      void this.engine.syncMember(peer, true);
       return;
     }
     const parsed = threadChangedEventSchema.safeParse(event);
     if (!parsed.success) return;
     const { threadId, thread, reason } = parsed.data;
     void this.engine
-      .changed(from, threadId, thread, reason)
-      .catch((error: unknown) => this.log("warn", "could not follow a teammate's thread", { member: from, thread: threadId, error: String(error) }));
+      .changed(peer, threadId, thread, reason)
+      .catch((error: unknown) => this.log("warn", "could not follow a teammate's thread", { member: peer, thread: threadId, error: String(error) }));
   }
 
   // ---- this bb's threads change ------------------------------------------------------------------
@@ -406,7 +535,7 @@ export class Relay {
 
   threadArchived(thread: { id: string; providerId: string | null }): void {
     if (thread.providerId === MIRROR_PROVIDER_ID) this.writer.abandon(thread.id);
-    else this.tell(thread.id, null, "archived");
+    else this.tell(null, thread.id, null, "archived");
   }
 
   threadUnarchived(thread: { id: string; providerId: string | null }): void {
@@ -421,18 +550,19 @@ export class Relay {
       return;
     }
     this.db.prepare("INSERT OR IGNORE INTO deleted_threads (thread_id, at) VALUES (?, ?)").run(thread.id, Date.now());
-    this.tell(thread.id, null, "deleted");
+    this.tell(null, thread.id, null, "deleted");
   }
 
-  /** Tell teammates how the thread stands, at most a few times a second while it changes. */
+
+  /** Tell the thread's team how it stands, at most a few times a second while it changes. */
   announce(threadId: string): void {
-    if (this.client?.state !== "connected" || this.announcing.has(threadId)) return;
+    if (this.announcing.has(threadId) || ![...this.links.values()].some((link) => link.client.state === "connected")) return;
     const timer = setTimeout(() => {
       this.announcing.delete(threadId);
       void this.sharing
-        .shared(threadId)
-        .then((thread) => {
-          if (thread !== null) this.tell(threadId, thread);
+        .locate(threadId)
+        .then((found) => {
+          if (found !== null) this.tell(found.team, threadId, found.thread);
         })
         .catch((error: unknown) => {
           if (!isNotFound(error)) this.log("warn", "could not announce a thread", { thread: threadId, error: String(error) });
@@ -441,23 +571,65 @@ export class Relay {
     this.announcing.set(threadId, timer);
   }
 
-  private tell(threadId: string, thread: SharedThread | null, reason?: GoneReason): void {
-    this.client?.publish({
+  /** Tell a team (every team for null) that a thread changed or is gone. */
+  private tell(team: string | null, threadId: string, thread: SharedThread | null, reason?: GoneReason): void {
+    const event = {
       type: EVENTS.threadChanged,
       threadId,
       thread: thread === null ? null : sharedThreadSchema.parse(thread),
       ...(reason === undefined ? {} : { reason }),
-    });
+    };
+    for (const link of this.links.values()) {
+      if (team === null || link.key === team) link.client.publish(event);
+    }
   }
 
-  async setVisibility(threadId: string, visibility: Visibility): Promise<void> {
-    await this.sharing.setVisibility(threadId, visibility);
-    if (visibility === "hidden") this.tell(threadId, null, "unshared");
-    else this.announce(threadId);
+  /** Who sees a thread, and in which team; a team the thread leaves hears that it is gone. */
+  async setVisibility(threadId: string, visibility: Visibility, team?: string): Promise<void> {
+    if (team !== undefined && this.book.get(team) === null) throw new Error("You are not in that team");
+    const before = await this.sharing.locate(threadId);
+    await this.sharing.setVisibility(threadId, visibility, team);
+    const after = await this.sharing.locate(threadId);
+    if (before !== null && before.team !== after?.team) this.tell(before.team, threadId, null, "unshared");
+    if (after !== null) this.tell(after.team, threadId, after.thread);
   }
 
   /** The default changed: threads nobody set follow it. */
   sharingChanged(): void {
-    this.client?.publish({ type: EVENTS.threadsReset });
+    for (const link of this.links.values()) link.client.publish({ type: EVENTS.threadsReset });
+  }
+
+  /** New threads go to this team. Threads that followed the old default stay in it. */
+  async setDefaultTeam(team: string): Promise<void> {
+    const before = this.book.defaultTeam();
+    if (before === team) return;
+    if (this.book.get(team) === null) throw new Error("You are not in that team");
+    if (before !== null) for (const threadId of await this.sharing.following()) await this.sharing.pin(threadId, before);
+    await this.book.setDefault(team);
+    this.onStatus();
+  }
+
+  /** Add a team and connect to it. The first team becomes the default. */
+  async addTeam(entry: Omit<TeamEntry, "key">): Promise<TeamEntry> {
+    const added = await this.book.add(entry);
+    await this.connect();
+    return added;
+  }
+
+  /** Forget a team here. Threads shared with it stay with it, so no other team gets them. */
+  async forgetTeam(team: string): Promise<void> {
+    if (this.book.defaultTeam() === team) for (const threadId of await this.sharing.following()) await this.sharing.pin(threadId, team);
+    await this.book.remove(team);
+    await this.connect();
+  }
+
+  /** Wait until a team's connection settles (connected, refused or removed). */
+  async settled(team: string, timeoutMs = 8_000): Promise<TeamStatus | null> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const status = this.status().teams.find((candidate) => candidate.key === team) ?? null;
+      if (status === null || ["connected", "unauthorized", "removed", "replaced"].includes(status.state) || Date.now() > deadline) return status;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 }

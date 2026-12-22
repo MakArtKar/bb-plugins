@@ -36,7 +36,7 @@ export interface AuthorSdk {
     get(args: { threadId: string }): Promise<OwnThread>;
     events: EventsReader;
     getPluginMetadata(args: { threadId: string }): Promise<Record<string, unknown>>;
-    updatePluginMetadata(args: { threadId: string; set: { visibility: string } }): Promise<unknown>;
+    updatePluginMetadata(args: { threadId: string; set: { visibility?: string; team?: string } }): Promise<unknown>;
     /** Only the threads that have any. */
     experimental_listPluginMetadata(args: { threadIds: string[] }): Promise<ReadonlyArray<{ threadId: string; metadata: Record<string, unknown> }>>;
   };
@@ -47,8 +47,12 @@ export interface SharingDeps {
   sdk: AuthorSdk;
   /** The visibility of a thread nobody has set. */
   defaultVisibility(): Visibility;
-  /** When this bb joined the team; null while it is in none. Older threads stay hidden. */
-  joinedAt(): number | null;
+  /**
+   * The team a thread is shared with: the one its metadata names, else the
+   * default team; null when that team is not one this bb is in. Threads older
+   * than the day this bb joined the team stay hidden unless someone shares them.
+   */
+  teamOf(metadata: Record<string, unknown>): { key: string; joinedAt: number } | null;
   /** Why teammates cannot write in this thread (another machine, an unknown bb version); null when they can. */
   writeBlocked(thread: OwnThread): Promise<string | null>;
   /** Threads this plugin saw being deleted. */
@@ -84,26 +88,54 @@ export class Sharing {
 
   visibilityOf(thread: OwnThread, metadata: Record<string, unknown>): Visibility {
     if (!this.canShare(thread, metadata)) return "hidden";
+    const team = this.deps.teamOf(metadata);
+    if (team === null) return "hidden";
     const chosen = visibilitySchema.safeParse(metadata.visibility);
     if (chosen.success) return chosen.data;
-    const joinedAt = this.deps.joinedAt();
     // A thread an agent started for a part of its own work is not worth a row in everyone's sidebar.
-    if (joinedAt === null || thread.createdAt < joinedAt || thread.parentThreadId !== null) return "hidden";
+    if (thread.createdAt < team.joinedAt || thread.parentThreadId !== null) return "hidden";
     return this.deps.defaultVisibility();
   }
 
-  async visibility(threadId: string): Promise<{ visibility: Visibility; canShare: boolean }> {
+  async visibility(threadId: string): Promise<{ visibility: Visibility; canShare: boolean; team: string | null }> {
     const [thread, metadata] = await Promise.all([
       this.deps.sdk.threads.get({ threadId }),
       this.deps.sdk.threads.getPluginMetadata({ threadId }),
     ]);
-    return { visibility: this.visibilityOf(thread, metadata), canShare: this.canShare(thread, metadata) };
+    return {
+      visibility: this.visibilityOf(thread, metadata),
+      canShare: this.canShare(thread, metadata),
+      team: this.deps.teamOf(metadata)?.key ?? null,
+    };
   }
 
-  async setVisibility(threadId: string, visibility: Visibility): Promise<void> {
+  /** Who sees the thread, and in which team. Leaving the team out keeps the thread's team. */
+  async setVisibility(threadId: string, visibility: Visibility, team?: string): Promise<void> {
     const { canShare } = await this.visibility(threadId);
     if (!canShare) throw new Error("This thread cannot be shared: it is a copy of a teammate's thread or a hidden one");
-    await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: { visibility } });
+    await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: team === undefined ? { visibility } : { visibility, team } });
+  }
+
+  /** Give the thread a team of its own, so a new default team does not take it along. */
+  async pin(threadId: string, team: string): Promise<void> {
+    await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: { team } });
+  }
+
+  /** Threads that follow the default team and are shared now; they are pinned before the default changes. */
+  async following(): Promise<string[]> {
+    const out: string[] = [];
+    for (let offset = 0; ; offset += LIST_PAGE) {
+      const page = await this.deps.sdk.threads.list({ archived: false, limit: LIST_PAGE, offset });
+      if (page.length > 0) {
+        const rows = await this.deps.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map((thread) => thread.id) });
+        const metadata = new Map(rows.map((row) => [row.threadId, row.metadata]));
+        for (const thread of page) {
+          const data = metadata.get(thread.id) ?? {};
+          if (typeof data.team !== "string" && this.visibilityOf(thread, data) !== "hidden") out.push(thread.id);
+        }
+      }
+      if (page.length < LIST_PAGE) return out;
+    }
   }
 
   private async toShared(thread: OwnThread, visibility: Visibility, projectName: string | null): Promise<SharedThread | null> {
@@ -125,8 +157,8 @@ export class Sharing {
     return new Map((await this.deps.sdk.projects.list()).map((project) => [project.id, project.name]));
   }
 
-  async list(): Promise<SharedThread[]> {
-    if (this.deps.joinedAt() === null) return [];
+  /** The threads one team sees. */
+  async list(team: string): Promise<SharedThread[]> {
     const names = await this.projectNames();
     const out: SharedThread[] = [];
     for (let offset = 0; out.length < MAX_SHARED; offset += LIST_PAGE) {
@@ -135,7 +167,9 @@ export class Sharing {
         const rows = await this.deps.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map((thread) => thread.id) });
         const metadata = new Map(rows.map((row) => [row.threadId, row.metadata]));
         for (const thread of page) {
-          const shared = await this.toShared(thread, this.visibilityOf(thread, metadata.get(thread.id) ?? {}), names.get(thread.projectId) ?? null);
+          const data = metadata.get(thread.id) ?? {};
+          if (this.deps.teamOf(data)?.key !== team) continue;
+          const shared = await this.toShared(thread, this.visibilityOf(thread, data), names.get(thread.projectId) ?? null);
           if (shared !== null) out.push(shared);
         }
       }
@@ -144,9 +178,14 @@ export class Sharing {
     return out.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_SHARED);
   }
 
-  /** One thread as teammates see it; null when they do not. */
-  async shared(threadId: string): Promise<SharedThread | null> {
-    if (this.deps.joinedAt() === null) return null;
+  /** One thread as the given team sees it; null when that team does not. */
+  async shared(threadId: string, team: string): Promise<SharedThread | null> {
+    const found = await this.locate(threadId);
+    return found !== null && found.team === team ? found.thread : null;
+  }
+
+  /** One thread as its team sees it, and the team; null when no team does. */
+  async locate(threadId: string): Promise<{ thread: SharedThread; team: string } | null> {
     let thread: OwnThread;
     let metadata: Record<string, unknown>;
     try {
@@ -159,27 +198,29 @@ export class Sharing {
       throw error;
     }
     const visibility = this.visibilityOf(thread, metadata);
-    if (visibility === "hidden") return null;
-    return this.toShared(thread, visibility, (await this.projectNames()).get(thread.projectId) ?? null);
+    const team = this.deps.teamOf(metadata);
+    if (visibility === "hidden" || team === null) return null;
+    const shared = await this.toShared(thread, visibility, (await this.projectNames()).get(thread.projectId) ?? null);
+    return shared === null ? null : { thread: shared, team: team.key };
   }
 
-  async standings(threadIds: readonly string[]): Promise<Record<string, ThreadStanding>> {
+  async standings(threadIds: readonly string[], team: string): Promise<Record<string, ThreadStanding>> {
     const out: Record<string, ThreadStanding> = {};
-    for (const id of threadIds) out[id] = await this.standing(id);
+    for (const id of threadIds) out[id] = await this.standing(id, team);
     return out;
   }
 
-  private async standing(threadId: string): Promise<ThreadStanding> {
+  private async standing(threadId: string, team: string): Promise<ThreadStanding> {
     // "deleted" removes teammates' copies for good, so it is said only of a
     // thread seen being deleted; a thread bb does not know may be back later.
     if (this.deps.wasDeleted(threadId)) return "deleted";
-    if ((await this.shared(threadId)) !== null) return "active";
+    if ((await this.shared(threadId, team)) !== null) return "active";
     const thread = await this.deps.sdk.threads.get({ threadId }).catch(() => null);
     return thread !== null && thread.archivedAt !== null ? "archived" : "unshared";
   }
 
-  async read(threadId: string, afterSeq: number, limit: number): Promise<ReadRecordsResult> {
-    if ((await this.shared(threadId)) === null) throw new HubRequestError("not_found", "This thread is not shared");
+  async read(threadId: string, team: string, afterSeq: number, limit: number): Promise<ReadRecordsResult> {
+    if ((await this.shared(threadId, team)) === null) throw new HubRequestError("not_found", "This thread is not shared");
     return this.feed(threadId).read(afterSeq, limit);
   }
 

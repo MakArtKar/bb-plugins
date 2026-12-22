@@ -3,6 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 import { until } from "./helpers/fake-bb.ts";
+import { encodeInviteCode } from "../hub/protocol.ts";
+import { createInvite } from "../hub/store.ts";
 import { pair, shared, slow, team } from "./helpers/team.ts";
 
 describe.concurrent("a teammate's thread", () => {
@@ -138,13 +140,17 @@ describe.concurrent("a teammate's thread", () => {
     await until("the answer", () => alice.turns(source)[1]?.answered === "привет");
     const authors = await alice.host.harness.behavior.callRpc("authors", { threadId: source });
     expect(JSON.stringify(authors)).toContain("Георгий");
-    const { hubUrl, token } = (await georgy.host.harness.behavior.callRpc("status")) as { hubUrl: string; token?: string };
-    expect(token).toBeUndefined();
-    await georgy.host.harness.behavior.callRpc("leave");
+    const [mine] = await georgy.teams();
+    expect(JSON.stringify(await georgy.teams())).not.toContain(georgy.token);
+    await georgy.host.harness.behavior.callRpc("leave", { team: mine!.key });
+    await until("gone from the team", async () => (await alice.teams())[0]!.members.every((member) => member.name !== "Георгий"));
     await alice.type(source, "while away");
     await until("answered", () => alice.turns(source)[2]?.status === "completed");
     expect(georgy.turns(copy)).toHaveLength(2);
-    await georgy.host.harness.behavior.callRpc("join", { hubUrl, token: georgy.token });
+    // Back with a new invite: the same copies carry on.
+    const { secret } = await createInvite(made.store, {});
+    const code = encodeInviteCode({ hubUrl: mine!.hubUrl, secret, teamName: null });
+    await georgy.host.harness.behavior.callRpc("joinCode", { code, name: "Георгий" });
     await until("caught up", () => georgy.turns(copy)[2]?.status === "completed");
     expect(georgy.talk(copy)).toEqual(alice.talk(source));
   });

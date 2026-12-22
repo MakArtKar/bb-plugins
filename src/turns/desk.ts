@@ -10,14 +10,16 @@ import type { SqlDatabase } from "../plugin/db.ts";
 import { DELTA_TYPES, isRecord, rowTurnId } from "../shared/records.ts";
 import type { AuthorSdk } from "../share/sharing.ts";
 import { METHODS, canWrite, foreignTurnId, type AppendTurnParams, type SharedRecord, type SharedThread, type TurnTicket } from "../shared/wire.ts";
+import { splitPeer } from "../plugin/teams.ts";
 import { CoreEventsError, type CoreEvent } from "./core-events.ts";
 
 export interface DeskDeps {
   sdk: AuthorSdk;
   db: SqlDatabase;
   core: { append(threadId: string, events: readonly CoreEvent[]): Promise<void>; ready(): Promise<boolean> };
-  shared(threadId: string): Promise<SharedThread | null>;
-  /** Ask a member's Relay (the writer of a turn). */
+  /** The thread as the asker's team sees it; null when that team does not. */
+  shared(threadId: string, asker: string): Promise<SharedThread | null>;
+  /** Ask a member's Relay (the writer of a turn). Members are peers: `<team>:<member>`. */
   request(memberId: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
   isOnline(memberId: string): boolean;
   /** Messages held by the dispatch hook may go now. */
@@ -124,7 +126,7 @@ export class TurnDesk {
   // ---- teammates' requests -------------------------------------------------------
 
   async requestTurn(memberId: string, params: { key: string; threadId: string; text: string }): Promise<TurnTicket> {
-    const shared = await this.deps.shared(params.threadId);
+    const shared = await this.deps.shared(params.threadId, memberId);
     if (shared === null) throw new HubRequestError("not_found", "This thread is not shared any more");
     if (!canWrite(shared)) throw new HubRequestError("read_only", shared.writeBlocked ?? "This thread is read-only");
     return this.locked(params.threadId, async () => {
@@ -206,7 +208,8 @@ export class TurnDesk {
       key: ticket.key,
       threadId,
       memberId: ticket.memberId,
-      turnId: foreignTurnId(ticket.memberId, shortId("")),
+      // Turn ids travel to the whole team: they carry the hub's member id.
+      turnId: foreignTurnId(splitPeer(ticket.memberId).member, shortId("")),
       providerThreadId: identity.providerThreadId,
       checkpoint: (completed?.providerCheckpointId as string | undefined) ?? null,
       batch: 0,

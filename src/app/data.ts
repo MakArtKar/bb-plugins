@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
-import { CHANGED_CHANNEL, type authorsSchema, type rpcContract, type teamStatusSchema, type threadInfoSchema } from "../shared/rpc.ts";
+import { CHANGED_CHANNEL, type authorsSchema, type rpcContract, type statusSchema, type teamStatusSchema, type threadInfoSchema } from "../shared/rpc.ts";
 
 export type TeamStatus = z.infer<typeof teamStatusSchema>;
+export type Status = z.infer<typeof statusSchema>;
 export type ThreadInfo = z.infer<typeof threadInfoSchema>;
 export type Authors = z.infer<typeof authorsSchema>;
 export type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
@@ -86,13 +87,13 @@ export function useAuthor(threadId: string, turnId: string | null, messageSeq: n
   return known.messages[String(messageSeq)] ?? (turnId === null ? undefined : known.turns[turnId]) ?? known.fallback;
 }
 
-export function useTeam(): { status: TeamStatus | null; setStatus: (status: TeamStatus) => void } {
+export function useTeams(): { status: Status | null; refresh: () => void } {
   const rpc = useMultiplayerRpc();
-  const [status, setStatus] = useState<TeamStatus | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
   const refresh = useCallback(() => {
     rpc.call("status").then(setStatus, () => undefined);
   }, [rpc]);
   useEffect(refresh, [refresh]);
   useRealtime(CHANGED_CHANNEL, refresh);
-  return { status, setStatus };
+  return { status, refresh };
 }

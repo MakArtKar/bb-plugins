@@ -41,7 +41,7 @@ export function registerGate(bb: BbPluginApi, relay: Relay): void {
     if (holder !== null) return { action: "wait", reason: `${relay.name(holder.memberId)} is writing`, recheckAt: Date.now() + ASK_AGAIN_MS };
     if (ctx.attempt === "start-turn" && relay.desk.hasForeignTurns(thread.id, thread.sourceThreadId) && !(row !== undefined && without.has(row.id))) {
       const hasNote = ctx.input.blocks.some(isNote);
-      if (!hasNote && (await noteText(events, thread.id, (id) => relay.name(id))) !== null) {
+      if (!hasNote && (await noteText(events, thread.id, await relay.namesIn(thread.id))) !== null) {
         // The note goes into the queued message, so the message has to be queued first.
         if (row !== undefined) setTimeout(() => void amend(thread.id, row), AMEND_AFTER_MS);
         return { action: "wait", reason: "Adding what teammates wrote", recheckAt: Date.now() + 5_000 };
@@ -59,7 +59,7 @@ export function registerGate(bb: BbPluginApi, relay: Relay): void {
       const rows = await bb.sdk.threads.queuedMessages.list({ threadId });
       const row = rows.find((candidate) => candidate.id === asked.id);
       if (row === undefined) return;
-      const note = await noteText(events, threadId, (id) => relay.name(id));
+      const note = await noteText(events, threadId, await relay.namesIn(threadId));
       if (note !== null) {
         const input = [{ type: "text", text: note, mentions: [], visibility: "agent-only" }, ...row.content.filter((part) => !isNote(part))] as PromptInput[];
         await bb.sdk.threads.queuedMessages.update({ threadId, queuedMessageId: row.id, expectedUpdatedAt: row.updatedAt, input });

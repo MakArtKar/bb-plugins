@@ -6,27 +6,34 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { MIRROR_MODEL } from "./src/bridge/mirror-bridge.ts";
+import { normalizeHubUrl } from "./hub/client.ts";
 import { Actions } from "./src/plugin/actions.ts";
 import { createCli } from "./src/plugin/cli.ts";
-import { MIGRATIONS, type SqlDatabase } from "./src/plugin/db.ts";
+import { MIGRATIONS, adoptLegacyPeers, type SqlDatabase } from "./src/plugin/db.ts";
 import { registerGate } from "./src/plugin/gate.ts";
 import { Relay, type RelaySettings } from "./src/plugin/relay.ts";
+import { TeamActions } from "./src/plugin/team-actions.ts";
+import { TeamBook } from "./src/plugin/teams.ts";
 import { CHANGED_CHANNEL, rpcContract } from "./src/shared/rpc.ts";
 import { MIRROR_FETCH_TOOL, MIRROR_PROVIDER_ID, PLUGIN_ID, mirrorFetchParamsSchema, visibilitySchema } from "./src/shared/wire.ts";
 
+/** The first plugin kept one hub address and token in its settings; teams moved to the plugin's storage. */
+const LEGACY_SETTINGS = {
+  hubUrl: { type: "string", label: "Hub address (moved to Teams)", description: "Read once and moved to the Teams list.", default: "" },
+  token: { type: "string", label: "Token (moved to Teams)", description: "Read once and moved to the Teams list.", secret: true },
+} as const;
+const LEGACY_MOVED = "legacy-settings-moved";
+
 export default async function plugin(bb: BbPluginApi) {
+  const book = new TeamBook(bb.storage.kv);
+  await book.load();
+  const legacyMoved = (await bb.storage.kv.get<boolean>(LEGACY_MOVED)) === true;
   const settings = bb.settings.define({
-    hubUrl: {
-      type: "string",
-      label: "Hub address",
-      description: "Your team's hub, for example wss://team.example.com.",
-      default: "",
-    },
-    token: { type: "string", label: "Token", description: "The token you got from the person who runs the hub.", secret: true },
+    ...(legacyMoved ? {} : LEGACY_SETTINGS),
     defaultVisibility: {
       type: "select",
       label: "New threads",
-      description: "Who sees threads you start after joining. Change it for one thread with the button at the top of the thread.",
+      description: "Who sees threads you start after joining a team. Change it for one thread with the button at the top of the thread.",
       options: ["public", "read-only", "hidden"],
       experimental_optionLabels: { public: "Public: teammates read and write", "read-only": "Read-only: teammates read", hidden: "Hidden: only you" },
       default: "public",
@@ -42,8 +49,6 @@ export default async function plugin(bb: BbPluginApi) {
   const read = async (): Promise<RelaySettings> => {
     const values = await settings.get();
     return {
-      hubUrl: values.hubUrl.trim(),
-      token: (values.token ?? "").trim(),
       defaultVisibility: visibilitySchema.catch("public").parse(values.defaultVisibility),
       agentProvider: values.agentProvider.trim(),
       agentModel: values.agentModel.trim(),
@@ -53,29 +58,39 @@ export default async function plugin(bb: BbPluginApi) {
 
   const database = bb.storage.database();
   bb.storage.migrate(database, [...MIGRATIONS]);
+  const db = database as unknown as SqlDatabase;
+
+  if (!legacyMoved) {
+    // Move the one team of the settings into the list of teams, once.
+    const legacy = (await settings.get()) as { hubUrl?: string; token?: string };
+    const hubUrl = legacy.hubUrl?.trim() ?? "";
+    const token = legacy.token?.trim() ?? "";
+    if (hubUrl !== "" && token !== "" && !book.list().some((entry) => entry.token === token)) {
+      const joinedAt = (await bb.storage.kv.get<number>("joined-at")) ?? Date.now();
+      const entry = await book.add({ hubUrl: normalizeHubUrl(hubUrl), token, teamId: null, teamName: "", memberId: null, memberName: "", role: "member", owner: false, joinedAt, hosted: null });
+      adoptLegacyPeers(db, entry.key);
+      bb.log.info(`moved the hub from the settings into the teams list as ${entry.key}`);
+    }
+    await (settings as unknown as { experimental_set(values: Record<string, null>): Promise<unknown> }).experimental_set({ hubUrl: null, token: null }).catch(() => undefined);
+    await bb.storage.kv.set(LEGACY_MOVED, true);
+  }
 
   const relay = new Relay({
     bb,
-    db: database as unknown as SqlDatabase,
+    db,
+    book,
     settings: () => current,
     onStatus: () => bb.realtime.publish(CHANGED_CHANNEL, {}),
   });
   const apply = async (): Promise<void> => {
     const before = current;
     current = await read();
-    await relay.connect();
     if (before.defaultVisibility !== current.defaultVisibility) relay.sharingChanged();
   };
   settings.onChange(() => void apply().catch((error: unknown) => bb.log.warn(`could not apply the settings: ${String(error)}`)));
 
-  const actions = new Actions({
-    bb,
-    relay,
-    configure: async (values) => {
-      await settings.experimental_set(values);
-      current = await read();
-    },
-  });
+  const actions = new Actions({ bb, relay });
+  const teams = new TeamActions({ bb, relay });
 
   // ---- the mirror agent ------------------------------------------------------------
 
@@ -136,15 +151,27 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     status: () => relay.status(),
-    join: ({ hubUrl, token }) => actions.join(hubUrl, token),
-    leave: () => actions.leave(),
+    joinCode: ({ code, name }) => teams.joinCode(code, name),
+    joinToken: ({ hubUrl, token }) => teams.joinToken(hubUrl, token),
+    leave: ({ team, force }) => teams.leave(team, force === true),
+    deleteTeam: ({ team }) => teams.deleteTeam(team),
+    team: ({ team }) => teams.details(team),
+    invite: ({ team, role, note }) => teams.invite(team, role, note),
+    revokeInvite: ({ team, id }) => teams.revokeInvite(team, id),
+    removeMember: ({ team, id }) => teams.removeMember(team, id),
+    setRole: ({ team, id, role }) => teams.setRole(team, id, role),
+    renameTeam: ({ team, name }) => teams.rename(team, name),
+    setDefaultTeam: ({ team }) => teams.setDefault(team),
+    pause: ({ paused }) => teams.pause(paused),
+    hostOptions: () => ({ here: { url: null, reason: "Not ready yet" }, machines: [], serverCommand: "" }),
+    createTeam: ({ teamName, myName, where }) => teams.createTeam(where, teamName, myName),
     thread: ({ threadId }) => actions.threadInfo(threadId),
-    setVisibility: async ({ threadId, visibility }) => {
-      await relay.setVisibility(threadId, visibility);
+    setVisibility: async ({ threadId, visibility, team }) => {
+      await relay.setVisibility(threadId, visibility, team);
       bb.realtime.publish(CHANGED_CHANNEL, {});
       return actions.threadInfo(threadId);
     },
     authors: ({ threadId }) => actions.authors(threadId),
   });
-  bb.cli.register(createCli({ relay, actions }));
+  bb.cli.register(createCli({ relay, actions, teams }));
 }

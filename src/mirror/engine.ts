@@ -6,7 +6,7 @@
 // time per mirror, in the author's order.
 
 import { randomBytes } from "node:crypto";
-import type { MemberInfo } from "../../hub/protocol.ts";
+import { splitPeer } from "../plugin/teams.ts";
 import {
   METHODS,
   listThreadsResultSchema,
@@ -36,15 +36,23 @@ export interface OwnTurns {
   stopped(key: string): void;
 }
 
+/** A teammate in one of this bb's teams; `id` is the peer id. */
+export interface Peer {
+  id: string;
+  name: string;
+  online: boolean;
+  teamName: string | null;
+}
+
 export interface EngineDeps {
   store: MirrorStore;
   host: MirrorHost;
   own: OwnTurns;
   /** Ask a member's Relay. */
   request(memberId: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
-  member(memberId: string): MemberInfo | null;
+  member(memberId: string): Peer | null;
   /** Teammates who are online, without this bb's own member. */
-  online(): MemberInfo[];
+  online(): Peer[];
   onChange(): void;
   log(level: "info" | "warn", message: string, data?: Record<string, unknown>): void;
   now?: () => number;
@@ -392,13 +400,14 @@ export class MirrorEngine {
       current.resume = null;
       current.shownStart = Math.max(current.shownStart, turn.startSeq);
     });
-    const message = { text: turn.text, replayId: replay.id, by: turnWriter(turn.turnId) ?? memberId };
+    // The marker names the writer by the hub's member id, like the turn ids do.
+    const message = { text: turn.text, replayId: replay.id, by: turnWriter(turn.turnId) ?? splitPeer(memberId).member };
     try {
       if (mirror.mirrorId !== null) {
         await host.send(mirror.mirrorId, message);
         return;
       }
-      const member = this.deps.member(memberId) ?? { id: memberId, name: memberId };
+      const member = this.deps.member(memberId) ?? { id: memberId, name: splitPeer(memberId).member, teamName: null };
       const title = mirrorTitle(mirror.thread);
       const projectId = await host.projectFor(member);
       const mirrorId = await host.spawn({ projectId, title, message, metadata: { member: memberId, source: sourceId } });

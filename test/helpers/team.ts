@@ -2,32 +2,51 @@
 
 import { afterAll } from "vitest";
 import { MultiplayerHub } from "../../hub/server.ts";
-import { MemoryHubStore, inviteMember } from "../../hub/store.ts";
+import { encodeInviteCode } from "../../hub/protocol.ts";
+import { MemoryHubStore, createInvite, inviteMember } from "../../hub/store.ts";
 import { FakeBb, until, type Agent } from "./fake-bb.ts";
 import { listenOnTestPort } from "./ports.ts";
 
 export interface Team {
   hub: MultiplayerHub;
+  store: MemoryHubStore;
   url: string;
   /** A member with a bb of their own, connected. */
   join(name: string, settings?: Record<string, string>): Promise<FakeBb>;
+  /** A bb in no team yet, closed with this team. */
+  bare(): Promise<FakeBb>;
+  /** A bb that is in other teams already joins this one with an invite code. */
+  add(bb: FakeBb, name: string): Promise<string>;
   close(): Promise<void>;
 }
 
-async function startTeam(): Promise<Team> {
+async function startTeam(teamTitle = "test"): Promise<Team> {
   const store = new MemoryHubStore();
-  const hub = await MultiplayerHub.create({ store, name: "test", heartbeatMs: 0 });
+  const hub = await MultiplayerHub.create({ store, name: teamTitle, heartbeatMs: 0 });
   const url = `ws://127.0.0.1:${await listenOnTestPort((port) => hub.listen({ port }))}`;
   const bbs: FakeBb[] = [];
   return {
     hub,
+    store,
     url,
     async join(name, settings = {}) {
-      const { token } = await inviteMember(store, name);
+      const { token } = await inviteMember(store, name, { teamName: teamTitle });
       const bb = await new FakeBb({ hubUrl: url, token, ...settings }).start();
       bbs.push(bb);
-      await until(`${name} online`, async () => ((await bb.host.harness.behavior.callRpc("status")) as { state: string }).state === "connected");
+      await until(`${name} online`, async () => (await bb.teams())[0]?.state === "connected");
       return bb;
+    },
+    async bare() {
+      const bb = await new FakeBb({}).start();
+      bbs.push(bb);
+      return bb;
+    },
+    async add(bb, name) {
+      const { secret } = await createInvite(store, {});
+      const code = encodeInviteCode({ hubUrl: url, secret, teamName: null });
+      const joined = (await bb.host.harness.behavior.callRpc("joinCode", { code, name })) as { key: string; state: string };
+      await until(`${name} online in another team`, async () => (await bb.teams()).find((team) => team.key === joined.key)?.state === "connected");
+      return joined.key;
     },
     async close() {
       await Promise.all(bbs.map((bb) => bb.close()));
@@ -41,8 +60,8 @@ afterAll(async () => {
   await Promise.all(teams.splice(0).map((team) => team.close()));
 });
 
-export async function team(): Promise<Team> {
-  const made = await startTeam();
+export async function team(name?: string): Promise<Team> {
+  const made = await startTeam(name);
   teams.push(made);
   return made;
 }

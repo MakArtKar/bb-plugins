@@ -38,3 +38,25 @@ export const MIGRATIONS: readonly string[] = [
   `CREATE TABLE outgoing (key TEXT PRIMARY KEY, mirror_id TEXT NOT NULL, state TEXT NOT NULL, json TEXT NOT NULL)`,
   `CREATE TABLE helpers (member_id TEXT NOT NULL, source_id TEXT NOT NULL, thread_id TEXT NOT NULL, told_seq INTEGER NOT NULL, PRIMARY KEY (member_id, source_id))`,
 ];
+
+/**
+ * The first plugin was in one team and kept teammates by their hub member
+ * ids. Several teams need peer ids (`<team>:<member>`): give the old rows the
+ * key of the team they came from.
+ */
+export function adoptLegacyPeers(db: SqlDatabase, team: string): void {
+  const prefix = `${team}:`;
+  const plain = "instr(member_id, ':') = 0";
+  db.prepare(`UPDATE records SET member_id = ? || member_id WHERE ${plain}`).run(prefix);
+  db.prepare(`UPDATE member_projects SET member_id = ? || member_id WHERE ${plain}`).run(prefix);
+  db.prepare(`UPDATE helpers SET member_id = ? || member_id WHERE ${plain}`).run(prefix);
+  db.prepare(
+    `UPDATE mirrors SET member_id = ? || member_id, json = json_set(json, '$.memberId', ? || json_extract(json, '$.memberId')) WHERE ${plain}`,
+  ).run(prefix, prefix);
+  for (const table of ["outgoing", "desk_turns"]) {
+    db.prepare(
+      `UPDATE ${table} SET json = json_set(json, '$.memberId', ? || json_extract(json, '$.memberId'))
+       WHERE json_extract(json, '$.memberId') IS NOT NULL AND instr(json_extract(json, '$.memberId'), ':') = 0`,
+    ).run(prefix);
+  }
+}

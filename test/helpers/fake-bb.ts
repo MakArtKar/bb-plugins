@@ -263,11 +263,16 @@ export class FakeBb {
 
   /** The user leaves, or loses, the network. */
   async offline(): Promise<void> {
-    await this.host.harness.behavior.setSettings({ hubUrl: "" });
+    await this.host.harness.behavior.callRpc("pause", { paused: true });
   }
 
   async online(): Promise<void> {
-    await this.host.harness.behavior.setSettings({ hubUrl: this.settings.hubUrl! });
+    await this.host.harness.behavior.callRpc("pause", { paused: false });
+  }
+
+  /** The plugin's teams as the app sees them. */
+  async teams(): Promise<Array<{ key: string; state: string; teamName: string; hubUrl: string; role: string; members: Array<{ id: string; name: string; online: boolean }> }>> {
+    return ((await this.host.harness.behavior.callRpc("status")) as { teams: never[] }).teams;
   }
 
   /** The turns of a thread as a person sees them. */
@@ -300,6 +305,11 @@ export class FakeBb {
   /** [asked, answered, status] of each turn: easy to compare. */
   talk(threadId: string): Array<[string, string, string | null]> {
     return this.turns(threadId).map((turn) => [turn.asked, turn.answered, turn.status]);
+  }
+
+  /** The name of the project a thread is in. */
+  projectName(threadId: string): string | null {
+    return this.projects.get(this.thread(threadId).record.projectId) ?? null;
   }
 
   /** Copies of teammates' threads, by title. */
