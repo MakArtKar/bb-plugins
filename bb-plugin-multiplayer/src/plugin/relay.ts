@@ -34,7 +34,7 @@ import { TurnWriter } from "../turns/writer.ts";
 import { createAgentThreads } from "./helpers.ts";
 import type { SqlDatabase } from "./db.ts";
 import { authorSdk } from "./sdk.ts";
-import { peerId, splitPeer, type Hosted, type TeamBook, type TeamEntry } from "./teams.ts";
+import { peerId, splitPeer, teammateOf, type Hosted, type TeamBook, type TeamEntry } from "./teams.ts";
 
 export interface RelaySettings {
   defaultVisibility: Visibility;
@@ -133,11 +133,16 @@ export class Relay {
     this.sharing = new Sharing({
       sdk,
       defaultVisibility: () => this.settings().defaultVisibility,
-      teamOf: (metadata) => {
-        const key = typeof metadata.team === "string" ? metadata.team : this.book.defaultTeam();
-        const entry = key === null ? null : this.book.get(key);
-        return entry === null ? null : { key: entry.key, joinedAt: entry.joinedAt };
-      },
+      defaultTeam: () => this.book.defaultTeam(),
+      teams: () => this.book.list(),
+      myMemberIds: () =>
+        new Set(
+          this.book.list().flatMap((entry) => {
+            const peer = this.myPeer(entry.key);
+            return peer === null ? [] : [splitPeer(peer).member];
+          }),
+        ),
+      name: (peer) => this.name(peer),
       writeBlocked: (thread) => this.writeBlocked(thread),
       wasDeleted: (threadId) => db.prepare("SELECT 1 FROM deleted_threads WHERE thread_id = ?").get(threadId) !== undefined,
     });
@@ -147,6 +152,7 @@ export class Relay {
       db,
       core: this.core,
       shared: (threadId, asker) => this.sharing.shared(threadId, splitPeer(asker).team),
+      writerTag: (threadId, peer) => this.sharing.writerTag(threadId, peer),
       request,
       isOnline,
       release,
@@ -159,6 +165,7 @@ export class Relay {
       request,
       isOnline,
       name: (peer) => this.name(peer),
+      writerName: (memberId, sourceId, by) => this.copyWriterName(memberId, sourceId, by),
       me: (peer) => this.myPeer(splitPeer(peer).team),
       release,
       poke: (mirrorId) => this.engine.poke(mirrorId),
@@ -238,17 +245,19 @@ export class Relay {
     return this.peer(peer)?.name ?? this.store.project(peer)?.name.replace(/ \([^)]*\)$/u, "") ?? member;
   }
 
-  /** The team a thread of this bb is in: a copy's author's team, or the team the thread is shared with. */
-  async threadTeam(threadId: string): Promise<string | null> {
-    const mirror = this.store.byThread(threadId);
-    if (mirror !== null) return splitPeer(mirror.memberId).team;
-    return (await this.sharing.visibility(threadId).catch(() => null))?.team ?? null;
+  /** The name of a writer in a teammate's thread: the author names them, else the author's team does. */
+  copyWriterName(memberId: string, sourceId: string, by: string): string {
+    return this.store.get(memberId, sourceId)?.thread.writers[by] ?? this.name(teammateOf(memberId, by));
   }
 
-  /** Names for the hub member ids written in a thread (turn ids, markers). */
-  async namesIn(threadId: string): Promise<(memberId: string) => string> {
-    const team = await this.threadTeam(threadId);
-    return (memberId) => (team === null ? memberId : this.name(peerId(team, memberId)));
+  /** Names for the writers in a thread of this bb (turn ids, markers): a copy or one of mine. */
+  async namesIn(threadId: string): Promise<(by: string) => string> {
+    const mirror = this.store.byThread(threadId);
+    if (mirror !== null) return (by) => this.copyWriterName(mirror.memberId, mirror.sourceId, by);
+    const sharing = await this.sharing.visibility(threadId).catch(() => null);
+    const writers = sharing?.writers ?? {};
+    const home = sharing?.home ?? null;
+    return (by) => writers[by]?.name ?? (home === null ? by : this.name(peerId(home, by)));
   }
 
   status(): MultiplayerStatus {
@@ -576,9 +585,9 @@ export class Relay {
     const timer = setTimeout(() => {
       this.announcing.delete(threadId);
       void this.sharing
-        .locate(threadId)
+        .sharedIn(threadId)
         .then((found) => {
-          if (found !== null) this.tell(found.team, threadId, found.thread);
+          for (const { team, thread } of found) this.tell(team, threadId, thread);
         })
         .catch((error: unknown) => {
           if (!isNotFound(error)) this.log("warn", "could not announce a thread", { thread: threadId, error: String(error) });
@@ -600,14 +609,24 @@ export class Relay {
     }
   }
 
-  /** Who sees a thread, and in which team; a team the thread leaves hears that it is gone. */
+  /**
+   * Who in a team sees a thread; a team the thread leaves hears that it is
+   * gone. Without a team: the teams that see it now, or the default one when
+   * none does.
+   */
   async setVisibility(threadId: string, visibility: Visibility, team?: string): Promise<void> {
     if (team !== undefined && this.book.get(team) === null) throw new Error("You are not in that team");
-    const before = await this.sharing.locate(threadId);
-    await this.sharing.setVisibility(threadId, visibility, team);
-    const after = await this.sharing.locate(threadId);
-    if (before !== null && before.team !== after?.team) this.tell(before.team, threadId, null, "unshared");
-    if (after !== null) this.tell(after.team, threadId, after.thread);
+    const before = await this.sharing.sharedIn(threadId);
+    let teams = team === undefined ? before.map((entry) => entry.team) : [team];
+    if (teams.length === 0) {
+      const home = (await this.sharing.visibility(threadId)).home;
+      teams = home === null || this.book.get(home) === null ? [] : [home];
+    }
+    if (teams.length === 0) throw new Error("Join a team first");
+    await this.sharing.setVisibility(threadId, visibility, teams);
+    const after = await this.sharing.sharedIn(threadId);
+    for (const gone of before) if (!after.some((entry) => entry.team === gone.team)) this.tell(gone.team, threadId, null, "unshared");
+    for (const entry of after) this.tell(entry.team, threadId, entry.thread);
   }
 
   /** The default changed: threads nobody set follow it. */

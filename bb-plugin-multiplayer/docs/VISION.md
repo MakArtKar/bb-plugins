@@ -25,5 +25,6 @@ that members can see each other's threads and later write in them.
 - **Hub runs anywhere**: inside a member's bb, on a machine of their bb, or as
   a process of its own on any server. No fixed server or domain. Starting one
   takes one click or one command.
-- **Several teams**: a person can be in several teams at once, and each thread
-  is shared with one of them.
+- **Several teams**: a person can be in several teams at once, and one thread
+  can be shared with several of them, so people of different teams work in it
+  together.

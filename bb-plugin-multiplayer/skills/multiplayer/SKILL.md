@@ -5,12 +5,12 @@ description: Read teammates' bb threads, and see or change who sees a thread of 
 
 # Multiplayer
 
-Teammates' shared threads are copied into this bb, in projects named `<name> (<team>)`. The user can be in several teams; each thread of the user is shared with one team.
+Teammates' shared threads are copied into this bb, in projects named `<name> (<team>)`. The user can be in several teams, and a thread of the user can be shared with several of them, each with its own visibility.
 
 - `bb multiplayer status`: the user's teams, and who is online.
 - `bb multiplayer threads [--member <name>]`: the threads teammates share.
 - `bb multiplayer read <thread id> [--chars <n>]`: the end of a teammate's thread as text. It is read from the teammate's bb, so they have to be online. `bb thread log <copy id>` reads the copy and works any time.
-- `bb multiplayer share [hidden|read-only|public] [<thread id>] [--team <team>]`: show or set who sees a thread of the user, and which team. Without an id it is the current thread.
+- `bb multiplayer share [hidden|read-only|public] [<thread id>] [--team <team>]`: show or set who sees a thread of the user. `--team` sets it for one team; without it, for every team that sees the thread now (or the default team when none does). Without an id it is the current thread.
 - `bb multiplayer team <team>`, `invite <team>`, `revoke`, `remove`, `role`: see and run a team; changes need an admin.
 - `bb multiplayer join <code> --name <name>`, `leave <team>`, `create <name> --as <name> [--machine <name>]`: join, leave or make a team.
 

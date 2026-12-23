@@ -10,7 +10,6 @@ import type { SqlDatabase } from "../plugin/db.ts";
 import { DELTA_TYPES, isRecord, rowTurnId } from "../shared/records.ts";
 import type { AuthorSdk } from "../share/sharing.ts";
 import { METHODS, canWrite, foreignTurnId, type AppendTurnParams, type SharedRecord, type SharedThread, type TurnTicket } from "../shared/wire.ts";
-import { splitPeer } from "../plugin/teams.ts";
 import { CoreEventsError, type CoreEvent } from "./core-events.ts";
 
 export interface DeskDeps {
@@ -19,6 +18,8 @@ export interface DeskDeps {
   core: { append(threadId: string, events: readonly CoreEvent[]): Promise<void>; ready(): Promise<boolean> };
   /** The thread as the asker's team sees it; null when that team does not. */
   shared(threadId: string, asker: string): Promise<SharedThread | null>;
+  /** The writer part of the asker's turn ids in this thread (see foreignTurnId). */
+  writerTag(threadId: string, asker: string): Promise<string>;
   /** Ask a member's Relay (the writer of a turn). Members are peers: `<team>:<member>`. */
   request(memberId: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
   isOnline(memberId: string): boolean;
@@ -208,8 +209,8 @@ export class TurnDesk {
       key: ticket.key,
       threadId,
       memberId: ticket.memberId,
-      // Turn ids travel to the whole team: they carry the hub's member id.
-      turnId: foreignTurnId(splitPeer(ticket.memberId).member, shortId("")),
+      // Turn ids travel to every team of the thread: they carry the writer, named with the thread.
+      turnId: foreignTurnId(await this.deps.writerTag(threadId, ticket.memberId), shortId("")),
       providerThreadId: identity.providerThreadId,
       checkpoint: (completed?.providerCheckpointId as string | undefined) ?? null,
       batch: 0,

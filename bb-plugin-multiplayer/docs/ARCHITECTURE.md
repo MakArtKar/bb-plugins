@@ -40,8 +40,19 @@ and the team's name. Joining trades the secret for a token
 (`POST …/v1/join`). The hub stores only hashes of secrets and tokens.
 
 A bb can be in **several teams**: one connection per team, kept in the
-plugin's storage (`src/plugin/teams.ts`). Each thread belongs to one team: the
-one in its metadata, or the default team.
+plugin's storage (`src/plugin/teams.ts`). A thread's metadata keeps a choice
+per team (`teams`). A team with no choice sees it only if it is the thread's
+home team (the one `team` names, else the default team), with the default
+visibility. Each team's members ask through their own team's connection and
+see only what is shared with that team.
+
+**Writers across teams.** A teammate's turn id carries a writer tag:
+`mpt_<tag>_<random>`. The tag is the writer's hub member id, or that id with a
+number when another writer of the thread already has it (two teams may each
+have a "bob"). The author keeps the tags with the thread (`writers`: tag → name
+and peer) and sends the names with the thread, so a copy in any team names
+writers its own team does not know. Turns from before tags existed belong to
+the home team.
 
 **Where the hub runs** (`src/plugin/hosting.ts`):
 

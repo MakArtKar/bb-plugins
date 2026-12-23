@@ -56,8 +56,10 @@ export const threadInfoSchema = z.object({
   visibility: visibilitySchema,
   /** In at least one team. */
   joined: z.boolean(),
-  /** The thread's team: a copy's author's, or the one an own thread is shared with. */
+  /** A copy's author's team, or the first team that sees a thread of mine. */
   team: z.object({ key: z.string(), name: z.string() }).nullable(),
+  /** A thread of mine: who sees it in each team this bb is in. */
+  teams: z.array(z.object({ key: z.string(), name: z.string(), visibility: visibilitySchema })),
   writeBlocked: z.string().nullable(),
   author: z.string().nullable(),
   authorOnline: z.boolean(),

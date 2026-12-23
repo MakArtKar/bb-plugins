@@ -8,7 +8,8 @@ import { threadWriters } from "../turns/authors.ts";
 import { pastTurns, type PastTurns } from "../turns/transcript.ts";
 import type { Relay } from "./relay.ts";
 import { eventsReader } from "./sdk.ts";
-import { peerId, splitPeer, teammateOf } from "./teams.ts";
+import { widest } from "../share/sharing.ts";
+import { splitPeer } from "./teams.ts";
 
 export interface TeammateThread {
   /** The peer id: `<team>:<member>`. */
@@ -23,10 +24,14 @@ export interface TeammateThread {
 export interface ThreadInfo {
   /** own: mine. copy: a teammate's. other: neither (hidden threads, not joined). */
   kind: "own" | "copy" | "other";
+  /** A copy's; for a thread of mine, the most open among its teams. */
   visibility: Visibility;
   /** In at least one team. */
   joined: boolean;
+  /** A copy's author's team; for a thread of mine, the first team that sees it. */
   team: { key: string; name: string } | null;
+  /** A thread of mine: who sees it in each team this bb is in. */
+  teams: Array<{ key: string; name: string; visibility: Visibility }>;
   /** Why teammates cannot write in it, or why I cannot write in a copy. */
   writeBlocked: string | null;
   author: string | null;
@@ -109,7 +114,13 @@ export class Actions {
       afterSeq = page.lastSeq;
     }
     const past = await pastTurns(recordsReader(records), sourceId, { maxChars });
-    return { ...past, name: (turnId) => relay.name(teammateOf(memberId, turnWriter(turnId) ?? splitPeer(memberId).member)) };
+    return {
+      ...past,
+      name: (turnId) => {
+        const by = turnWriter(turnId);
+        return by === null ? relay.name(memberId) : relay.copyWriterName(memberId, sourceId, by);
+      },
+    };
   }
 
   async threadInfo(threadId: string): Promise<ThreadInfo> {
@@ -126,18 +137,23 @@ export class Actions {
         visibility: mirror.state === "active" ? mirror.thread.visibility : "hidden",
         joined,
         team: teamOf(splitPeer(mirror.memberId).team),
+        teams: [],
         writeBlocked: mirror.thread.writeBlocked,
         author: relay.name(mirror.memberId),
         authorOnline: relay.isOnline(mirror.memberId),
       };
     }
-    const { visibility, canShare, team } = await relay.sharing.visibility(threadId);
-    const shared = visibility === "hidden" || team === null ? null : await relay.sharing.shared(threadId, team);
+    const sharing = await relay.sharing.visibility(threadId);
+    const teams = relay.book.list().map((entry) => ({ key: entry.key, name: relay.teamName(entry.key) ?? entry.teamName, visibility: sharing.teams[entry.key] ?? "hidden" }));
+    const first = teams.find((team) => team.visibility !== "hidden") ?? null;
+    const publicIn = teams.find((team) => team.visibility === "public") ?? null;
+    const shared = publicIn === null ? null : await relay.sharing.shared(threadId, publicIn.key);
     return {
-      kind: canShare ? "own" : "other",
-      visibility,
+      kind: sharing.canShare ? "own" : "other",
+      visibility: sharing.canShare ? widest(teams.map((team) => team.visibility)) : "hidden",
       joined,
-      team: canShare ? teamOf(team) : null,
+      team: sharing.canShare && first !== null ? { key: first.key, name: first.name } : null,
+      teams: sharing.canShare ? teams : [],
       writeBlocked: shared?.writeBlocked ?? null,
       author: null,
       authorOnline: false,
@@ -152,16 +168,12 @@ export class Actions {
     if (!isCopy && !relay.desk.hasForeignTurns(threadId, thread.sourceThreadId)) return none;
     const { turns, messages } = await threadWriters(eventsReader(this.bb.sdk), threadId, isCopy);
     const mirror = isCopy ? relay.store.byThread(threadId) : null;
-    // Writers are hub member ids of the thread's team.
-    const team = mirror !== null ? splitPeer(mirror.memberId).team : await relay.threadTeam(threadId);
-    const me = team === null ? "" : splitPeer(relay.myPeer(team) ?? "").member;
-    const name = (by: string): string => (team === null ? by : relay.name(peerId(team, by)));
-    // In my own thread every unmarked turn is mine. In a copy the author wrote at least one.
-    const people = new Set([...turns.values(), mirror === null ? me : splitPeer(mirror.memberId).member]);
-    if (isCopy && relay.writer.hasWritten(threadId)) people.add(me);
+    const name = await relay.namesIn(threadId);
+    // My name as the people of the thread know it: in a copy's team, else in the first team that sees it.
+    const team = mirror !== null ? splitPeer(mirror.memberId).team : ((await this.threadInfo(threadId)).team?.key ?? relay.book.defaultTeam());
     return {
       // A copy always says whose it is; my own thread only once someone else wrote in it.
-      labelled: isCopy || people.size > 1,
+      labelled: isCopy || turns.size > 0,
       fallback: (team === null ? null : relay.myName(team)) ?? "You",
       turns: Object.fromEntries([...turns].map(([turnId, by]) => [turnId, name(by)])),
       messages: Object.fromEntries([...messages].map(([seq, by]) => [String(seq), name(by)])),

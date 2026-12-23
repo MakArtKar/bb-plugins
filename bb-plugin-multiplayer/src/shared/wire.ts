@@ -42,6 +42,12 @@ export const sharedThreadSchema = z.object({
   visibility: z.enum(["read-only", "public"]),
   /** Why teammates cannot write although the thread is public; null when they can. */
   writeBlocked: z.string().nullable().default(null),
+  /**
+   * Names of the people who wrote in it, by the writer part of their turn ids.
+   * A thread can be shared with several teams, so a copy cannot look every
+   * writer up among its own team.
+   */
+  writers: z.record(z.string(), z.string().max(120)).default({}),
 });
 export type SharedThread = z.infer<typeof sharedThreadSchema>;
 
@@ -135,9 +141,13 @@ export const appendTurnResultSchema = z.object({ state: z.enum(["running", "over
 
 const TURN_ID = /^mpt_([a-z0-9][a-z0-9-]*)_[a-z0-9]+$/u;
 
-/** A teammate's turn in the author's thread carries its writer in the turn id, so copies and forks keep it. */
-export function foreignTurnId(memberId: string, random: string): string {
-  return `mpt_${memberId}_${random}`;
+/**
+ * A teammate's turn in the author's thread carries its writer in the turn id,
+ * so copies and forks keep it. The writer part is the writer's hub member id,
+ * or that id with a number when two teams of the thread both have it.
+ */
+export function foreignTurnId(writer: string, random: string): string {
+  return `mpt_${writer}_${random}`;
 }
 
 export function turnWriter(turnId: string): string | null {

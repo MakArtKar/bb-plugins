@@ -240,7 +240,7 @@ export function createCli(options: { relay: Relay; actions: Actions; teams: Team
           { name: "visibility", description: "hidden, read-only or public; leave out to see the current one" },
           { name: "thread", description: "Your thread's id; inside a thread, that thread" },
         ],
-        options: { team: { type: "string", description: "Share it with this team (when you are in several)" }, json },
+        options: { team: { type: "string", description: "Set it for this team only (when you are in several); otherwise for the teams that see it now" }, json },
         run: ({ positionals, options }, ctx) =>
           attempt(async () => {
             // `share <thread>` shows that thread's visibility.
@@ -254,7 +254,8 @@ export function createCli(options: { relay: Relay; actions: Actions; teams: Team
             }
             const info = await actions.threadInfo(id);
             const note = info.writeBlocked === null ? "" : `\nTeammates cannot write in it: ${info.writeBlocked}.`;
-            return print(options.json, info, `${info.visibility}${note}`);
+            const each = info.teams.length > 1 ? info.teams.map((team) => `${team.name}: ${team.visibility}`).join("\n") : info.visibility;
+            return print(options.json, info, `${each}${note}`);
           }),
       }),
       sync: cliCommand({

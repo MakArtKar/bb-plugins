@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { HubClient } from "../hub/client.ts";
 import { addMember, setMemberRole } from "../hub/store.ts";
 import { MIGRATIONS, adoptLegacyPeers } from "../src/plugin/db.ts";
-import { METHODS } from "../src/shared/wire.ts";
+import { Sharing, type AuthorSdk, type OwnThread } from "../src/share/sharing.ts";
+import { METHODS, turnWriter } from "../src/shared/wire.ts";
 import { until, type FakeBb } from "./helpers/fake-bb.ts";
 import { team } from "./helpers/team.ts";
 
@@ -23,28 +24,38 @@ async function twoTeams() {
 }
 
 describe("one bb in two teams", () => {
-  it("shares a thread with one team only, and moves it to the other", async () => {
-    const { alice, bob, cid, blueKey } = await twoTeams();
-    const source = await alice.newThread("for red");
-    const bobCopy = await until("Bob's copy", () => bob.copy("for red"));
+  it("shares one thread with both teams, each with its own choice", async () => {
+    const { alice, bob, cid, redKey, blueKey } = await twoTeams();
+    const source = await alice.newThread("for both");
+    const bobCopy = await until("Bob's copy", () => bob.copy("for both"));
     expect(bob.projectName(bobCopy)).toBe("Alice (Red)");
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(cid.copy("for red")).toBeNull();
+    expect(cid.copy("for both")).toBeNull();
 
-    await rpc(alice, "setVisibility", { threadId: source, visibility: "public", team: blueKey });
-    const cidCopy = await until("Cid's copy", () => cid.copy("for red"));
+    await rpc(alice, "setVisibility", { threadId: source, visibility: "read-only", team: blueKey });
+    const cidCopy = await until("Cid's copy", () => cid.copy("for both"));
     expect(cid.projectName(cidCopy)).toBe("Alice (Blue)");
-    await until("gone from Red", () => bob.copy("for red") === null || bob.thread(bobCopy).record.archivedAt !== null);
-    const info = (await rpc(alice, "thread", { threadId: source })) as { team: { name: string } };
-    expect(info.team.name).toBe("Blue");
+    expect(bob.copy("for both")).toBe(bobCopy);
+    const info = (await rpc(alice, "thread", { threadId: source })) as { visibility: string; teams: Array<{ name: string; visibility: string }> };
+    expect(info.visibility).toBe("public");
+    expect(info.teams).toEqual([
+      { key: redKey, name: "Red", visibility: "public" },
+      { key: blueKey, name: "Blue", visibility: "read-only" },
+    ]);
+
+    // Hidden from Red: Bob's copy goes, Cid's stays.
+    await rpc(alice, "setVisibility", { threadId: source, visibility: "hidden", team: redKey });
+    await until("gone from Red", () => bob.copy("for both") === null || bob.thread(bobCopy).record.archivedAt !== null);
+    expect(cid.copy("for both")).toBe(cidCopy);
+    expect(((await rpc(alice, "thread", { threadId: source })) as { team: { name: string } }).team.name).toBe("Blue");
   });
 
   it("answers a team only about its own threads", async () => {
-    const { red, alice, bob } = await twoTeams();
+    const { red, alice, bob, redKey, blueKey } = await twoTeams();
     const blueThread = await alice.newThread("blue secret");
-    await rpc(alice, "setVisibility", { threadId: blueThread, visibility: "public", team: (await alice.teams()).find((entry) => entry.teamName === "Blue")!.key });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(bob.copy("blue secret")).toBeNull();
+    await rpc(alice, "setVisibility", { threadId: blueThread, visibility: "public", team: blueKey });
+    await rpc(alice, "setVisibility", { threadId: blueThread, visibility: "hidden", team: redKey });
+    await until("gone from Red", () => bob.copy("blue secret") === null || bob.thread(bob.copy("blue secret")!).record.archivedAt !== null);
     // A Red member who knows the id asks Alice for it directly.
     const { token } = await addMember(red.store, "Eve");
     const eve = new HubClient({ url: red.url, token, onRequest: async () => ({}) });
@@ -58,6 +69,50 @@ describe("one bb in two teams", () => {
     } finally {
       await eve.stop();
     }
+  });
+
+  it("lets people of both teams write in one thread, and names them everywhere", async () => {
+    const { alice, bob, cid, blueKey } = await twoTeams();
+    const source = await alice.newThread("all together");
+    await rpc(alice, "setVisibility", { threadId: source, visibility: "public", team: blueKey });
+    const bobCopy = await until("Bob's copy", () => bob.copy("all together"));
+    const cidCopy = await until("Cid's copy", () => cid.copy("all together"));
+    await until("the first turn at Bob", () => bob.turns(bobCopy)[0]?.status === "completed");
+    await until("the first turn at Cid", () => cid.turns(cidCopy)[0]?.status === "completed");
+
+    bob.agent = () => "from bob";
+    await bob.type(bobCopy, "bob asks");
+    await until("Bob answered at Alice", () => alice.turns(source)[1]?.answered === "from bob");
+    cid.agent = () => "from cid";
+    await cid.type(cidCopy, "cid asks");
+    await until("Cid answered at Alice", () => alice.turns(source)[2]?.answered === "from cid");
+
+    const names = async (bb: FakeBb, threadId: string) => Object.values(((await rpc(bb, "authors", { threadId })) as { messages: Record<string, string> }).messages);
+    expect(await names(alice, source)).toEqual(expect.arrayContaining(["Bob", "Cid"]));
+    // Each copy names the writer from the other team, whom its own team does not know.
+    await until("Bob's copy shows Cid's message", () => bob.turns(bobCopy).length >= 3);
+    await until("Cid's copy shows Bob's message", () => cid.turns(cidCopy).length >= 3);
+    expect(await names(bob, bobCopy)).toContain("Cid");
+    expect(await names(cid, cidCopy)).toContain("Bob");
+  });
+
+  it("keeps apart two writers with the same member id in two teams", async () => {
+    const { blue, alice, bob, blueKey } = await twoTeams();
+    const otherBob = await blue.join("Bob");
+    const source = await alice.newThread("two bobs");
+    await rpc(alice, "setVisibility", { threadId: source, visibility: "public", team: blueKey });
+    const one = await until("Red Bob's copy", () => bob.copy("two bobs"));
+    const two = await until("Blue Bob's copy", () => otherBob.copy("two bobs"));
+    await until("the first turn at Red Bob", () => bob.turns(one)[0]?.status === "completed");
+    await until("the first turn at Blue Bob", () => otherBob.turns(two)[0]?.status === "completed");
+    bob.agent = () => "red bob's answer";
+    await bob.type(one, "from red bob");
+    await until("Red Bob answered", () => alice.turns(source)[1]?.answered === "red bob's answer");
+    otherBob.agent = () => "blue bob's answer";
+    await otherBob.type(two, "from blue bob");
+    await until("Blue Bob answered", () => alice.turns(source)[2]?.answered === "blue bob's answer");
+    const writers = alice.turns(source).slice(1).map((turn) => turnWriter(turn.id));
+    expect(writers).toEqual(["bob", "bob-2"]);
   });
 
   it("lets each team's people write, and names them in the right team", async () => {
@@ -171,5 +226,51 @@ describe("running a team from bb", () => {
     await rpc(alice, "leave", { team: core!.key });
     expect(await alice.teams()).toEqual([]);
     await until("Bob runs it now", async () => (await bob.teams())[0]!.members.map((member) => member.name).join() === "Bob");
+  });
+});
+
+describe("a thread's sharing from before threads could be in several teams", () => {
+  const sharing = new Sharing({
+    sdk: {} as AuthorSdk,
+    defaultVisibility: () => "public",
+    defaultTeam: () => "red",
+    teams: () => [
+      { key: "red", joinedAt: 0 },
+      { key: "blue", joinedAt: 0 },
+    ],
+    myMemberIds: () => new Set(),
+    name: (peer) => peer,
+    writeBlocked: async () => null,
+    wasDeleted: () => false,
+  });
+  const thread: OwnThread = {
+    id: "thr_1",
+    projectId: "proj_1",
+    providerId: "claude-code",
+    environmentId: null,
+    title: "t",
+    titleFallback: null,
+    status: "idle",
+    visibility: "visible",
+    parentThreadId: null,
+    archivedAt: null,
+    deletedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it("keeps the one team it was in, with its choice", () => {
+    expect(sharing.visibilityIn(thread, { visibility: "read-only", team: "blue" }, "blue")).toBe("read-only");
+    expect(sharing.visibilityIn(thread, { visibility: "read-only", team: "blue" }, "red")).toBe("hidden");
+    expect(sharing.visibilityIn(thread, { visibility: "read-only" }, "red")).toBe("read-only");
+    expect(sharing.visibilityIn(thread, { visibility: "read-only" }, "blue")).toBe("hidden");
+  });
+
+  it("follows the defaults in its team only, until a team is chosen", () => {
+    expect(sharing.visibilityIn(thread, {}, "red")).toBe("public");
+    expect(sharing.visibilityIn(thread, {}, "blue")).toBe("hidden");
+    expect(sharing.visibilityIn(thread, { visibility: "read-only", teams: { red: "hidden", blue: "public" } }, "red")).toBe("hidden");
+    expect(sharing.visibilityIn(thread, { visibility: "read-only", teams: { blue: "public" } }, "blue")).toBe("public");
+    expect(sharing.visibilityIn(thread, { teams: { gone: "public" } }, "gone")).toBe("hidden");
   });
 });

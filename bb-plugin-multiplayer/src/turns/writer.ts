@@ -12,7 +12,6 @@ import { HubRequestError } from "../../hub/client.ts";
 import type { OwnTurns } from "../mirror/engine.ts";
 import type { Mirror, MirrorStore } from "../mirror/store.ts";
 import type { SqlDatabase } from "../plugin/db.ts";
-import { teammateOf } from "../plugin/teams.ts";
 import { ThreadFeed, type EventsReader } from "../share/feed.ts";
 import { METHODS, appendTurnResultSchema, canWrite, turnTicketSchema, type AppendTurnParams, type SharedRecord } from "../shared/wire.ts";
 import { pastTurns, transcriptText, visibleText } from "./transcript.ts";
@@ -58,6 +57,8 @@ export interface WriterDeps {
   request(memberId: string, method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
   isOnline(memberId: string): boolean;
   name(memberId: string): string;
+  /** The name of a writer (`by` of a turn) in the thread `sourceId` of the peer `memberId`. */
+  writerName(memberId: string, sourceId: string, by: string): string;
   /** My peer id in the team of the given peer. */
   me(peer: string): string | null;
   /** Held messages may go now. */
@@ -425,9 +426,8 @@ export class TurnWriter implements OwnTurns {
     const past = await pastTurns(this.deps.agent.events, out.mirrorId, { afterSeq: toldSeq, maxChars: MAX_CONTEXT_CHARS });
     // Its own earlier answers are in its session already.
     const turns = past.turns.filter((turn) => turn.ended && (isNew || turn.by !== null));
-    // Writers in the thread are named by the hub's member ids of the author's team.
     const me = this.deps.me(out.memberId) ?? "";
-    const transcript = transcriptText(turns, (turn) => this.deps.name(turn.by === null ? me : teammateOf(out.memberId, turn.by)));
+    const transcript = transcriptText(turns, (turn) => (turn.by === null ? this.deps.name(me) : this.deps.writerName(out.memberId, out.sourceId, turn.by)));
     const author = this.deps.name(out.memberId);
     if (!isNew) {
       if (transcript === "") return { text: null, lastSeq: past.lastSeq };

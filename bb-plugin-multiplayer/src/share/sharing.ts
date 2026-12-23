@@ -1,5 +1,6 @@
 // Which of my threads teammates see, and the answers to their questions.
 
+import { z } from "zod";
 import { HubRequestError } from "../../hub/client.ts";
 import { maskSecrets } from "../shared/secrets.ts";
 import {
@@ -10,6 +11,7 @@ import {
   type ThreadStanding,
   type Visibility,
 } from "../shared/wire.ts";
+import { threadWriters } from "../turns/authors.ts";
 import { ThreadFeed, type EventsReader } from "./feed.ts";
 
 /** The thread fields sharing looks at. */
@@ -36,27 +38,93 @@ export interface AuthorSdk {
     get(args: { threadId: string }): Promise<OwnThread>;
     events: EventsReader;
     getPluginMetadata(args: { threadId: string }): Promise<Record<string, unknown>>;
-    updatePluginMetadata(args: { threadId: string; set: { visibility?: string; team?: string } }): Promise<unknown>;
+    updatePluginMetadata(args: { threadId: string; set: MetadataPatch }): Promise<unknown>;
     /** Only the threads that have any. */
     experimental_listPluginMetadata(args: { threadIds: string[] }): Promise<ReadonlyArray<{ threadId: string; metadata: Record<string, unknown> }>>;
   };
   projects: { list(): Promise<ReadonlyArray<{ id: string; name: string }>> };
 }
 
+/**
+ * What this plugin keeps on a thread of mine. `teams` holds the choice made for
+ * each team. A thread nobody set follows the defaults in one team: the one
+ * `team` names, else the default team. `visibility` is that team's choice from
+ * before threads could be in several teams.
+ */
+export type MetadataPatch = {
+  visibility?: string;
+  team?: string;
+  teams?: Record<string, Visibility>;
+  writers?: Record<string, Writer>;
+};
+
+const writerSchema = z.object({ name: z.string().max(120), peer: z.string().max(200) });
+export type Writer = z.infer<typeof writerSchema>;
+const teamsSchema = z.record(z.string(), z.unknown());
+const writersSchema = z.record(z.string(), z.unknown());
+
+/** The choice made for each team, without what does not parse. */
+export function chosenTeams(metadata: Record<string, unknown>): Record<string, Visibility> {
+  const parsed = teamsSchema.safeParse(metadata.teams);
+  if (!parsed.success) return {};
+  const out: Record<string, Visibility> = {};
+  for (const [team, value] of Object.entries(parsed.data)) {
+    const visibility = visibilitySchema.safeParse(value);
+    if (visibility.success) out[team] = visibility.data;
+  }
+  return out;
+}
+
+/** Who wrote in the thread, by the writer part of their turn ids. */
+export function knownWriters(metadata: Record<string, unknown>): Record<string, Writer> | null {
+  const parsed = writersSchema.safeParse(metadata.writers);
+  if (!parsed.success) return null;
+  const out: Record<string, Writer> = {};
+  for (const [tag, value] of Object.entries(parsed.data)) {
+    const writer = writerSchema.safeParse(value);
+    if (writer.success) out[tag] = writer.data;
+  }
+  return out;
+}
+
+const RANK: Record<Visibility, number> = { hidden: 0, "read-only": 1, public: 2 };
+
+/** The most open of several. */
+export function widest(visibilities: Iterable<Visibility>): Visibility {
+  let out: Visibility = "hidden";
+  for (const visibility of visibilities) if (RANK[visibility] > RANK[out]) out = visibility;
+  return out;
+}
+
 export interface SharingDeps {
   sdk: AuthorSdk;
   /** The visibility of a thread nobody has set. */
   defaultVisibility(): Visibility;
+  /** The team new threads go to; null when this bb is in none. */
+  defaultTeam(): string | null;
   /**
-   * The team a thread is shared with: the one its metadata names, else the
-   * default team; null when that team is not one this bb is in. Threads older
-   * than the day this bb joined the team stay hidden unless someone shares them.
+   * The teams this bb is in. Threads older than the day this bb joined a team
+   * stay hidden from it unless someone shares them.
    */
-  teamOf(metadata: Record<string, unknown>): { key: string; joinedAt: number } | null;
+  teams(): ReadonlyArray<{ key: string; joinedAt: number }>;
+  /** My own hub member ids, in every team: a writer never gets one of them. */
+  myMemberIds(): ReadonlySet<string>;
+  /** A peer's name now. */
+  name(peer: string): string;
   /** Why teammates cannot write in this thread (another machine, an unknown bb version); null when they can. */
   writeBlocked(thread: OwnThread): Promise<string | null>;
   /** Threads this plugin saw being deleted. */
   wasDeleted(threadId: string): boolean;
+}
+
+/** Who sees one thread of mine. */
+export interface ThreadSharing {
+  canShare: boolean;
+  /** The team the thread's defaults apply to. */
+  home: string | null;
+  /** Every team this bb is in. */
+  teams: Record<string, Visibility>;
+  writers: Record<string, Writer>;
 }
 
 const LIST_PAGE = 200;
@@ -70,6 +138,7 @@ export function threadTitle(thread: { title: string | null; titleFallback: strin
 
 export class Sharing {
   private readonly feeds = new Map<string, ThreadFeed>();
+  private readonly writing = new Map<string, Promise<unknown>>();
   private readonly deps: SharingDeps;
 
   constructor(deps: SharingDeps) {
@@ -86,34 +155,51 @@ export class Sharing {
     );
   }
 
-  visibilityOf(thread: OwnThread, metadata: Record<string, unknown>): Visibility {
+  /** The team a thread's defaults apply to. */
+  homeOf(metadata: Record<string, unknown>): string | null {
+    return typeof metadata.team === "string" ? metadata.team : this.deps.defaultTeam();
+  }
+
+  /** Who in one team sees a thread. */
+  visibilityIn(thread: OwnThread, metadata: Record<string, unknown>, team: string): Visibility {
     if (!this.canShare(thread, metadata)) return "hidden";
-    const team = this.deps.teamOf(metadata);
-    if (team === null) return "hidden";
-    const chosen = visibilitySchema.safeParse(metadata.visibility);
-    if (chosen.success) return chosen.data;
+    const entry = this.deps.teams().find((candidate) => candidate.key === team);
+    if (entry === undefined) return "hidden";
+    const chosen = chosenTeams(metadata)[team];
+    if (chosen !== undefined) return chosen;
+    if (team !== this.homeOf(metadata)) return "hidden";
+    const before = visibilitySchema.safeParse(metadata.visibility);
+    if (before.success) return before.data;
     // A thread an agent started for a part of its own work is not worth a row in everyone's sidebar.
-    if (thread.createdAt < team.joinedAt || thread.parentThreadId !== null) return "hidden";
+    if (thread.createdAt < entry.joinedAt || thread.parentThreadId !== null) return "hidden";
     return this.deps.defaultVisibility();
   }
 
-  async visibility(threadId: string): Promise<{ visibility: Visibility; canShare: boolean; team: string | null }> {
-    const [thread, metadata] = await Promise.all([
-      this.deps.sdk.threads.get({ threadId }),
-      this.deps.sdk.threads.getPluginMetadata({ threadId }),
-    ]);
-    return {
-      visibility: this.visibilityOf(thread, metadata),
-      canShare: this.canShare(thread, metadata),
-      team: this.deps.teamOf(metadata)?.key ?? null,
-    };
+  private sharingOf(thread: OwnThread, metadata: Record<string, unknown>): ThreadSharing {
+    const teams: Record<string, Visibility> = {};
+    for (const { key } of this.deps.teams()) teams[key] = this.visibilityIn(thread, metadata, key);
+    return { canShare: this.canShare(thread, metadata), home: this.homeOf(metadata), teams, writers: knownWriters(metadata) ?? {} };
   }
 
-  /** Who sees the thread, and in which team. Leaving the team out keeps the thread's team. */
-  async setVisibility(threadId: string, visibility: Visibility, team?: string): Promise<void> {
-    const { canShare } = await this.visibility(threadId);
-    if (!canShare) throw new Error("This thread cannot be shared: it is a copy of a teammate's thread or a hidden one");
-    await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: team === undefined ? { visibility } : { visibility, team } });
+  private async load(threadId: string): Promise<{ thread: OwnThread; metadata: Record<string, unknown> }> {
+    const [thread, metadata] = await Promise.all([this.deps.sdk.threads.get({ threadId }), this.deps.sdk.threads.getPluginMetadata({ threadId })]);
+    return { thread, metadata };
+  }
+
+  async visibility(threadId: string): Promise<ThreadSharing> {
+    const { thread, metadata } = await this.load(threadId);
+    return this.sharingOf(thread, metadata);
+  }
+
+  /** Who in the given teams sees the thread; the other teams keep what they had. */
+  async setVisibility(threadId: string, visibility: Visibility, teams: readonly string[]): Promise<void> {
+    await this.serial(threadId, async () => {
+      const { thread, metadata } = await this.load(threadId);
+      if (!this.canShare(thread, metadata)) throw new Error("This thread cannot be shared: it is a copy of a teammate's thread or a hidden one");
+      const chosen = chosenTeams(metadata);
+      for (const team of teams) chosen[team] = visibility;
+      await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: { teams: chosen } });
+    });
   }
 
   /** Give the thread a team of its own, so a new default team does not take it along. */
@@ -121,8 +207,10 @@ export class Sharing {
     await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: { team } });
   }
 
-  /** Threads that follow the default team and are shared now; they are pinned before the default changes. */
+  /** Threads shared now only by following the default team; they are pinned before the default changes. */
   async following(): Promise<string[]> {
+    const team = this.deps.defaultTeam();
+    if (team === null) return [];
     const out: string[] = [];
     for (let offset = 0; ; offset += LIST_PAGE) {
       const page = await this.deps.sdk.threads.list({ archived: false, limit: LIST_PAGE, offset });
@@ -131,16 +219,17 @@ export class Sharing {
         const metadata = new Map(rows.map((row) => [row.threadId, row.metadata]));
         for (const thread of page) {
           const data = metadata.get(thread.id) ?? {};
-          if (typeof data.team !== "string" && this.visibilityOf(thread, data) !== "hidden") out.push(thread.id);
+          if (typeof data.team !== "string" && chosenTeams(data)[team] === undefined && this.visibilityIn(thread, data, team) !== "hidden") out.push(thread.id);
         }
       }
       if (page.length < LIST_PAGE) return out;
     }
   }
 
-  private async toShared(thread: OwnThread, visibility: Visibility, projectName: string | null): Promise<SharedThread | null> {
+  private async toShared(thread: OwnThread, metadata: Record<string, unknown>, visibility: Visibility, projectName: string | null): Promise<SharedThread | null> {
     if (visibility === "hidden" || thread.archivedAt !== null) return null;
     const title = threadTitle(thread);
+    const writers = Object.fromEntries(Object.entries(knownWriters(metadata) ?? {}).map(([tag, writer]) => [tag, writer.name]));
     return {
       id: thread.id,
       title: title === null ? null : maskSecrets(title),
@@ -150,6 +239,7 @@ export class Sharing {
       updatedAt: thread.updatedAt,
       visibility,
       writeBlocked: visibility === "public" ? await this.deps.writeBlocked(thread) : null,
+      writers,
     };
   }
 
@@ -168,8 +258,7 @@ export class Sharing {
         const metadata = new Map(rows.map((row) => [row.threadId, row.metadata]));
         for (const thread of page) {
           const data = metadata.get(thread.id) ?? {};
-          if (this.deps.teamOf(data)?.key !== team) continue;
-          const shared = await this.toShared(thread, this.visibilityOf(thread, data), names.get(thread.projectId) ?? null);
+          const shared = await this.toShared(thread, data, this.visibilityIn(thread, data, team), names.get(thread.projectId) ?? null);
           if (shared !== null) out.push(shared);
         }
       }
@@ -180,28 +269,77 @@ export class Sharing {
 
   /** One thread as the given team sees it; null when that team does not. */
   async shared(threadId: string, team: string): Promise<SharedThread | null> {
-    const found = await this.locate(threadId);
-    return found !== null && found.team === team ? found.thread : null;
+    return (await this.sharedIn(threadId)).find((entry) => entry.team === team)?.thread ?? null;
   }
 
-  /** One thread as its team sees it, and the team; null when no team does. */
-  async locate(threadId: string): Promise<{ thread: SharedThread; team: string } | null> {
-    let thread: OwnThread;
-    let metadata: Record<string, unknown>;
+  /** One thread as each team that sees it sees it. */
+  async sharedIn(threadId: string): Promise<Array<{ team: string; thread: SharedThread }>> {
+    let found: { thread: OwnThread; metadata: Record<string, unknown> };
     try {
-      [thread, metadata] = await Promise.all([
-        this.deps.sdk.threads.get({ threadId }),
-        this.deps.sdk.threads.getPluginMetadata({ threadId }),
-      ]);
+      found = await this.load(threadId);
     } catch (error) {
-      if ((error as { status?: unknown }).status === 404) return null;
+      if ((error as { status?: unknown }).status === 404) return [];
       throw error;
     }
-    const visibility = this.visibilityOf(thread, metadata);
-    const team = this.deps.teamOf(metadata);
-    if (visibility === "hidden" || team === null) return null;
-    const shared = await this.toShared(thread, visibility, (await this.projectNames()).get(thread.projectId) ?? null);
-    return shared === null ? null : { thread: shared, team: team.key };
+    const { thread, metadata } = found;
+    const teams = this.deps.teams().map(({ key }) => ({ key, visibility: this.visibilityIn(thread, metadata, key) }));
+    if (teams.every((team) => team.visibility === "hidden")) return [];
+    const projectName = (await this.projectNames()).get(thread.projectId) ?? null;
+    const out: Array<{ team: string; thread: SharedThread }> = [];
+    for (const team of teams) {
+      const shared = await this.toShared(thread, metadata, team.visibility, projectName);
+      if (shared !== null) out.push({ team: team.key, thread: shared });
+    }
+    return out;
+  }
+
+  /**
+   * The writer part of a teammate's turn ids in this thread, kept with the
+   * thread together with the name, so every team's copies can name them. It
+   * is the hub member id, unless another writer of the thread already has it.
+   */
+  async writerTag(threadId: string, peer: string): Promise<string> {
+    return this.serial(threadId, async () => {
+      const metadata = await this.deps.sdk.threads.getPluginMetadata({ threadId });
+      const writers = knownWriters(metadata) ?? (await this.earlierWriters(threadId, metadata));
+      const name = this.deps.name(peer).slice(0, 120);
+      let tag = Object.keys(writers).find((candidate) => writers[candidate]!.peer === peer);
+      if (tag === undefined) {
+        const member = peer.slice(peer.indexOf(":") + 1).slice(0, 60);
+        const taken = (candidate: string): boolean => writers[candidate] !== undefined || this.deps.myMemberIds().has(candidate);
+        tag = member;
+        for (let n = 2; taken(tag); n += 1) tag = `${member}-${n}`;
+      } else if (writers[tag]!.name === name && metadata.writers !== undefined) {
+        return tag;
+      }
+      writers[tag] = { name, peer };
+      await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: { writers } });
+      return tag;
+    });
+  }
+
+  /** Turns teammates wrote before writers were kept: they are of the thread's team then. */
+  private async earlierWriters(threadId: string, metadata: Record<string, unknown>): Promise<Record<string, Writer>> {
+    const home = this.homeOf(metadata);
+    const out: Record<string, Writer> = {};
+    if (home === null) return out;
+    const { turns } = await threadWriters(this.deps.sdk.threads.events, threadId, false);
+    for (const tag of new Set(turns.values())) {
+      const peer = `${home}:${tag}`;
+      out[tag] = { name: this.deps.name(peer).slice(0, 120), peer };
+    }
+    return out;
+  }
+
+  private serial<T>(threadId: string, task: () => Promise<T>): Promise<T> {
+    const run = (this.writing.get(threadId) ?? Promise.resolve()).catch(() => undefined).then(task);
+    this.writing.set(threadId, run);
+    void run
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.writing.get(threadId) === run) this.writing.delete(threadId);
+      });
+    return run;
   }
 
   async standings(threadIds: readonly string[], team: string): Promise<Record<string, ThreadStanding>> {

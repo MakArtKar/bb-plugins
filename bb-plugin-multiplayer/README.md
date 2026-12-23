@@ -49,9 +49,12 @@ person, valid 7 days. They paste it in Join a team, with their name.
 Read-only or Hidden. New threads are public; the default is a setting. Threads
 from before you joined are hidden until you change them.
 
-**Several teams.** You can be in several teams at once. Each thread is shared
-with one of them: the default team (a star on the Teams page), or the one you
-pick in the thread's visibility dialog.
+**Several teams.** You can be in several teams at once, and share one thread
+with several of them: each team has its own Public, Read-only or Hidden, in the
+thread's visibility dialog. People of every team that sees a public thread
+write in it together and see each other's names. A new thread follows the
+defaults in the default team (a star on the Teams page) and is hidden from the
+others. Someone in two teams that both see a thread gets a copy in each.
 
 **Admins** invite, withdraw invites, remove members and make others admins.
 The person who created the team is one. Leaving keeps the copies you have;
@@ -73,7 +76,7 @@ same thread. While the author is offline, your message waits.
 | `bb multiplayer status` | your teams, and who is online |
 | `bb multiplayer threads` | threads teammates share |
 | `bb multiplayer read <thread>` | the end of a teammate's thread as text |
-| `bb multiplayer share <visibility> [<thread>] [--team <team>]` | who sees a thread of yours |
+| `bb multiplayer share <visibility> [<thread>] [--team <team>]` | who sees a thread of yours; without `--team`, in every team that sees it now |
 | `bb multiplayer join <code> --name <you>`, `leave <team>` | join a team, leave it |
 | `bb multiplayer create <name> --as <you> [--machine <name>]` | a new team, its hub here or on a machine |
 | `bb multiplayer invite <team>`, `revoke`, `remove`, `role` | run a team you are an admin of |
