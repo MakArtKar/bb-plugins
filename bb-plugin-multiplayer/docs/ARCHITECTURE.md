@@ -44,7 +44,10 @@ plugin's storage (`src/plugin/teams.ts`). A thread's metadata keeps a choice
 per team (`teams`). A team with no choice sees it only if it is the thread's
 home team (the one `team` names, else the default team), with the default
 visibility. Each team's members ask through their own team's connection and
-see only what is shared with that team.
+see only what is shared with that team. The default visibility is hidden.
+Before, it was public: on the first start after that change, threads that
+were shared only by the old default get it as their own choice, once
+(`default-hidden` in the plugin's storage marks it done).
 
 **Writers across teams.** A teammate's turn id carries a writer tag:
 `mpt_<tag>_<random>`. The tag is the writer's hub member id, or that id with a

@@ -46,8 +46,9 @@ person, valid 7 days. They paste it in Join a team, with their name.
 ## Use
 
 **Who sees a thread.** The button at the top right of a thread says Public,
-Read-only or Hidden. New threads are public; the default is a setting. Threads
-from before you joined are hidden until you change them.
+Read-only or Hidden. New threads are hidden until you open them to the team;
+the default is a setting (Settings → Multiplayer → New threads). Threads from
+before you joined are hidden too.
 
 **Several teams.** You can be in several teams at once, and share one thread
 with several of them: each team has its own Public, Read-only or Hidden, in the

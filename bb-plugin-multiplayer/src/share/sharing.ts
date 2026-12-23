@@ -202,6 +202,35 @@ export class Sharing {
     });
   }
 
+  /**
+   * The default visibility changes: threads that follow it in their team get
+   * what it was, so they stay as they are. Returns how many.
+   */
+  async keepDefault(visibility: Visibility): Promise<number> {
+    let kept = 0;
+    for (const archived of [false, true]) {
+      for (let offset = 0; ; offset += LIST_PAGE) {
+        const page = await this.deps.sdk.threads.list({ archived, limit: LIST_PAGE, offset });
+        if (page.length > 0) {
+          const rows = await this.deps.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map((thread) => thread.id) });
+          const metadata = new Map(rows.map((row) => [row.threadId, row.metadata]));
+          for (const thread of page) {
+            const data = metadata.get(thread.id) ?? {};
+            const home = this.homeOf(data);
+            const entry = this.deps.teams().find((candidate) => candidate.key === home);
+            if (home === null || entry === undefined || !this.canShare(thread, data)) continue;
+            if (chosenTeams(data)[home] !== undefined || visibilitySchema.safeParse(data.visibility).success) continue;
+            if (thread.createdAt < entry.joinedAt || thread.parentThreadId !== null) continue;
+            await this.setVisibility(thread.id, visibility, [home]);
+            kept += 1;
+          }
+        }
+        if (page.length < LIST_PAGE) break;
+      }
+    }
+    return kept;
+  }
+
   /** Give the thread a team of its own, so a new default team does not take it along. */
   async pin(threadId: string, team: string): Promise<void> {
     await this.deps.sdk.threads.updatePluginMetadata({ threadId, set: { team } });

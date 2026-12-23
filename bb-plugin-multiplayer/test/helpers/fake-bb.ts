@@ -127,8 +127,10 @@ export class FakeBb {
   private readonly settings: Record<string, string>;
   private readonly options: FakeBbOptions;
 
+  /** Most tests share new threads: they start public unless a test says otherwise (`defaultVisibility: ""` for none). */
   constructor(settings: Record<string, string>, options: FakeBbOptions = {}) {
-    this.settings = settings;
+    const { defaultVisibility = "public", ...rest } = settings;
+    this.settings = defaultVisibility === "" ? rest : { ...rest, defaultVisibility };
     this.options = options;
   }
 

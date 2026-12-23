@@ -24,11 +24,17 @@ const LEGACY_SETTINGS = {
   token: { type: "string", label: "Token (moved to Teams)", description: "Read once and moved to the Teams list.", secret: true },
 } as const;
 const LEGACY_MOVED = "legacy-settings-moved";
+/**
+ * New threads were public by default before; now they are hidden. Threads
+ * shared only by that old default are kept shared once, then this is set.
+ */
+const DEFAULT_HIDDEN = "default-hidden";
 
 export default async function plugin(bb: BbPluginApi) {
   const book = new TeamBook(bb.storage.kv);
   await book.load();
   const legacyMoved = (await bb.storage.kv.get<boolean>(LEGACY_MOVED)) === true;
+  const defaultHidden = (await bb.storage.kv.get<boolean>(DEFAULT_HIDDEN)) === true;
   const settings = bb.settings.define({
     ...(legacyMoved ? {} : LEGACY_SETTINGS),
     defaultVisibility: {
@@ -37,7 +43,8 @@ export default async function plugin(bb: BbPluginApi) {
       description: "Who sees threads you start after joining a team. Change it for one thread with the button at the top of the thread.",
       options: ["public", "read-only", "hidden"],
       experimental_optionLabels: { public: "Public: teammates read and write", "read-only": "Read-only: teammates read", hidden: "Hidden: only you" },
-      default: "public",
+      // Without a default until the old one is dealt with, so that a value nobody chose reads as none.
+      ...(defaultHidden ? { default: "hidden" } : {}),
     },
     agentProvider: {
       type: "string",
@@ -47,10 +54,12 @@ export default async function plugin(bb: BbPluginApi) {
     },
     agentModel: { type: "string", label: "Its model", description: "The model id. Empty uses the provider's default.", default: "" },
   });
+  // Nobody chose who sees new threads, so the old default (public) held until now.
+  let oldDefault = !defaultHidden && (await settings.get()).defaultVisibility === undefined;
   const read = async (): Promise<RelaySettings> => {
     const values = await settings.get();
     return {
-      defaultVisibility: visibilitySchema.catch("public").parse(values.defaultVisibility),
+      defaultVisibility: visibilitySchema.catch(oldDefault ? "public" : "hidden").parse(values.defaultVisibility),
       agentProvider: values.agentProvider.trim(),
       agentModel: values.agentModel.trim(),
     };
@@ -160,7 +169,20 @@ export default async function plugin(bb: BbPluginApi) {
       await hosting.stop();
     },
   });
-  bb.background.service("relay", { start: (signal) => relay.run(signal) });
+  bb.background.service("relay", {
+    start: async (signal) => {
+      if (!defaultHidden) {
+        if (oldDefault) {
+          const kept = await relay.sharing.keepDefault("public");
+          if (kept > 0) bb.log.info(`new threads are hidden by default now; ${kept} threads shared by the old default stay shared`);
+        }
+        await bb.storage.kv.set(DEFAULT_HIDDEN, true);
+        oldDefault = false;
+        await apply();
+      }
+      await relay.run(signal);
+    },
+  });
 
   // ---- the app and the command line ---------------------------------------------------
 
