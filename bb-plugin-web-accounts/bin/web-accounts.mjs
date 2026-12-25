@@ -13,7 +13,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 process.umask(0o077);
 process.stdout.on("error", () => process.exit(0)); // the reader, such as head, has seen enough
 const ROOT = process.env.WEB_ACCOUNTS_HOME || path.join(os.homedir(), ".local/share/web-accounts");
-const DISPLAY_NUM = Number(process.env.WEB_ACCOUNTS_DISPLAY || 57);
+// A new screen takes the first free display from here; WEB_ACCOUNTS_DISPLAY asks for one display only.
+const FIRST_DISPLAY = 57;
 // An agent's Playwright session ends after this long without commands; its tabs stay, and `open` returns them.
 const IDLE_MS = 2 * 60 * 60 * 1000;
 // Tabs nobody used for this long are closed, and Chrome with them.
@@ -92,6 +93,8 @@ function profileDir(name, data = load()) {
   return p("profiles", name);
 }
 
+/** Whether a live process serves this Unix socket: a killed one leaves the file behind. */
+const listens = (socket) => fs.readFileSync("/proc/net/unix", "utf8").split("\n").some((line) => line.endsWith(` ${socket}`));
 const cmdline = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8"); } catch { return ""; } };
 
 // Chrome records its main process in the profile's SingletonLock link as "<host>-<pid>".
@@ -106,7 +109,9 @@ function chromeOf(dir) {
 const readPid = (name) => { try { return Number(fs.readFileSync(p("screen", `${name}.pid`), "utf8")); } catch { return 0; } };
 const vncPid = () => { const pid = readPid("xvnc"); return pid && cmdline(pid).includes("Xtigervnc") ? pid : 0; };
 const wmPid = () => { const pid = readPid("openbox"); return pid && cmdline(pid).includes("openbox") ? pid : 0; };
-const displayEnv = () => ({ ...process.env, DISPLAY: `:${DISPLAY_NUM}`, XAUTHORITY: XAUTH, FONTCONFIG_FILE: p("fonts.conf") });
+/** The running screen's display, such as ":57", on whichever number it started. */
+const display = () => /\0(:\d+)\0/.exec(cmdline(vncPid()))?.[1] ?? "";
+const displayEnv = () => ({ ...process.env, DISPLAY: display(), XAUTHORITY: XAUTH, FONTCONFIG_FILE: p("fonts.conf") });
 
 function background(command, args, log, env = process.env) {
   const out = fs.openSync(p("logs", log), "a", 0o600);
@@ -122,21 +127,41 @@ async function until(check, ms, message) {
   fail(message);
 }
 
+const xSocket = (num) => `/tmp/.X11-unix/X${num}`;
+/** A killed X server, as after a bb restart, leaves its lock and socket in /tmp. Xtigervnc replaces them when they are ours. */
+function displayTaken(num) {
+  const lock = `/tmp/.X${num}-lock`;
+  if (listens(xSocket(num))) return true;
+  if ([xSocket(num), lock].some((file) => ![undefined, process.getuid()].includes(fs.lstatSync(file, { throwIfNoEntry: false })?.uid))) return true;
+  try { return fs.existsSync(`/proc/${Number(fs.readFileSync(lock, "utf8"))}`); } catch { return false; }
+}
+
+function freeDisplay() {
+  const wanted = Number(process.env.WEB_ACCOUNTS_DISPLAY) || null;
+  const num = (wanted ? [wanted] : Array.from({ length: 20 }, (_, i) => FIRST_DISPLAY + i)).find((each) => !displayTaken(each));
+  return num ?? fail(wanted ? `Display :${wanted} is already used by another program; unset WEB_ACCOUNTS_DISPLAY` : `No free display from :${FIRST_DISPLAY} on; set WEB_ACCOUNTS_DISPLAY`);
+}
+
 async function startDisplay() {
+  // Two agents at once, as after a bb restart, would start two screens.
+  if (!vncPid() || !wmPid()) await withLock("the screen", launchDisplay, p("screen/start.lock"));
+  growScreen();
+}
+
+async function launchDisplay() {
   if (!vncPid()) {
-    if (fs.existsSync(`/tmp/.X11-unix/X${DISPLAY_NUM}`)) fail(`Display :${DISPLAY_NUM} is already used by another program; set WEB_ACCOUNTS_DISPLAY`);
+    const num = freeDisplay();
     fs.rmSync(XAUTH, { force: true });
     fs.rmSync(SOCKET, { force: true });
-    const cookie = spawnSync("xauth", ["-f", XAUTH, "add", `:${DISPLAY_NUM}`, "MIT-MAGIC-COOKIE-1", randomBytes(16).toString("hex")]);
+    const cookie = spawnSync("xauth", ["-f", XAUTH, "add", `:${num}`, "MIT-MAGIC-COOKIE-1", randomBytes(16).toString("hex")]);
     if (cookie.status !== 0) fail("xauth failed; is xauth installed?");
-    const pid = background("Xtigervnc", [`:${DISPLAY_NUM}`, "-rfbport=-1", `-rfbunixpath=${SOCKET}`, "-rfbunixmode=384",
+    const pid = background("Xtigervnc", [`:${num}`, "-rfbport=-1", `-rfbunixpath=${SOCKET}`, "-rfbunixmode=384",
       "-SecurityTypes=None", "-auth", XAUTH, "-nolisten", "tcp", "-geometry", `${1440 * SCALE}x${900 * SCALE}`, "-depth", "24",
       "-AlwaysShared=1", "-SendPrimary=0", "-SetPrimary=0", "-desktop=web-accounts"], "xvnc.log");
     fs.writeFileSync(p("screen/xvnc.pid"), String(pid));
-    await until(() => vncPid() && fs.existsSync(SOCKET) && fs.existsSync(`/tmp/.X11-unix/X${DISPLAY_NUM}`), 10_000, `The screen did not start; see ${p("logs/xvnc.log")}`);
+    await until(() => vncPid() && fs.existsSync(SOCKET) && listens(xSocket(num)), 10_000, `The screen did not start; see ${p("logs/xvnc.log")}`);
   }
   if (!wmPid()) fs.writeFileSync(p("screen/openbox.pid"), String(background("openbox", [], "openbox.log", displayEnv())));
-  growScreen();
 }
 
 /** The Аккаунты page fits the screen to its panel. Sites cut their content off in a window narrower than MIN_SCREEN. */
@@ -207,9 +232,9 @@ function liveStates() {
  */
 async function connectTo(name) {
   const registry = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "ms-playwright", "b");
-  // A closed Chrome leaves its entry behind, so only an entry whose socket exists counts.
+  // A closed Chrome leaves its entry behind, and a killed one its socket too.
   const find = () => fs.readdirSync(registry).flatMap((file) => { try { return [JSON.parse(fs.readFileSync(path.join(registry, file), "utf8"))]; } catch { return []; } })
-    .find((item) => item.title === name && item.workspaceDir === ROOT && fs.existsSync(item.endpoint));
+    .find((item) => item.title === name && item.workspaceDir === ROOT && listens(item.endpoint));
   const entry = await until(find, 5_000, `Chrome for "${name}" is not reachable. Run: web-accounts close ${name} --all, then open it again`);
   enableCompileCache(p("work/.compile-cache"));
   const { chromium } = createRequire(import.meta.url)(p("runtime/node_modules/playwright-core"));
@@ -319,8 +344,7 @@ function keepAlive(name, { force = false, wait = true } = {}) {
 }
 
 /** Opening and closing a profile by two agents at once would launch or close Chrome twice. */
-async function withLock(name, work) {
-  const file = p("work", `${name}.lock`);
+async function withLock(name, work, file = p("work", `${name}.lock`)) {
   for (const end = Date.now() + 60_000; ;) {
     try { fs.writeFileSync(file, String(process.pid), { flag: "wx" }); break; } catch (error) { if (error.code !== "EEXIST") throw error; }
     const holder = Number(fs.readFileSync(file, "utf8"));

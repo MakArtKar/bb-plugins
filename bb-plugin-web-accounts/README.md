@@ -20,6 +20,10 @@ a `0600` Unix socket; the plugin relays it over a WebSocket that admits only dev
 this bb, and the page shows it with noVNC. Agents drive the same Chrome through a pipe, never a
 debugging port.
 
+A restart of bb kills the screen and every Chrome, and their sockets stay in `/tmp`. The next `open`
+starts them again: a socket counts only while a process listens on it. The screen takes the first free
+display from `:57`; every command then uses the display of the running screen.
+
 Several agents can work in one profile at once. One Playwright session launches Chrome and only
 keeps it open; each agent (bb thread, or `WEB_ACCOUNTS_AGENT`) attaches its own session over a
 socket in Playwright's `0700` directory and works in its own Chrome window, recorded in
